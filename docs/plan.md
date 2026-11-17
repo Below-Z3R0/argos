@@ -2,7 +2,7 @@
 
 > **Estado 2026-11-06:** documento de diseño; algunos comandos son aspiracionales
 > (`resources`, `gpu`, `--progress`, `serve`, etc.). La referencia de lo que existe hoy es
-> [`CLI.md`](CLI.md).
+> [`cli.md`](cli.md).
 
 
 **Objetivo:** reemplazar el RAG en Python (`.rag/`, 565 MB) por un servicio en Go que indexe el vault
@@ -49,7 +49,7 @@ RAG actual en Python con `multilingual-e5-large` (1024 dims), chunk 512/50, RRF 
 - **Docling:** cliente HTTP (`/v1/convert/file`) para PDFs sin capa de texto o con layout complejo,
   con caída a `pdftotext` si el sidecar no responde.
 - **GPU: descartada en esta máquina.** ORT oficial no trae EP de GPU; OpenVINO ve el iGPU pero la
-  compilación del modelo cuelga (Qwen3 >10 min, e5 >7 min). Ver [`SPIKES.md`](SPIKES.md).
+  compilación del modelo cuelga (Qwen3 >10 min, e5 >7 min). Ver [`spikes.md`](spikes.md).
 - **Batching: descartado para CPU** (medido: 1 secuencia 843 ms, lote 4 1095 ms, lote 8 1141 ms).
 - **Auditoría (ronda 2):** `index --path`, rechazo de bases anidadas, `doctor` verifica Qdrant y
   dims, claves de config para qdrant/index/layout, enlaces en DOCX, aviso al truncar modelos sin MRL,
@@ -58,7 +58,7 @@ RAG actual en Python con `multilingual-e5-large` (1024 dims), chunk 512/50, RRF 
   secciones; la KV cache vacía se crea una vez por sesión; los puntos viejos se borran **después**
   del upsert; el payload conserva los tipos (enteros, no strings).
 - **Spike A: PASA** — coseno 1.000000 contra la referencia Python; RSS 931 MB, 44 ms por texto.
-  Ver [`SPIKES.md`](SPIKES.md).
+  Ver [`spikes.md`](spikes.md).
 - **Pendiente fase 0:** spike B (PDF 3 vías) y spike C (Docling).
 
 ---
@@ -69,7 +69,7 @@ RAG actual en Python con `multilingual-e5-large` (1024 dims), chunk 512/50, RRF 
 |---|---|---|
 | Vector DB | **Qdrant, fijo** | Es parte del producto, no un componente intercambiable: sin capa de abstracción de store |
 | Embeddings | **e5-base** en CPU · Qwen3-0.6B como calidad | Medido: e5-base 128 ms/chunk vs 1121 ms de Qwen3. El decoder es 9× más lento sin GPU |
-| Catálogo | `internal/registry/catalog.yaml` | Especificaciones, tiers, hashes y link oficial por modelo — ver [`MODELS.md`](MODELS.md) |
+| Catálogo | `internal/registry/catalog.yaml` | Especificaciones, tiers, hashes y link oficial por modelo — ver [`models.md`](models.md) |
 | Alternativas | `EmbeddingGemma-300M` (768, 2× más rápido), `bge-m3`, `e5-base` | Ya cargadas en el catálogo, no requieren cambios de código |
 | Modelo como módulo | **Registry** con catálogo declarativo | Cambiar de modelo no toca código: una entrada en el catálogo y `models use` |
 | Manifiesto | bbolt por base | Control de cambios, transaccional, sin CGO |
@@ -101,7 +101,7 @@ y latencia de búsqueda, y va junto con una colección nueva (cambia el espacio 
 
 ## 2. Componentes
 
-Mapa completo con responsabilidades y reglas de dependencia: [`COMPONENTS.md`](COMPONENTS.md).
+Mapa completo con responsabilidades y reglas de dependencia: [`components.md`](components.md).
 
 ```
 cmd/argosctl/        CLI (db, index, search, models, gpu, doctor, serve)
@@ -162,7 +162,7 @@ type Embedder interface {
 ## 3. Modelos como módulo
 
 El catálogo, el estado instalado y el flujo de `models use` están especificados en
-[`MODELS.md`](MODELS.md). Acá queda solo el contrato de código.
+[`models.md`](models.md). Acá queda solo el contrato de código.
 
 `internal/registry/catalog.yaml`, embebido con `embed.FS` y sobreescribible por el usuario en
 `~/Services/argos/models.yaml`:
@@ -357,14 +357,14 @@ Decisión de PDF: **`pdftotext` primario**. Motivos:
   mixtos; `-layout` se reserva para páginas con tablas.
 
 El spike de la fase 2 ya se corrió: **gana `pdftotext` sin flag** (9–15 % de whitespace contra 19–35 %
-de `-layout`, y ~10 % menos tokens). Ver [`SPIKES.md`](SPIKES.md). `-layout` queda para tablas.
+de `-layout`, y ~10 % menos tokens). Ver [`spikes.md`](spikes.md). `-layout` queda para tablas.
 
 ---
 
 ## 7. CLI
 
 La referencia completa (flags, ejemplos, exit codes y matriz de cobertura) está en
-[`CLI.md`](CLI.md). Acá queda el resumen.
+[`cli.md`](cli.md). Acá queda el resumen.
 
 Dos binarios: `argosctl` (operación) y `argosd` (servicio). Todo soporta `--json` para el plugin.
 
@@ -450,7 +450,7 @@ walk → filtro → hash → diff → parse → chunk → embed (lote) → spars
 
 ### Fase 2 — Embeddings (2 días)
 10. `internal/registry`: catálogo embebido + override; `models list/show` con el orden por tier
-    (ver [`MODELS.md`](MODELS.md)).
+    (ver [`models.md`](models.md)).
 10b. `models install`: descarga a `.tmp`, sha256, renombre atómico, progreso, chequeo de espacio.
 10c. `models use`: instala si falta y escribe el default; con `--task reranker` resuelve el store
     `rerankers/`; `models remove` con las negativas por default/base que lo referencia.
@@ -482,7 +482,7 @@ walk → filtro → hash → diff → parse → chunk → embed (lote) → spars
 26. `kb_search`, `kb_get`, `kb_status`, `kb_reindex` con el cliente oficial.
 27. `NewStreamableHTTPHandler`; config de Hermes a URL.
 28. `argosctl models catalog` y `show`: tabla por tiers con specs y estado (contrato en
-    [`CLI.md`](CLI.md)).
+    [`cli.md`](cli.md)).
 29. `argosctl db info|stats|docs`: ficha de la base, desglose y listado paginado.
 30. `argosctl status`, `resources set`, `config get|set`, `version`, `completion fish`.
 31. `--json` y exit codes consistentes en todos los comandos; test de la tabla de códigos.

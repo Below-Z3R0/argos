@@ -169,7 +169,7 @@ make image-amd
 
 Tamaños de referencia: `argos:cpu` ~416 MB; las bases CUDA/ROCm/OpenVINO son mucho más grandes
 (la base ROCm dev medida: ~3.98 GB; OpenVINO runtime: ~1.84 GB). El detalle está en
-[`IMAGES.md`](IMAGES.md).
+[`images.md`](images.md).
 
 En un host sin GPU, la app `cuda` también arranca en CPU; el provider se elige por
 `resources.devices.*`.

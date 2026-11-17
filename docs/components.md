@@ -1,7 +1,7 @@
 # Argos — componentes
 
 Mapa de paquetes, responsabilidades y reglas de dependencia. El detalle de comportamiento está en
-[`PLAN.md`](PLAN.md); esto es la estructura.
+[`plan.md`](plan.md); esto es la estructura.
 
 ## Capas
 
