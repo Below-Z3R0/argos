@@ -18,7 +18,7 @@ import (
 	"github.com/Below-Z3R0/argos/internal/mcp/daemon"
 	"github.com/Below-Z3R0/argos/internal/mcp/jobs"
 	"github.com/Below-Z3R0/argos/internal/mcp/runner"
-	"github.com/Below-Z3R0/argos/internal/metrics"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 // Deps are the collaborators the tools need.
@@ -26,7 +26,7 @@ type Deps struct {
 	Runner   *runner.Runner
 	Jobs     *jobs.Manager
 	Daemon   *daemon.Client
-	Metrics  *metrics.Registry
+	Metrics  *runtime.Registry
 	ReadOnly bool
 }
 
@@ -47,7 +47,7 @@ func Register(s *mcp.Server, d Deps) {
 				"filter": in.Filter,
 			})
 			if err == nil {
-				d.inc(metrics.Labels{"source": "daemon"})
+				d.inc(runtime.Labels{"source": "daemon"})
 				return text(string(raw)), nil, nil
 			}
 		}
@@ -490,17 +490,17 @@ func (d Deps) run(ctx context.Context, args ...string) (*mcp.CallToolResult, any
 
 func (d Deps) okCount() {
 	if d.Metrics != nil {
-		d.Metrics.Inc("argos_mcp_calls_total", metrics.Labels{"outcome": "ok"})
+		d.Metrics.Inc("argos_mcp_calls_total", runtime.Labels{"outcome": "ok"})
 	}
 }
 
 func (d Deps) failCount() {
 	if d.Metrics != nil {
-		d.Metrics.Inc("argos_mcp_calls_total", metrics.Labels{"outcome": "error"})
+		d.Metrics.Inc("argos_mcp_calls_total", runtime.Labels{"outcome": "error"})
 	}
 }
 
-func (d Deps) inc(labels metrics.Labels) {
+func (d Deps) inc(labels runtime.Labels) {
 	if d.Metrics != nil {
 		d.Metrics.Inc("argos_mcp_search_total", labels)
 	}

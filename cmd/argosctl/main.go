@@ -36,10 +36,10 @@ import (
 	"github.com/Below-Z3R0/argos/internal/registry"
 	"github.com/Below-Z3R0/argos/internal/rerank"
 	"github.com/Below-Z3R0/argos/internal/resources"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 	"github.com/Below-Z3R0/argos/internal/service"
 	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
 	"github.com/Below-Z3R0/argos/internal/vault"
-	"github.com/Below-Z3R0/argos/internal/version"
 	"github.com/daulet/tokenizers"
 	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
@@ -72,7 +72,7 @@ func run(args []string) error {
 	}
 	switch args[0] {
 	case "version", "--version", "-v":
-		fmt.Println(version.String())
+		fmt.Println(runtime.String())
 		return nil
 	case "help", "-h", "--help":
 		usage()

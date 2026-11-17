@@ -13,7 +13,7 @@ import (
 	"github.com/Below-Z3R0/argos/internal/chunk"
 	"github.com/Below-Z3R0/argos/internal/manifest"
 	"github.com/Below-Z3R0/argos/internal/parse"
-	"github.com/Below-Z3R0/argos/internal/types"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 	"github.com/Below-Z3R0/argos/internal/vault"
 )
 
@@ -43,18 +43,18 @@ func (f *fakeEmbedder) EmbedPassages(_ context.Context, texts []string) ([][]flo
 }
 
 type fakeStore struct {
-	points  map[string]types.Point
+	points  map[string]runtime.Point
 	deletes int
 	upserts int
 }
 
-func newFakeStore() *fakeStore { return &fakeStore{points: map[string]types.Point{}} }
+func newFakeStore() *fakeStore { return &fakeStore{points: map[string]runtime.Point{}} }
 
 func (f *fakeStore) EnsureCollection(context.Context, string, int, string) (bool, error) {
 	return true, nil
 }
 func (f *fakeStore) EnsurePayloadIndexes(context.Context, string) error { return nil }
-func (f *fakeStore) UpsertWithWait(_ context.Context, _ string, points []types.Point, _ bool) error {
+func (f *fakeStore) UpsertWithWait(_ context.Context, _ string, points []runtime.Point, _ bool) error {
 	for _, p := range points {
 		f.points[p.ID] = p
 	}

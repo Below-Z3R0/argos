@@ -1,8 +1,4 @@
-// Package metrics is a tiny Prometheus-compatible registry.
-//
-// It exists to avoid pulling a client library for four counters: the exposition
-// format is a few lines of text and the rest is state we already have.
-package metrics
+package runtime
 
 import (
 	"fmt"
@@ -17,6 +13,10 @@ type observation struct {
 }
 
 // Registry holds counters, gauges and summaries.
+//
+// It is a tiny Prometheus-compatible registry. It exists to avoid pulling a
+// client library for four counters: the exposition format is a few lines of
+// text and the rest is state we already have.
 type Registry struct {
 	mu     sync.Mutex
 	values map[string]float64

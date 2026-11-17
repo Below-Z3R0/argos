@@ -24,7 +24,7 @@ import (
 	"github.com/Below-Z3R0/argos/internal/mcp/jobs"
 	"github.com/Below-Z3R0/argos/internal/mcp/runner"
 	"github.com/Below-Z3R0/argos/internal/mcp/tools"
-	"github.com/Below-Z3R0/argos/internal/metrics"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 var version = "dev"
@@ -55,7 +55,7 @@ func main() {
 	jm := jobs.New(jobRunner, 20)
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "argos-mcp", Version: version}, nil)
-	reg := metrics.New()
+	reg := runtime.New()
 	tools.Register(srv, tools.Deps{
 		Runner:   r,
 		Jobs:     jm,

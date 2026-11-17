@@ -24,9 +24,9 @@ import (
 	"github.com/Below-Z3R0/argos/internal/models"
 	"github.com/Below-Z3R0/argos/internal/registry"
 	"github.com/Below-Z3R0/argos/internal/rerank"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 	"github.com/Below-Z3R0/argos/internal/service"
 	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
-	"github.com/Below-Z3R0/argos/internal/version"
 )
 
 func main() {
@@ -147,7 +147,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
-		log.Printf("argosd %s escuchando en http://%s (colección %s)", version.String(), addr, cfg.Index.Collection)
+		log.Printf("argosd %s escuchando en http://%s (colección %s)", runtime.String(), addr, cfg.Index.Collection)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("argosd: %v", err)
 		}

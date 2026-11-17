@@ -36,9 +36,9 @@ ENV CGO_ENABLED=1 CGO_LDFLAGS="-L/opt/libtokenizers"
 # commit that produced the image.
 RUN set -eux; \
     ldflags="-s -w \
-      -X github.com/Below-Z3R0/argos/internal/version.Version=${VERSION} \
-      -X github.com/Below-Z3R0/argos/internal/version.Commit=${GIT_SHA} \
-      -X github.com/Below-Z3R0/argos/internal/version.Date=${BUILD_DATE}"; \
+      -X github.com/Below-Z3R0/argos/internal/runtime.Version=${VERSION} \
+      -X github.com/Below-Z3R0/argos/internal/runtime.Commit=${GIT_SHA} \
+      -X github.com/Below-Z3R0/argos/internal/runtime.Date=${BUILD_DATE}"; \
     go build -trimpath -ldflags "$ldflags" -o /out/argosctl ./cmd/argosctl; \
     go build -trimpath -ldflags "$ldflags" -o /out/argosd ./cmd/argosd; \
     go build -trimpath -ldflags "$ldflags" -o /out/argos-mcp ./cmd/argos-mcp

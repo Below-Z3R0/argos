@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/Below-Z3R0/argos/internal/types"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 // Store is a thin, typed wrapper around the client.
@@ -24,10 +24,10 @@ type Store struct {
 }
 
 // Point is the shared point type.
-type Point = types.Point
+type Point = runtime.Point
 
 // Hit is the shared search result type.
-type Hit = types.Hit
+type Hit = runtime.Hit
 
 // New connects to a Qdrant instance over gRPC with the conventional REST
 // endpoint (host:6333) and snapshot path (/qdrant/snapshots).

@@ -3,11 +3,11 @@ package service
 import (
 	"testing"
 
-	"github.com/Below-Z3R0/argos/internal/types"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
-func testHit(path string, chunk int) types.Hit {
-	return types.Hit{
+func testHit(path string, chunk int) runtime.Hit {
+	return runtime.Hit{
 		ID:    path,
 		Score: 1,
 		Payload: map[string]any{
@@ -19,7 +19,7 @@ func testHit(path string, chunk int) types.Hit {
 
 func TestFuseHitsKeepsBothDatabases(t *testing.T) {
 	targets := []Target{{Name: "a"}, {Name: "b"}}
-	ranked := [][]types.Hit{
+	ranked := [][]runtime.Hit{
 		{testHit("x.md", 0), testHit("y.md", 0)},
 		{testHit("x.md", 0), testHit("z.md", 0)},
 	}
@@ -43,7 +43,7 @@ func TestFuseHitsKeepsBothDatabases(t *testing.T) {
 }
 
 func TestFuseHitsToleratesShortRankings(t *testing.T) {
-	out := fuseHits([]Target{{Name: "a"}, {Name: "b"}}, [][]types.Hit{{testHit("x.md", 0)}})
+	out := fuseHits([]Target{{Name: "a"}, {Name: "b"}}, [][]runtime.Hit{{testHit("x.md", 0)}})
 	if len(out) != 1 {
 		t.Fatalf("got %d hits, want 1", len(out))
 	}

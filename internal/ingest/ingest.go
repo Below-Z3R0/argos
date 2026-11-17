@@ -17,8 +17,8 @@ import (
 	"github.com/Below-Z3R0/argos/internal/manifest"
 	"github.com/Below-Z3R0/argos/internal/parse"
 	"github.com/Below-Z3R0/argos/internal/parse/layout"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 	"github.com/Below-Z3R0/argos/internal/sparse"
-	"github.com/Below-Z3R0/argos/internal/types"
 	"github.com/Below-Z3R0/argos/internal/vault"
 )
 
@@ -33,7 +33,7 @@ type Embedder interface {
 type Store interface {
 	EnsureCollection(ctx context.Context, name string, dim int, quantization string) (created bool, err error)
 	EnsurePayloadIndexes(ctx context.Context, name string) error
-	UpsertWithWait(ctx context.Context, collection string, points []types.Point, wait bool) error
+	UpsertWithWait(ctx context.Context, collection string, points []runtime.Point, wait bool) error
 	DeleteByIDs(ctx context.Context, collection string, ids []string) error
 	DeleteByPayload(ctx context.Context, collection, field, value string) error
 }
@@ -231,10 +231,10 @@ func indexFile(
 		if len(vecs) != len(toEmbed) {
 			return "", 0, 0, 0, fmt.Errorf("embedder returned %d vectors for %d chunks", len(vecs), len(toEmbed))
 		}
-		points := make([]types.Point, len(toEmbed))
+		points := make([]runtime.Point, len(toEmbed))
 		for i, c := range toEmbed {
 			sv := sparse.Encode(c.Text)
-			points[i] = types.Point{
+			points[i] = runtime.Point{
 				ID:            c.ID,
 				Vector:        vecs[i],
 				SparseIndices: sv.Indices,
@@ -287,7 +287,7 @@ func indexFile(
 	return actionFor(known), len(chunksList), embedded, reused, nil
 }
 
-func upsertBatches(ctx context.Context, store Store, collection string, points []types.Point, size int) error {
+func upsertBatches(ctx context.Context, store Store, collection string, points []runtime.Point, size int) error {
 	for start := 0; start < len(points); start += size {
 		end := start + size
 		if end > len(points) {

@@ -18,11 +18,10 @@ import (
 
 	"github.com/Below-Z3R0/argos/internal/config"
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
-	"github.com/Below-Z3R0/argos/internal/metrics"
 	"github.com/Below-Z3R0/argos/internal/registry"
 	"github.com/Below-Z3R0/argos/internal/resources"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 	"github.com/Below-Z3R0/argos/internal/sparse"
-	"github.com/Below-Z3R0/argos/internal/types"
 )
 
 // Errors the HTTP layer maps to status codes. Everything else is a 500.
@@ -43,8 +42,8 @@ type Embedder interface {
 
 // Store searches a collection.
 type Store interface {
-	Search(ctx context.Context, collection string, vector []float32, limit int, filter map[string]string) ([]types.Hit, error)
-	SearchHybrid(ctx context.Context, collection string, dense []float32, sparseIdx []uint32, sparseVal []float32, limit int, filter map[string]string) ([]types.Hit, error)
+	Search(ctx context.Context, collection string, vector []float32, limit int, filter map[string]string) ([]runtime.Hit, error)
+	SearchHybrid(ctx context.Context, collection string, dense []float32, sparseIdx []uint32, sparseVal []float32, limit int, filter map[string]string) ([]runtime.Hit, error)
 	Health(ctx context.Context) error
 }
 
@@ -119,7 +118,7 @@ type Engine struct {
 	embedders map[string]Embedder
 	rerankers map[string]Reranker
 	states    map[string]*ModelStatus
-	metrics   *metrics.Registry
+	metrics   *runtime.Registry
 	// loadLocks deduplicates concurrent loads of the same model without
 	// holding e.mu during the expensive ONNX session creation.
 	loadLocks map[string]*sync.Mutex
@@ -150,7 +149,7 @@ func New(cfg config.Config, catalog *registry.Catalog, store Store, fact Factori
 		rerankers:    map[string]Reranker{},
 		states:       map[string]*ModelStatus{},
 		loadLocks:    map[string]*sync.Mutex{},
-		metrics:      metrics.New(),
+		metrics:      runtime.New(),
 		ramAvailable: resources.AvailableRAMMB,
 	}
 }
@@ -276,7 +275,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 	}
 
 	sv := sparse.Encode(req.Query)
-	ranked := make([][]types.Hit, 0, len(targets))
+	ranked := make([][]runtime.Hit, 0, len(targets))
 	queryVectors := map[string][]float32{}
 	for _, target := range targets {
 		emb, err := e.embedderFor(target)
@@ -292,7 +291,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 			}
 			queryVectors[vecKey] = vec
 		}
-		var hits []types.Hit
+		var hits []runtime.Hit
 		if req.Mode == "dense" {
 			hits, err = e.store.Search(ctx, target.Collection, vec, pool, req.Filter)
 		} else {
@@ -362,7 +361,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 	if len(targets) == 1 {
 		dbLabel, modelLabel = targets[0].Name, targets[0].ModelID
 	}
-	e.metrics.Inc("argos_search_total", metrics.Labels{"db": dbLabel, "model": modelLabel})
+	e.metrics.Inc("argos_search_total", runtime.Labels{"db": dbLabel, "model": modelLabel})
 	e.metrics.Add("argos_hits_total", float64(len(out)), nil)
 	resp := SearchResponse{Query: req.Query, Mode: req.Mode, ElapsedMS: time.Since(start).Milliseconds(), Hits: out, Warnings: warnings}
 	if len(targets) == 1 {
@@ -376,7 +375,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 // fuseHits merges per-database rankings with reciprocal rank fusion. A chunk
 // that appears in two bases adds both contributions, which is intentional:
 // agreement between independent indexes is a stronger signal.
-func fuseHits(targets []Target, ranked [][]types.Hit) []Hit {
+func fuseHits(targets []Target, ranked [][]runtime.Hit) []Hit {
 	type fused struct {
 		hit   Hit
 		score float64
@@ -548,9 +547,9 @@ func (e *Engine) UnloadModel(id string) error {
 			}
 		}
 	}
-	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), metrics.Labels{"kind": "embed"})
-	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), metrics.Labels{"kind": "rerank"})
-	e.metrics.Inc("argos_model_unload_total", metrics.Labels{"model": id})
+	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), runtime.Labels{"kind": "embed"})
+	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), runtime.Labels{"kind": "rerank"})
+	e.metrics.Inc("argos_model_unload_total", runtime.Labels{"model": id})
 	trimHeap()
 	return nil
 }
@@ -622,9 +621,9 @@ func (e *Engine) Unload(kind string) {
 			}
 		}
 	}
-	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), metrics.Labels{"kind": "embed"})
-	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), metrics.Labels{"kind": "rerank"})
-	e.metrics.Inc("argos_model_unload_total", metrics.Labels{"model": kind})
+	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), runtime.Labels{"kind": "embed"})
+	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), runtime.Labels{"kind": "rerank"})
+	e.metrics.Inc("argos_model_unload_total", runtime.Labels{"model": kind})
 	trimHeap()
 }
 
@@ -713,12 +712,12 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 	e.mu.Unlock()
 
 	if err != nil {
-		e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": t.ModelID, "state": "error"})
+		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "error"})
 		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
 	}
-	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), metrics.Labels{"model": t.ModelID})
-	e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": t.ModelID, "state": "ready"})
-	e.metrics.Set("argos_models_loaded", float64(loaded), metrics.Labels{"kind": "embed"})
+	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": t.ModelID})
+	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "ready"})
+	e.metrics.Set("argos_models_loaded", float64(loaded), runtime.Labels{"kind": "embed"})
 	return emb, nil
 }
 
@@ -775,12 +774,12 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 	e.mu.Unlock()
 
 	if err != nil {
-		e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": id, "state": "error"})
+		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "error"})
 		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
 	}
-	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), metrics.Labels{"model": id})
-	e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": id, "state": "ready"})
-	e.metrics.Set("argos_models_loaded", float64(loaded), metrics.Labels{"kind": "rerank"})
+	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": id})
+	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "ready"})
+	e.metrics.Set("argos_models_loaded", float64(loaded), runtime.Labels{"kind": "rerank"})
 	return rr, nil
 }
 
@@ -810,7 +809,7 @@ func (e *Engine) checkRAM(m registry.Model) error {
 	return nil
 }
 
-func toHits(in []types.Hit) []Hit {
+func toHits(in []runtime.Hit) []Hit {
 	out := make([]Hit, 0, len(in))
 	for _, h := range in {
 		out = append(out, Hit{

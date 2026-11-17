@@ -20,7 +20,7 @@ RAG actual en Python con `multilingual-e5-large` (1024 dims), chunk 512/50, RRF 
 
 - **Hecho:** módulo Go, `internal/config`, `internal/registry` (catálogo embebido y validado),
   `internal/models` (descarga con sha256, instalación atómica, verificación, borrado),
-  `internal/embed` (ORT + pooling propio), `internal/version`, y `cmd/argosctl` con `init`, `paths`,
+  `internal/embed` (ORT + pooling propio), `internal/runtime`, y `cmd/argosctl` con `init`, `paths`,
   `models list|catalog|show|install|use|remove|verify|sync` y `doctor`. Tests verdes, `vet` limpio.
 - **Parsers:** Markdown, TXT, HTML, DOCX, EPUB y PDF (pdftotext), con tests por formato.
 - **Manifiesto e ingesta:** bbolt + diff por chunk, reanudable, con progreso; probado de punta a punta

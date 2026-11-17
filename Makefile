@@ -7,9 +7,9 @@ SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo none)
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w \
-	-X github.com/Below-Z3R0/argos/internal/version.Version=$(SHA) \
-	-X github.com/Below-Z3R0/argos/internal/version.Commit=$(COMMIT) \
-	-X github.com/Below-Z3R0/argos/internal/version.Date=$(BUILD_DATE)
+	-X github.com/Below-Z3R0/argos/internal/runtime.Version=$(SHA) \
+	-X github.com/Below-Z3R0/argos/internal/runtime.Commit=$(COMMIT) \
+	-X github.com/Below-Z3R0/argos/internal/runtime.Date=$(BUILD_DATE)
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/argosctl
