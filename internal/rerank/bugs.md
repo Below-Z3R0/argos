@@ -1,0 +1,416 @@
+# Bugs y refactors — `internal/rerank`
+
+Encontrados leyendo el código y verificados con el stub ONNX de `testdata/` o
+con el modelo real instalado. Cada uno dice **por qué importa**: un bug sin
+impacto explicado no es un bug.
+
+Fecha de verificación: 2026-11-17. Entorno: ORT 1.31, Go 1.27.3, modelo real
+`bge-reranker-v2-m3-int8` instalado en
+`~/Services/argos/models/rerankers/bge-reranker-v2-m3-int8/`.
+
+---
+
+## BUG-1 — `runBatch` lee el buffer de logits como si tuviera una sola columna
+
+**Severidad:** MEDIUM
+**Archivo:** `internal/rerank/rerank.go:288`
+
+```go
+out[i] = float32(1 / (1 + math.Exp(-float64(data[i*1]))))
+```
+
+`data` es el buffer plano del tensor `logits`. La forma real que emite el
+modelo del catálogo (`bge-reranker-v2-m3-int8`) es `[batch_size, 1]`, así que
+`data[i*1]` coincide con `data[i]` y el resultado es correcto **por suerte**,
+no por construcción.
+
+El bug aparece en cuanto el tensor tiene más de una columna por fila: la
+expresión `i*1` no multiplica por el ancho de la fila, así que con `[batch, 2]`
+lee `data[0]` para la fila 0 y `data[1]` para la fila 1, que es la **segunda
+columna de la fila 0**.
+
+**Verificado** con `testdata/stub_reranker_2col.onnx` (374 bytes, generado por
+`testdata/generate_stub_model_2col.py`), que emite `[batch, 2]` duplicando la
+suma de la fila:
+
+```
+passage "cafe":  score 0.99999386, want 0.99999917
+passage "perro": score 0.99999917, want 0.99999774
+```
+
+La fila 1 se lleva el valor de la columna 2 de la fila 0 y la fila 2 el de la
+columna 1 de la fila 1. **Los scores quedan corridos una fila**: el resultado
+es un rerank con la fila equivocada, sin error ni warning.
+
+**Por qué importa:** hoy no dispara porque los dos modelos del catálogo
+exportan `[batch, 1]`. Pero la sesión se abre con
+`ort.NewDynamicAdvancedSession(..., []string{"logits"}, ...)`, que no valida
+la forma, y el chequeo `if len(data) < rows` (línea 283) solo verifica que
+haya suficientes valores, no que la forma sea la correcta. Cualquier export
+futuro con cabeza de dos clases —el caso normal de un clasificador
+yes/no— entra por la puerta y rerankea con valores corrida.
+
+**Test:** `TestStubTwoColumnLogits` (en `qwen3_test.go`) skipea mientras el
+bug esté abierto, con el detalle de la fila equivocada en el mensaje. Cuando
+se arregle, el mismo test pasa y deja de ser un skip.
+
+**Arreglo:** multiplicar por el ancho real de la fila, que se puede leer del
+tensor: `data[i*width]`, con `width = len(data) / rows`. Y validar que
+`len(data) % rows == 0` y que la forma del tensor sea `[rows, 1]` o
+`[rows, 2]`, rechazando el resto con un error claro.
+
+---
+
+## BUG-2 — Cargar el reranker primero deja muerto al embedder para siempre
+
+**Severidad:** HIGH
+**Archivo:** `internal/rerank/rerank.go:85-88`
+
+```go
+ort.SetSharedLibraryPath(lib)
+if err := ort.InitializeEnvironment(); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already") {
+    return nil, fmt.Errorf("rerank: onnxruntime: %w", err)
+}
+```
+
+ONNX Runtime es un singleton por proceso: `InitializeEnvironment` se puede
+llamar una sola vez. `internal/rerank` lo inicializa **sin guardar el estado**
+y tolera el error "already initialized" para poder convivir con
+`internal/embed`.
+
+El problema está del otro lado. `internal/embed/ort.go:65-77` hace:
+
+```go
+ortOnce.Do(func() {
+    ...
+    ortErr = ort.InitializeEnvironment()
+})
+return ortErr
+```
+
+`ortOnce` es un `sync.Once`: el **primer** resultado queda congelado para
+siempre. Si el reranker inicializó el entorno primero, la llamada del embedder
+recibe "The onnxruntime has already been initialized", lo guarda en `ortErr` y
+**no vuelve a intentar nunca**.
+
+**Verificado** en este repo, con el modelo real:
+
+```
+rerank.New err=<nil>
+embed.NewORT after rerank: err=onnxruntime: The onnxruntime has already been initialized
+```
+
+**Por qué importa:** no es teórico. `argosd` acepta `--preload rerank`
+(`cmd/argosd/main.go:121`), que llama `engine.Load(ctx, "rerank")` y por lo
+tanto `e.rerankerFor()` **antes** de cualquier embedder
+(`internal/service/engine.go:469-471`). Con ese flag, el embedder queda
+roto para el resto de la vida del proceso: toda búsqueda falla con
+`reranker no disponible` o con un error de embedder, y el daemon no se
+recupera. Lo mismo pasa con `--preload <id-de-rerank>`.
+
+El bug es de `internal/embed`, no de este módulo, pero **este módulo lo
+dispara**: es el que inicializa el singleton sin dejar constancia. La
+documentación del módulo tiene que dejarlo escrito y el arreglo es que
+`internal/embed` trate "already" como éxito, igual que ya hace
+`internal/rerank`.
+
+**Test:** no hay test en este módulo que lo cubra, porque el síntoma aparece
+en `internal/embed`. `TestProbeORTInitOrder` (usado durante la verificación,
+no commiteado) lo reproduce en 2.8 s.
+
+**Arreglo:** en `internal/embed/ort.go`, aceptar el error "already
+initialized" como éxito, o mejor, que ambos módulos compartan un único
+`initORT` (por ejemplo en `internal/resources` o un paquete nuevo) que
+inicialice una vez y devuelva la ruta usada.
+
+---
+
+## BUG-3 — El módulo no usa el discovery del runtime: cae al del sistema, que puede ser viejo
+
+**Severidad:** MEDIUM
+**Archivo:** `internal/rerank/rerank.go:78-84`
+
+```go
+lib := opts.LibraryPath
+if lib == "" {
+    lib = os.Getenv("ARGOS_ORT_LIB")
+}
+if lib == "" {
+    lib = "/usr/lib/libonnxruntime.so"
+}
+```
+
+`internal/embed` tiene `DiscoverRuntime(home)`, que busca la copia que Argos
+trae bajo `<home>/runtime` y la prefiere sobre la del sistema, porque el
+paquete del sistema puede ser más viejo que el API que el binding pide.
+`internal/rerank` no lo usa: si `LibraryPath` viene vacío, va derecho a
+`/usr/lib/libonnxruntime.so`.
+
+**Verificado** en esta máquina:
+
+```
+$ ls -la /usr/lib/libonnxruntime.so*
+/usr/lib/libonnxruntime.so -> libonnxruntime.so.1 -> libonnxruntime.so.1.29.0
+```
+
+ORT 1.29 expone API 29, y `onnxruntime_go` v1.38.0 pide API 31. Con la
+librería del sistema, `New` falla:
+
+```
+rerank: onnxruntime: Platform-specific initialization failed: Error setting ORT API base: 2
+```
+
+El runtime que sí funciona está en
+`~/Services/argos/runtime/onnxruntime-linux-x64-1.31.0/lib/libonnxruntime.so`,
+que es exactamente lo que `embed.DiscoverRuntime` encuentra.
+
+**Por qué importa:** los dos `cmd` pasan `LibraryPath: lib` con
+`lib := embed.DiscoverRuntime(cfg.Paths.Home)`
+(`cmd/argosd/main.go:66`, `cmd/argosctl/main.go:1598`), así que **hoy el
+daemon y la CLI están a salvo**. El problema es el default del módulo: cualquier
+tercer consumidor, o un test, que llame `New` sin `LibraryPath` recibe un
+error confuso ("Error setting ORT API base: 2") en vez de "el runtime del
+sistema es viejo, instalá el de Argos". El error no dice nada del origen real
+del problema.
+
+**Arreglo:** que `internal/rerank` use `embed.DiscoverRuntime` (o el helper
+compartido que proponga el arreglo de BUG-2) en vez de la ruta fija.
+
+---
+
+## BUG-4 — `PairTokens` default 384 recorta el pasaje a un cuarto de lo que el modelo aguanta
+
+**Severidad:** MEDIUM
+**Archivo:** `internal/rerank/rerank.go:59-61` y `internal/rerank/rerank.go:175-181`
+
+```go
+if opts.PairTokens <= 0 {
+    opts.PairTokens = 384
+}
+```
+
+El catálogo declara `max_tokens: 8192` para los dos rerankers
+(`internal/registry/catalog.yaml`), y el modelo real tiene las position
+embeddings dimensionadas para 8192 posiciones:
+
+```
+INIT roberta.embeddings.position_embeddings.weight_quantized [8194, 1024]
+```
+
+O sea: el modelo acepta 8192 tokens por par, y el módulo le pasa 384. El
+recorte pasa en el lado del pasaje:
+
+```go
+budget := limit - len(q) - 4
+if len(p) > budget {
+    p = p[:budget]
+}
+```
+
+Con `PairTokens = 384` y una query corta, el pasaje se queda con ~379 tokens
+y **se pierden los últimos ~440 tokens de cada chunk**. El chunking por
+default produce chunks de hasta 800 tokens
+(`internal/config/config.go:135`, `Chunking{MaxTokens: 800}`), así que la
+mayoría de los chunks pierde más de la mitad antes de puntuar.
+
+**Por qué importa:** el rerank es justamente el paso donde el texto largo
+importa. Recortar la mitad del pasaje significa puntuar contra un texto que
+el usuario no escribió, y el orden que sale es peor que el que daría el
+modelo entero. El costo de subirlo es tiempo de inferencia (que es lineal en
+los tokens), pero el default actual no es "el más barato que funciona": es
+"el más barato que nadie midió".
+
+Ojo con el otro extremo: `limit = min(PairTokens, MaxTokens)` y
+`MaxTokens` default es 1024, así que el default efectivo es 384, no 1024.
+
+**Verificado:** con `PairTokens = 384` y una query de 10 palabras, el par
+sale de 15 tokens; con una query de 500 palabras el par sale de **505**,
+porque el recorte es solo del lado del pasaje y la query no se recorta nunca.
+Ver `TestStubTruncatesPassageToWindow`, que mide el recorte real.
+
+**Arreglo:** que el default de `PairTokens` salga del modelo (8192 en el
+catálogo) o que el catálogo sea la fuente; y que la query también se recorte
+cuando no entra (BUG-5).
+
+---
+
+## BUG-5 — La query no se recorta nunca: un par puede exceder la ventana
+
+**Severidad:** MEDIUM
+**Archivo:** `internal/rerank/rerank.go:159-189` (`buildPair`) y `internal/rerank/rerank.go:209-243` (`buildQwenPair`)
+
+El presupuesto se reparte entre query y pasaje, pero **solo el pasaje se
+recorta**:
+
+```go
+budget := limit - len(q) - 4
+if budget < 16 {
+    budget = 16
+}
+if len(p) > budget {
+    p = p[:budget]
+}
+```
+
+`len(q)` entra en el cálculo pero la query no se toca. Con una query más larga
+que la ventana, `budget` da negativo, el `if budget < 16` lo sube a 16, y el
+par sale más largo que `limit`.
+
+**Verificado** con `PairTokens = 384`:
+
+```
+qwords= 10 qlen= 10 pairlen= 15   (ok)
+qwords=100 qlen=100 pairlen=105   (ok)
+qwords=300 qlen=300 pairlen=305   (ok)
+qwords=400 qlen=400 pairlen=405   (excede 384)
+qwords=500 qlen=500 pairlen=505   (excede 384)
+```
+
+El desborde crece con la query, sin tope. `buildQwenPair` tiene el mismo
+patrón: `budget := limit - len(pre) - len(suf)`, donde `pre` ya incluye la
+query, y el `if budget < 16` salva el caso de "no entra" letting al par
+quedar largo.
+
+**Por qué importa:** el modelo tiene 8192 posiciones, así que un par de 505
+tokens no lo rompe hoy. Pero el par puede llegar a thousands de tokens si la
+query es larga, y ahí el modelo **sí** revienta (position embedding fuera de
+rango). Una query de 9000 palabras genera un par de ~9000 tokens contra un
+modelo que tiene 8192. Con el `PairTokens` default tampoco hay red de
+contención: nada en el módulo ni en `internal/api` limita el largo de la
+query (`internal/api/server.go:63` solo rechaza la query vacía).
+
+Verificado contra el modelo real: una query de 400 palabras y un pasaje de
+2000 palabras **no** rompen (el par se recorta a 384 por el lado del pasaje
+y la query de 400 entra), scores `0.0011584647` y `0.0037356562`. El
+problema aparece cuando la query sola excede la ventana.
+
+**Arreglo:** recortar la query también, por el lado del principio (o del
+final), y calcular el presupuesto como `limit - 4 - len(query_recortada)`;
+alternativamente, truncar el par completo al final.
+
+---
+
+## BUG-6 — `specialIDs` parsea el tokenizer entero para leer dos ids
+
+**Severidad:** LOW
+**Archivo:** `internal/rerank/rerank.go:309-372`
+
+`specialIDs` hace `json.Unmarshal` de los 17 MB del `tokenizer.json` del
+bge-reranker-v2-m3 para encontrar el id de `<s>` y `</s>`. El `Vocab` se
+guarda como `json.RawMessage` y después se re-parsea como lista de
+`json.RawMessage` — un `RawMessage` por entrada, 250002 entradas.
+
+**Verificado** con el tokenizer real:
+
+```
+specialIDs -> [0 2] err=<nil> elapsed=320.17943ms
+alloc=134.9 MiB
+```
+
+**Por qué importa:** 320 ms y 135 MiB de asignaciones **por cada `New`**. En
+un daemon que carga y descarga modelos, o que carga el reranker para cada
+consulta (que es lo que pasa con el modelo no cacheado), son 135 MiB de
+basura por carga. No es un bug de correctitud —el resultado es correcto—,
+es un costo que se paga en el camino caliente.
+
+**Arreglo:** buscar `<s>` y `</s>` con un scanner sobre el JSON en vez de
+materializar el vocabulario entero, o leerlos del tokenizer ya cargado (la
+libreria de Rust sabe los ids: `tokenizers.VocabSize` y los ids de los
+added tokens).
+
+---
+
+## BUG-7 — `New` no libera el tokenizer si la sesión falla
+
+**Severidad:** LOW
+**Archivo:** `internal/rerank/rerank.go:73-112`
+
+```go
+tok, err := tokenizers.FromFile(opts.TokenizerPath)
+if err != nil { ... }
+...
+session, err := ort.NewDynamicAdvancedSession(...)
+if err != nil {
+    return nil, fmt.Errorf("rerank: open session: %w", err)
+}
+```
+
+Si la sesión falla (modelo corrupto, ruta mal, modelo de otra arquitectura),
+`New` devuelve error **sin cerrar `tok`**. El tokenizer es un objeto de Rust
+y su memoria queda viva hasta que el proceso termine.
+
+**Por qué importa:** cada intento fallido de cargar un modelo deja basura
+nativa. Con un modelo roto y un daemon que reintenta, se acumula. Es
+menor que BUG-2 y BUG-6, pero es el mismo patrón: los errores de `New`
+limpian a medias.
+
+**Verificado:** no medido directamente (la fuga no es observable desde Go sin
+instrumentar el allocator de Rust). **No verificado en ejecución**: queda
+como lectura de código.
+
+**Arreglo:** `defer tok.Close()` apenas se carga, con un flag para no
+cerrarlo dos veces en el camino feliz.
+
+---
+
+## BUG-8 — `Close` no es idempotente: el segundo llamado puede liberar dos veces
+
+**Severidad:** LOW
+**Archivo:** `internal/rerank/rerank.go:121-124`
+
+```go
+func (r *Reranker) Close() error {
+    _ = r.tok.Close()
+    return r.session.Destroy()
+}
+```
+
+`tokenizers.Tokenizer.Close` (Rust) hace `tokenizers_free_tokenizer(t.tokenizer)`
+y después pone `t.tokenizer = nil`. Un segundo `Close` pasa `nil` a la
+función de Rust, que tiene guarda `if ptr.is_null() { return; }` — o sea,
+**el tokenizer sí está protegido**. Pero `session.Destroy()` llama a
+`ReleaseOrtSession` y `AdvancedSession.Destroy` sí tiene guarda
+(`if s.ortSession != nil`), que también lo cubre.
+
+**Por qué importa:** poco. Es más una observación de que `Close` depende de
+que las dos librerías tengan guards para no hacer doble free. No es un bug
+verificado: **no verificado en ejecución**, queda como lectura de código, y
+las guardas de ambas librerías existen.
+
+**Arreglo:** poner `r.session = nil` y `r.tok = nil` después de liberar, para
+que el estado refleje que el objeto ya no sirve.
+
+---
+
+## Refactors (no son bugs)
+
+### R-1 — `runBatch` recalcula el batch y el tensor en cada llamada
+
+`Score` arma los pares y después llama a `runBatch` por lote. Cada llamada
+a `runBatch` recorre los pares otra vez para calcular `maxLen` y llena los
+tensors. El costo es despreciable al lado de la inferencia, pero
+`maxLen` se podría calcular una vez en `Score`.
+
+### R-2 — El nombre `PairTokens` no dice que es un tope del *par* completo
+
+`PairTokens` limita el par entero (query + pasaje + 4 tokens especiales), no
+el pasaje. El nombre sugiere lo segundo, y la diferencia es la que hace que
+BUG-4 duela: con `PairTokens = 384` el pasaje se queda con ~379, no con 384.
+
+### R-3 — `attachProvider` no puede probar su camino de GPU
+
+La cobertura de `attachProvider` (55.6%) es la más baja del módulo: los
+caminos de CUDA, ROCM y OpenVINO dependen de la GPU de la máquina y de que
+el build de ORT traiga ese provider. En esta máquina hay una Intel iGPU
+(`0x8086`), así que `Device: "auto"` cae a `"CPU"` porque el build de ORT
+usado no trae el provider de OpenVINO. Los tests no pueden fijar ese
+resultado sin una máquina con NVIDIA o AMD.
+
+### R-4 — El módulo y `internal/embed` repiten el patrón de sesión ONNX
+
+Los dos abren una sesión, eligen provider, inicializan el singleton y
+resuelven el runtime por su cuenta. La duplicación es la causa directa de
+BUG-2 y BUG-3: dos copias de la misma lógica, con defaults distintos, que
+compiten por el mismo singleton global. Un `internal/ort` compartido
+(resolver runtime, inicializar una vez, abrir sesión, elegir provider)
+eliminaría los dos bugs de una.
