@@ -1,0 +1,363 @@
+package qdrant
+
+// This file is test-only: an in-process Qdrant that speaks the real gRPC
+// protocol. Tests point a real Store at it, so every assertion goes through
+// proto serialization instead of a hand-written interface double.
+//
+// It implements only the RPCs the Store uses. Everything else stays
+// Unimplemented on purpose: if production code starts calling a new RPC, the
+// test fails loudly instead of silently passing against a stub.
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strconv"
+	"sync"
+	"testing"
+
+	"github.com/qdrant/go-client/qdrant"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type fakeCollection struct {
+	dim     uint64
+	sparse  bool
+	unnamed bool
+	points  map[string]*qdrant.PointStruct
+	indexes map[string]string
+}
+
+type fakeQdrant struct {
+	mu sync.Mutex
+
+	collections  map[string]*fakeCollection
+	createReqs   []*qdrant.CreateCollection
+	indexReqs    []*qdrant.CreateFieldIndexCollection
+	upsertReqs   []*qdrant.UpsertPoints
+	deleteReqs   []*qdrant.DeletePoints
+	queryReqs    []*qdrant.QueryPoints
+	countReqs    []*qdrant.CountPoints
+	existsChecks []string
+
+	// Injected failures, consumed by the matching RPC.
+	getErr    error
+	createErr error
+	deleteErr error
+	existsErr error
+	indexErr  error
+	upsertErr error
+	queryErr  error
+	countErr  error
+
+	// queryHits is returned verbatim by Query, in order.
+	queryHits []*qdrant.ScoredPoint
+}
+
+func newFakeQdrant() *fakeQdrant {
+	return &fakeQdrant{collections: map[string]*fakeCollection{}}
+}
+
+func (f *fakeQdrant) seed(name string, dim uint64, sparse bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.collections[name] = &fakeCollection{
+		dim:     dim,
+		sparse:  sparse,
+		points:  map[string]*qdrant.PointStruct{},
+		indexes: map[string]string{},
+	}
+}
+
+// seedUnnamed creates a collection using the pre-Argos single-vector schema.
+func (f *fakeQdrant) seedUnnamed(name string, dim uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.collections[name] = &fakeCollection{
+		dim:     dim,
+		unnamed: true,
+		points:  map[string]*qdrant.PointStruct{},
+		indexes: map[string]string{},
+	}
+}
+
+func (f *fakeQdrant) collection(name string) *fakeCollection {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.collections[name]
+}
+
+func (f *fakeQdrant) pointCount(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.collections[name]
+	if c == nil {
+		return 0
+	}
+	return len(c.points)
+}
+
+// --- Collections service ---
+
+type fakeCollections struct {
+	qdrant.UnimplementedCollectionsServer
+	f *fakeQdrant
+}
+
+func (s *fakeCollections) Get(_ context.Context, req *qdrant.GetCollectionInfoRequest) (*qdrant.GetCollectionInfoResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.getErr != nil {
+		return nil, s.f.getErr
+	}
+	c := s.f.collections[req.GetCollectionName()]
+	if c == nil {
+		return nil, status.Errorf(codes.NotFound, "Collection `%s` doesn't exist!", req.GetCollectionName())
+	}
+	params := &qdrant.CollectionParams{}
+	if c.unnamed {
+		params.VectorsConfig = &qdrant.VectorsConfig{
+			Config: &qdrant.VectorsConfig_Params{Params: &qdrant.VectorParams{Size: c.dim, Distance: qdrant.Distance_Cosine}},
+		}
+	} else {
+		params.VectorsConfig = qdrant.NewVectorsConfigMap(map[string]*qdrant.VectorParams{
+			"dense": {Size: c.dim, Distance: qdrant.Distance_Cosine},
+		})
+	}
+	if c.sparse {
+		params.SparseVectorsConfig = qdrant.NewSparseVectorsConfig(map[string]*qdrant.SparseVectorParams{
+			"sparse": {Modifier: ptr(qdrant.Modifier_Idf)},
+		})
+	}
+	return &qdrant.GetCollectionInfoResponse{
+		Result: &qdrant.CollectionInfo{Config: &qdrant.CollectionConfig{Params: params}},
+	}, nil
+}
+
+func (s *fakeCollections) Create(_ context.Context, req *qdrant.CreateCollection) (*qdrant.CollectionOperationResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.createErr != nil {
+		return nil, s.f.createErr
+	}
+	s.f.createReqs = append(s.f.createReqs, req)
+	c := &fakeCollection{points: map[string]*qdrant.PointStruct{}, indexes: map[string]string{}}
+	if pm := req.GetVectorsConfig().GetParamsMap(); pm != nil {
+		c.dim = pm.GetMap()["dense"].GetSize()
+	} else {
+		c.unnamed = true
+		c.dim = req.GetVectorsConfig().GetParams().GetSize()
+	}
+	if len(req.GetSparseVectorsConfig().GetMap()) > 0 {
+		c.sparse = true
+	}
+	s.f.collections[req.GetCollectionName()] = c
+	return &qdrant.CollectionOperationResponse{Result: true}, nil
+}
+
+func (s *fakeCollections) Delete(_ context.Context, req *qdrant.DeleteCollection) (*qdrant.CollectionOperationResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.deleteErr != nil {
+		return nil, s.f.deleteErr
+	}
+	if _, ok := s.f.collections[req.GetCollectionName()]; !ok {
+		return nil, status.Errorf(codes.NotFound, "Collection `%s` doesn't exist!", req.GetCollectionName())
+	}
+	delete(s.f.collections, req.GetCollectionName())
+	return &qdrant.CollectionOperationResponse{Result: true}, nil
+}
+
+func (s *fakeCollections) CollectionExists(_ context.Context, req *qdrant.CollectionExistsRequest) (*qdrant.CollectionExistsResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	s.f.existsChecks = append(s.f.existsChecks, req.GetCollectionName())
+	if s.f.existsErr != nil {
+		return nil, s.f.existsErr
+	}
+	_, ok := s.f.collections[req.GetCollectionName()]
+	return &qdrant.CollectionExistsResponse{Result: &qdrant.CollectionExists{Exists: ok}}, nil
+}
+
+// --- Points service ---
+
+type fakePoints struct {
+	qdrant.UnimplementedPointsServer
+	f *fakeQdrant
+}
+
+func (s *fakePoints) Upsert(_ context.Context, req *qdrant.UpsertPoints) (*qdrant.PointsOperationResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.upsertErr != nil {
+		return nil, s.f.upsertErr
+	}
+	s.f.upsertReqs = append(s.f.upsertReqs, req)
+	if c := s.f.collections[req.GetCollectionName()]; c != nil {
+		for _, p := range req.GetPoints() {
+			c.points[p.GetId().GetUuid()] = p
+		}
+	}
+	return &qdrant.PointsOperationResponse{Result: &qdrant.UpdateResult{Status: qdrant.UpdateStatus_Completed}}, nil
+}
+
+func (s *fakePoints) Delete(_ context.Context, req *qdrant.DeletePoints) (*qdrant.PointsOperationResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.deleteErr != nil {
+		return nil, s.f.deleteErr
+	}
+	s.f.deleteReqs = append(s.f.deleteReqs, req)
+	c := s.f.collections[req.GetCollectionName()]
+	if c == nil {
+		return &qdrant.PointsOperationResponse{Result: &qdrant.UpdateResult{Status: qdrant.UpdateStatus_Completed}}, nil
+	}
+	sel := req.GetPoints()
+	if ids := sel.GetPoints(); ids != nil {
+		for _, id := range ids.GetIds() {
+			delete(c.points, id.GetUuid())
+		}
+	}
+	if flt := sel.GetFilter(); flt != nil {
+		for id, p := range c.points {
+			if matchesFilter(p.GetPayload(), flt) {
+				delete(c.points, id)
+			}
+		}
+	}
+	return &qdrant.PointsOperationResponse{Result: &qdrant.UpdateResult{Status: qdrant.UpdateStatus_Completed}}, nil
+}
+
+func (s *fakePoints) Count(_ context.Context, req *qdrant.CountPoints) (*qdrant.CountResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.countErr != nil {
+		return nil, s.f.countErr
+	}
+	s.f.countReqs = append(s.f.countReqs, req)
+	c := s.f.collections[req.GetCollectionName()]
+	if c == nil {
+		return &qdrant.CountResponse{Result: &qdrant.CountResult{}}, nil
+	}
+	var n uint64
+	for _, p := range c.points {
+		if req.GetFilter() == nil || matchesFilter(p.GetPayload(), req.GetFilter()) {
+			n++
+		}
+	}
+	return &qdrant.CountResponse{Result: &qdrant.CountResult{Count: n}}, nil
+}
+
+func (s *fakePoints) Query(_ context.Context, req *qdrant.QueryPoints) (*qdrant.QueryResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.queryErr != nil {
+		return nil, s.f.queryErr
+	}
+	s.f.queryReqs = append(s.f.queryReqs, req)
+	out := s.f.queryHits
+	if lim := req.GetLimit(); int(lim) < len(out) {
+		out = out[:lim]
+	}
+	return &qdrant.QueryResponse{Result: out}, nil
+}
+
+func (s *fakePoints) CreateFieldIndex(_ context.Context, req *qdrant.CreateFieldIndexCollection) (*qdrant.PointsOperationResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	s.f.indexReqs = append(s.f.indexReqs, req)
+	if s.f.indexErr != nil {
+		return nil, s.f.indexErr
+	}
+	c := s.f.collections[req.GetCollectionName()]
+	if c != nil {
+		if _, ok := c.indexes[req.GetFieldName()]; ok {
+			return nil, status.Errorf(codes.AlreadyExists, "Index for field `%s` already exists", req.GetFieldName())
+		}
+		c.indexes[req.GetFieldName()] = req.GetFieldType().String()
+	}
+	return &qdrant.PointsOperationResponse{Result: &qdrant.UpdateResult{Status: qdrant.UpdateStatus_Completed}}, nil
+}
+
+// matchesFilter implements the subset of Qdrant filtering the Store emits:
+// a conjunction of keyword matches.
+func matchesFilter(payload map[string]*qdrant.Value, flt *qdrant.Filter) bool {
+	for _, cond := range flt.GetMust() {
+		fc := cond.GetField()
+		if fc == nil {
+			continue
+		}
+		want := fc.GetMatch().GetKeyword()
+		v := payload[fc.GetKey()]
+		if v == nil {
+			return false
+		}
+		switch {
+		case v.GetStringValue() != "" || v.GetKind() == nil:
+			if v.GetStringValue() != want {
+				return false
+			}
+		case v.GetListValue() != nil:
+			found := false
+			for _, item := range v.GetListValue().GetValues() {
+				if item.GetStringValue() == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// --- harness ---
+
+// startFake boots the fake on a loopback port and returns a Store wired to it.
+func startFake(t *testing.T) (*Store, *fakeQdrant) {
+	t.Helper()
+	f := newFakeQdrant()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer()
+	qdrant.RegisterCollectionsServer(srv, &fakeCollections{f: f})
+	qdrant.RegisterPointsServer(srv, &fakePoints{f: f})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	_, portStr, err := net.SplitHostPort(lis.Addr().String())
+	if err != nil {
+		t.Fatalf("split addr: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("port: %v", err)
+	}
+	s, err := New("127.0.0.1", port)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s, f
+}
+
+func mustCollection(t *testing.T, f *fakeQdrant, name string) *fakeCollection {
+	t.Helper()
+	c := f.collection(name)
+	if c == nil {
+		t.Fatalf("collection %q was not created", name)
+	}
+	return c
+}
+
+func strPtr(v string) *string { return &v }
+
+var _ = fmt.Sprintf

@@ -1,0 +1,159 @@
+# internal/store/qdrant
+
+Capa de almacenamiento vectorial. Es la **única** que habla con Qdrant.
+
+## Por qué no hay interfaz de vendor
+
+El paquete no esconde Qdrant detrás de un `Store` abstracto propio, y no es un descuido. La
+decisión está escrita en el doc comment de `store.go:1-4`:
+
+> It is not hidden behind a vendor interface on purpose: every method here is a Qdrant concept,
+> and an abstraction would only be a worse copy of this API.
+
+Cada método usa vocabulario de Qdrant (`EnsureCollection`, `UpsertWithWait`, `DeleteByPayload`,
+`SearchHybrid`). Una interfaz `VectorStore` con esos nombres no aporta nada: el llamador igual
+necesita saber qué emite Qdrant.
+
+## Superficie pública
+
+| Método | Qué hace | Nota |
+|---|---|---|
+| `New(host, port)` | Conecta por gRPC | REST en `host:6333`, snapshots en `/qdrant/snapshots` |
+| `NewWithREST(host, port, restURL, snapshotsPath)` | Conecta con endpoints custom | Para Qdrant remoto o re-mapeado |
+| `EnsureCollection(ctx, name, dim, quantization)` | Crea si falta, **verifica** si existe | Devuelve `created bool` |
+| `Health(ctx)` | El servidor responde | No necesita colecciones |
+| `CollectionDim(ctx, name)` | Dimensión del vector | 0 si no está |
+| `EnsurePayloadIndexes(ctx, collection)` | Crea los índices de payload | Idempotente |
+| `Upsert(ctx, collection, points)` | Escribe y espera | `wait=true` |
+| `UpsertWithWait(ctx, collection, points, wait)` | Escribe, controlando el wait | Ingesta masiva usa `false` |
+| `Search(ctx, collection, vector, limit, filter)` | Búsqueda dense | |
+| `SearchHybrid(ctx, collection, dense, sparseIdx, sparseVal, limit, filter)` | Dense + sparse con RRF | Cae a dense si no hay sparse |
+| `DeleteByPayload(ctx, collection, field, value)` | Borra por coincidencia exacta | Lo usa el prune |
+| `DeleteByIDs(ctx, collection, ids)` | Borra ids concretos | Lotes de 256 |
+| `Count(ctx, collection, filter)` | Cuenta con filtro exacto | |
+| `DeleteCollection(ctx, name)` | Borra la colección | Idempotente |
+
+`Point` y `Hit` son alias de `internal/types` — no hay structs duplicados.
+
+## Esquema de colección
+
+Argos usa vectores **con nombre**, no el vector único de Qdrant:
+
+```
+dense:   512 dims, Cosine
+sparse:  IDF modifier
+```
+
+`EnsureCollection` falla con un mensaje explícito si encuentra una colección con el esquema viejo
+(unnamed) o sin vector sparse (`store.go:75-86`). No migra: el error dice qué hacer.
+
+La razón es que mezclar dimensiones en una colección no es recuperable en Qdrant. Por eso el
+`EnsureCollection` **verifica** en vez de asumir:
+
+| Situación | Resultado |
+|---|---|
+| No existe | Crea y devuelve `true` |
+| Existe con la misma dim y sparse | Devuelve `false`, no toca nada |
+| Existe con otra dim | Error: menciona ambas dims |
+| Existe con esquema unnamed | Error: pide dropear o usar otra colección |
+| Existe sin sparse | Error: pide otra colección |
+
+**Esto es lo que hace seguro el reindex**: correrlo dos veces no dropea nada.
+
+## Quantización
+
+`quantization == "int8"` agrega quantization scalar con cuantil 0.99 y `always_ram: true`. Cualquier
+otro valor (incluido vacío) deja la colección sin cuantizar.
+
+`always_ram` es una decisión consciente: en una máquina de 7 GB con el corpus completo, tener el
+índice en disco y paginándolo suma latencia a cada consulta.
+
+## Índices de payload
+
+`EnsurePayloadIndexes` crea seis campos (`store.go:131-156`):
+
+| Campo | Tipo | Para qué |
+|---|---|---|
+| `path` | keyword | Ruta del archivo |
+| `dirs` | keyword | Carpetas padre — lo usa `--path-prefix` |
+| `file_hash` | keyword | Deduplicación y prune |
+| `mtime` | integer | Skip por fecha de modificación |
+| `tags` | keyword | Etiquetas |
+| `lang` | keyword | Filtro por idioma |
+
+El índice se crea **antes** de subir puntos, no después: Qdrant recomienda indexar antes de cargar.
+
+Si el índice ya existe, Qdrant responde "already exists" y eso se trata como éxito. La función es
+idempotente.
+
+## Filtros
+
+`filterFor` (`store.go:322-329`) arma una conjunción de matches exactos por keyword. No hay rango,
+no hay negación, no hay `should`. Es a propósito: los filtros de Argos son Equality (`lang: es`,
+`dirs: learning/projects`).
+
+Un filtro vacío **no** produce una conjunción vacía, que Qdrant leería como "no coincide con nada".
+El caller decide: si el mapa está vacío, no manda filtro.
+
+## Búsqueda hybrid
+
+`SearchHybrid` hace dos prefetches (dense y sparse) y los fusiona con RRF del lado de Qdrant:
+
+```
+Prefetch[0] → dense,  Using: "dense"
+Prefetch[1] → sparse, Using: "sparse"
+Query       → Fusion_RRF
+```
+
+Si no hay vector sparse, `SearchHybrid` delega a `Search` (dense puro). Esa degradación es
+deliberada: el sparse es una mejora, no un requisito.
+
+## Ingesta masiva
+
+`UpsertWithWait` con `wait=false` no bloquea por batch. La indexación manda lotes grandes y espera
+una sola vez al final. El comentario en `store.go:154-156` lo cuantifica: `wait=true` es 3-5x más
+lento por lote.
+
+## Límite de mensajes gRPC
+
+`DeleteByIDs` parte en lotes de 256 ids (`store.go:270-281`). gRPC rechaza mensajes grandes; 256
+ids están muy por debajo del límite. El error de "message too large" salta si ese número sube.
+
+## Snapshots
+
+`internal/store/qdrant/snapshots.go` maneja create/list/restore/delete vía la API REST, no gRPC.
+El path de snapshots se guarda **como lo ve Qdrant dentro del contenedor** (`/qdrant/snapshots`),
+no como el mount point del host. Por eso `NewWithREST` existe: un Qdrant remoto necesita ambos
+ajustes.
+
+## Tests
+
+Dos capas, y la distinction importa:
+
+**`store_contract_test.go`** — 22 tests contra un Qdrant falso **en proceso** (`fake_test.go`).
+El falso implementa el protocolo gRPC real, así que las aserciones pasan por serialización proto
+y no por un doble escrito a mano. Corre siempre, sin red, sin contenedor.
+
+Lo que cubre: creación vs idempotencia, los tres rechazos de esquema, cuantización, los seis
+índices de payload, upsert con sparse, filtros, hybrid y su fallback, delete por payload, delete por
+ids con el troceado a 256, count, delete collection y propagación de errores.
+
+**`store_test.go`** — 4 tests de integración contra un Qdrant real. **Skipean** si no hay
+`QDRANT_HOST`:
+
+```
+go test ./internal/store/qdrant/ -v   # 26 pasan, 4 skipean
+QDRANT_HOST=127.0.0.1 go test ./internal/store/qdrant/ -v   # los 4 también
+```
+
+El falso es deliberado estricto: implementa solo los RPC que el Store usa, y el resto queda
+`Unimplemented`. Si el código de producción empieza a llamar un RPC nuevo, el test falla en voz
+alta en vez de pasar en silencio contra un stub.
+
+## Invariantes
+
+1. `EnsureCollection` nunca dropea. Crear es explícito; cambiar dims es error.
+2. `DeleteCollection` es el único camino destructivo, y solo lo llama `db rm`.
+3. Los ids de punto son UUID: `qdrant.NewID(p.ID)`.
+4. El payload conserva tipos: `payloadOf` (`store.go:332+`) mantiene el entero como entero, no
+   como string. Perder eso obliga al caller a reparsear todo.
