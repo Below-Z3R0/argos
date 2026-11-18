@@ -1,0 +1,140 @@
+package parse
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// This file pins the behaviour documented in bugs.md. Each test asserts what
+// the code does TODAY, so a future fix has to change the test on purpose.
+//
+// They are named TestBehaviour* and not TestBug* on purpose: a bug that gets
+// fixed should turn its test red, which is the signal to update bugs.md.
+
+// BUG-03: a byte order mark before the frontmatter hides it, and the YAML
+// then lands in the body of the chunk.
+func TestBehaviourBOMHidesFrontmatter(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "bom.md")
+	body := "\ufeff---\ntitle: Con BOM\n---\n\ncuerpo\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Markdown{}.Parse(context.Background(), p, "bom.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Title == "Con BOM" {
+		t.Fatal("the frontmatter was detected: the bug is fixed, update bugs.md")
+	}
+	if !strings.Contains(doc.Sections[0].Body(), "title: Con BOM") {
+		t.Fatalf("expected the YAML to stay in the body: %q", doc.Sections[0].Body())
+	}
+}
+
+// BUG-04: the <title> of an HTML page is indexed as body text and the
+// document title falls back to the file name.
+func TestBehaviourHTMLTitleGoesToTheBody(t *testing.T) {
+	body := `<html><head><title>EL TITULO</title></head><body><p>texto</p></body></html>`
+	doc, err := HTML{}.Parse(context.Background(), writeFile(t, "g.html", body), "g.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Title != "g" {
+		t.Fatalf("title = %q, the <title> is used", doc.Title)
+	}
+	if !strings.Contains(allBody(doc), "EL TITULO") {
+		t.Fatalf("the <title> should be in the body: %q", allBody(doc))
+	}
+}
+
+// BUG-05: nav and footer are not stripped, only script and style are.
+func TestBehaviourHTMLNavIsNotStripped(t *testing.T) {
+	body := `<html><body><nav>Menu</nav><h1>T</h1><footer>Pie</footer></body></html>`
+	doc, err := HTML{}.Parse(context.Background(), writeFile(t, "g.html", body), "g.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := allBody(doc)
+	for _, want := range []string{"Menu", "Pie"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%q was stripped: the bug is fixed, update bugs.md", want)
+		}
+	}
+}
+
+// BUG-06: the paragraphs inside a Word table are not parsed.
+func TestBehaviourDOCXTableContentIsLost(t *testing.T) {
+	path := writeDOCXFiles(t, map[string]string{
+		"word/document.xml": `<w:document xmlns:w="x"><w:body>` +
+			`<w:p><w:r><w:t>FUERA</w:t></w:r></w:p>` +
+			`<w:tbl><w:tr><w:tc><w:p><w:r><w:t>DENTRO DE TABLA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+			`</w:body></w:document>`,
+	})
+
+	doc, err := DOCX{}.Parse(context.Background(), path, "t.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(allBody(doc), "DENTRO DE TABLA") {
+		t.Fatal("the table content was parsed: the bug is fixed, update bugs.md")
+	}
+	if !strings.Contains(allBody(doc), "FUERA") {
+		t.Fatalf("the paragraph outside the table was lost: %q", allBody(doc))
+	}
+}
+
+// BUG-07: EPUB chapters are ordered alphabetically, not by spine.
+func TestBehaviourEPUBOrderIsAlphabetical(t *testing.T) {
+	path := writeEPUBFiles(t, map[string]string{
+		"chapter2.xhtml":  "<html><body><h1>chapter2.xhtml</h1></body></html>",
+		"chapter10.xhtml": "<html><body><h1>chapter10.xhtml</h1></body></html>",
+	})
+
+	doc, err := EPUB{}.Parse(context.Background(), path, "b.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Sections) != 2 {
+		t.Fatalf("sections = %+v", doc.Sections)
+	}
+	if doc.Sections[0].Heading != "chapter10.xhtml" {
+		t.Fatalf("order = %q: the spine is being read, the bug is fixed", doc.Sections[0].Heading)
+	}
+}
+
+// BUG-12: invalid UTF-8 is copied verbatim into the chunk body.
+func TestBehaviourInvalidUTF8ReachesTheBody(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "bad.md")
+	if err := os.WriteFile(p, []byte("# T\n\n\xff\xfe invalido\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Markdown{}.Parse(context.Background(), p, "bad.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if utf8.ValidString(doc.Sections[0].Body()) {
+		t.Fatal("the body is valid UTF-8: the bug is fixed, update bugs.md")
+	}
+}
+
+// BUG-13: one line longer than 8 MiB aborts the whole file.
+func TestBehaviourHugeLineAbortsTheFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big.md")
+	if err := os.WriteFile(p, []byte(strings.Repeat("x", 9*1024*1024)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Markdown{}.Parse(context.Background(), p, "big.md")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("err = %v", err)
+	}
+}
