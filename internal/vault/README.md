@@ -1,0 +1,161 @@
+# internal/vault
+
+Descubrimiento del corpus. Camina el vault y decide **qué archivos entran al índice**. No indexa
+nada: solo produce la lista.
+
+La frontera está puesta a propósito. Los filtros viven acá y no en el indexador porque el mismo
+recorrido alimenta el dry-run, el conteo y el diff incremental futuro. Si el filtro estuviera en
+el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
+
+## Superficie pública
+
+| Símbolo | Qué hace |
+|---|---|
+| `Options` | Qué se incluye: extensiones, exclusiones, directorios salteados, tamaño máximo |
+| `DefaultOptions()` | El default del proyecto: solo Markdown |
+| `Walk(root, opts) ([]File, error)` | Recorre `root` y devuelve los candidatos, ordenados por ruta relativa |
+| `File` | Un candidato: path absoluto, rel, ext, tamaño, mtime |
+| `NormalizeExt(ext) string` | `"md"`, `".MD"`, `" .Pdf "` → `".md"`, `".pdf"`, `""` |
+| `Summarize(files) Summary` | Agrupa por extensión: cantidad y bytes |
+| `Hash(path) (string, error)` | sha256 del contenido, hex |
+
+`Options`:
+
+| Campo | Significado | Default |
+|---|---|---|
+| `Include` | Extensiones a conservar (`".md"`, `"pdf"`). **Vacío significa todas** | `[".md"]` |
+| `Exclude` | Extensiones a quitar del conjunto incluido | vacío |
+| `ExcludeDirs` | Directorios a saltear por **nombre base**, a cualquier profundidad | `[".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"]` |
+| `MaxSize` | Saltea archivos mayores a N bytes. `0` = sin límite | `0` |
+
+## El filtro de extensiones
+
+El orden de la decisión es fijo (`vault.go:115-121`):
+
+1. `ext := NormalizeExt(filepath.Ext(d.Name()))` — minúsculas, con punto.
+2. Si `Include` no está vacío y `ext` no está en él → el archivo no entra.
+3. Si `ext` está en `Exclude` → el archivo no entra. **Exclude gana sobre Include.**
+
+Por eso `Exclude` no es "todo lo que no sea Markdown": es una resta sobre lo que Include ya dejó
+pasar. `Include: [".md", ".txt"]` + `Exclude: ["txt"]` deja solo `.md`.
+
+`Include` vacío significa "todo". Es un default peligroso si se arma a mano: un `Options{}` a mano
+indexa PDFs, `.txt`, `.png` y cualquier cosa que haya en el disco. `DefaultOptions()` es el único
+constructo seguro.
+
+Extensiones aceptadas por defecto: **`.md` únicamente**. Los PDF se incluyen recién cuando el
+caller pasa `Include: [".md", ".pdf"]`.
+
+Un archivo sin extensión (`README`) tiene ext `""`, así que **no entra** con el default. Con
+`Include` vacío, entra.
+
+## Qué NO se ignora
+
+| Cosa | ¿Se ignora? | Por qué |
+|---|---|---|
+| `.gitignore` | **No** | `vault` no lo lee. El filtro es por extensión y por directorio, no por reglas de git |
+| Archivos ocultos | **No**, en general | Un `.notas.md` entra. Solo se saltan los directorios ocultos que están en `ExcludeDirs` |
+| Directorios ocultos | Solo los de `ExcludeDirs` | `.git`, `.obsidian`, `.rag`, `.trash` sí. `.cache`, `.config`, `.venv2` **no** |
+| Archivos dentro de `.git` | Sí | `.git` está en `ExcludeDirs` por nombre base, a cualquier profundidad |
+| `node_modules`, `venv` | Sí | idem, por nombre base |
+
+`ExcludeDirs` matchea el **nombre base**, no la ruta: `ExcludeDirs: ["build"]` saltea
+`/a/build/` y `/b/build/`. No hay forma de excluir "solo el `build` de la raíz".
+
+El `.gitignore` no se sigue por decisión de diseño: el vault personal no es un checkout de git, y
+un archivo ignorado por git puede ser justo el documento que se quiere indexar. Cuando el filtro
+por `.gitignore` haga falta, tiene que entrar como una capa explícita (y con su propio conjunto de
+tests), no como efecto colateral del recorrido.
+
+## Symlinks
+
+`filepath.WalkDir` **no sigue** symlinks. En `vault.go:112` el filtro es:
+
+```go
+if !d.Type().IsRegular() {
+    return nil
+}
+```
+
+Un symlink (a archivo o a directorio) tiene tipo `ModeSymlink`, no `ModeRegular`: se saltea. Consecuencias:
+
+- Un symlink a un `.md` real **no** aparece en el resultado. Se indexa el archivo original, no el
+  enlace.
+- Un symlink a un directorio **no** entra, y por lo tanto **no se recorre**: no hay bucles, no hay
+  recursión infinita, no hace falta ninguna protección contra loops.
+- Un symloop (`a -> b`, `b -> a`) es inofensivo por la misma razón: nunca se sigue.
+
+Esto es lo contrario de `filepath.Walk`, que sí sigue symlinks y sí puede entrar en un loop. La
+elección de `WalkDir` es lo que hace que el bug de loop no exista.
+
+**Excepción:** la raíz. `Walk` hace `os.Stat(root)` (`vault.go:83`), que **sí** sigue symlinks, así
+que una raíz que es symlink a un directorio pasa la validación de "es un directorio". Pero
+`filepath.WalkDir` usa `Lstat` sobre la raíz, así que la entrada de la raíz es el symlink y no un
+directorio: el recorrido no entra en él y devuelve **lista vacía sin error**. Ver `bugs.md`.
+
+## Archivos que cambian durante el recorrido
+
+`Walk` toma el tamaño y el mtime de cada archivo al momento de recorrerlo (`d.Info()`). Si el
+archivo cambia después, esos dos valores quedan viejos — son una foto, no una promesa. `ingest` lo
+sabe: por eso compara mtime y tamaño contra el manifest **antes** de hashear
+(`internal/ingest/ingest.go:162-165`) y vuelve a hashear si no coinciden.
+
+Un archivo que desaparece entre el listado y el `d.Info()` se saltea en silencio (`vault.go:122-125`):
+no es un error, no aparece en la lista. `ingest` lo va a tratar como eliminado en el prune.
+
+## `Hash` — el contrato con el indexador
+
+```go
+func Hash(path string) (string, error)
+```
+
+Devuelve el **sha256 del contenido del archivo**, en hex minúsculas. Sin prefijo, sin salt, sin
+canonicalización: es el sha256 crudo de los bytes, el mismo que `sha256sum` imprime.
+
+Qué incluye: **solo el contenido**. No el path, no el mtime, no el tamaño, no el modo.
+
+Qué no cambia: el formato. Es un contrato, no un detalle interno:
+
+- `manifest.FileState.Hash` guarda este valor (`internal/manifest/manifest.go:21`).
+- `ingest` lo compara contra el manifest para decidir si reindexa
+  (`internal/ingest/ingest.go:166-172`).
+- El mismo hash va al payload de Qdrant como `file_hash`
+  (`internal/ingest/ingest.go:248`), que es por donde el prune borra (`ingest.go:333`).
+
+**Si cambia el algoritmo, se reindexa el vault entero.** No hay migración: los hashes viejos no
+coinciden con los nuevos, así que cada archivo se procesa otra vez y cada payload viejo queda
+apuntando a un `file_hash` que ya no existe. Esa es exactamente la razón por la que este README
+fija el algoritmo en prosa: para que un cambio futuro sea una decisión consciente.
+
+`Hash` es determinista: mismo contenido → mismo hash, siempre. No depende del path ni del mtime,
+así que **mover** un archivo dentro del vault no lo reindexa… salvo que también cambie su ruta
+relativa, que es la clave del manifest (`man.Get(file.Rel)`), y eso sí dispara el reindex del
+archivo. Ojo: mover un archivo es *cambiar su ruta relativa*, y eso invalida la entrada del
+manifest aunque el contenido sea idéntico.
+
+`Hash` lee el archivo entero en memoria solo si el archivo cabe: `io.Copy` va del archivo al
+`hash.Hash`, así que la memoria usada es la del buffer de `io.Copy` (32 KB), no la del archivo.
+Un PDF de 200 MB no se carga entero en RAM.
+
+## Errores
+
+| Situación | Resultado |
+|---|---|
+| La raíz no existe | `vault: <error de os.Stat>` (`vault.go:84-86`) |
+| La raíz no es un directorio | `vault: root is not a directory` (`vault.go:87-89`) |
+| Sin permiso para leer un subdirectorio | Se saltea ese subdirectorio, el resto del recorrido sigue |
+| Sin permiso para leer un archivo | Se saltea el archivo |
+| Un archivo desaparece durante el recorrido | Se saltea en silencio |
+
+El wrap `"vault: %w"` solo existe en el `os.Stat` inicial. Los errores del recorrido se devuelven
+crudos. Ver `bugs.md`.
+
+## Invariantes
+
+1. `Walk` nunca sigue symlinks: un symlink no es un archivo regular y no se entra a un directorio
+   enlazado. Sin loops posibles.
+2. `Exclude` gana sobre `Include`.
+3. `Include` vacío = todas las extensiones. `DefaultOptions()` es el único default seguro.
+4. `ExcludeDirs` matchea por nombre base, a cualquier profundidad.
+5. `Hash` es sha256 hex del contenido puro. Cambiarlo reindexa todo.
+6. Un error de permisos en una rama no aborta el recorrido.
