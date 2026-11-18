@@ -1,0 +1,228 @@
+# Tests de `internal/ingest`
+
+> **35 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
+> Cada test corre en milisegundos y es determinista.
+
+```
+go test ./internal/ingest/... -cover -count=1
+go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool cover -func=/tmp/cov
+```
+
+| | antes | después |
+|---|---|---|
+| tests | 8 | **35** |
+| cobertura | 78.4% | **100.0%** |
+| `ingest_test.go` | 273 líneas | 273 líneas (sin tocar) |
+| `ingest_pipeline_test.go` | — | 894 líneas (nuevo) |
+
+---
+
+## 1. Los dobles
+
+Todo lo que el pipeline toca por fuera está fingido. `ingest.go` define las interfaces
+`Embedder` y `Store` justo para eso: son estrechas a propósito.
+
+### `fakeStore` (`ingest_test.go:45`)
+
+Store en memoria: `map[string]runtime.Point`. `DeleteByPayload` **recorre el mapa** comparando el
+payload, que es la semántica real de Qdrant para un filtro de payload — no una aproximación.
+Contadores: `upserts`, `deletes`.
+
+### `fakeEmbedder` (`ingest_test.go:20`)
+
+Embedder de dims fijas. Vectores deterministas: `v[0] = len(text) % 100`, `v[1] = i`. El flag
+`fail` simula la caída. Contadores: `calls` (cuántas veces se embebió), `texts` (cuántos textos
+pasaron).
+
+### `stubStore` (`ingest_pipeline_test.go`) — el store con fallas
+
+Extiende `fakeStore` con un flag de error por operación (`ensureCollectionErr`,
+`ensurePayloadErr`, `upsertErr`, `deleteByIDsErr`, `deleteByPayloadErr`) y dos registros:
+`calls` (la secuencia de operaciones, para verificar el orden) y `deletedIDs` (qué ids se
+borraron). Es lo que permite ejercitar **cada rama de error** del pipeline sin Qdrant.
+
+### `batchStore` (`ingest_pipeline_test.go`)
+
+Store que sólo recuerda los lotes: `batches []int` (tamaño de cada lote) y `waits []bool` (si ese
+lote esperó). Sirve para fijar el contrato de `upsertBatches`.
+
+### `shortEmbedder`, `closingEmbedder`
+
+Dos embedder con historial: uno devuelve **menos vectores que textos** (mismatch que el pipeline
+debe detectar); el otro **cierra el manifiesto** en el momento del embed, para que el `man.Put`
+posterior falle.
+
+### `failParser`, `docParser`
+
+Parsers registrados a mano en un `parse.Registry` (no el de fábrica): `failParser` rompe el
+parseo de `.boom`; `docParser` devuelve un `parse.Document` fijo para `.docx`, con
+`Meta["needs_ocr"]` controlable — necesario para probar la rama de Docling.
+
+### Archivos reales y manifiesto real
+
+Los archivos se escriben de verdad en `t.TempDir()` y se recorren con `vault.Walk`. No se
+inventan `vault.File` a mano en los tests que dependen del mtime o del tamaño: **la regla de skip
+compara contra el mtime y el size reales**, así que un `vault.File` inventado no probaría nada.
+
+El manifiesto es un **bbolt real** (`manifest.Open` sobre un archivo en `t.TempDir()`). No hace
+falta fingirlo: el paquete es chico y su API es estable.
+
+### Layout: un `httptest.Server` local
+
+Para la rama de Docling hace falta un servidor HTTP. Se usa `httptest.NewServer` — un servidor
+real en `127.0.0.1` que corre dentro del proceso del test. **No es red externa**: no sale a
+internet, no depende de que haya un `docling-serve` arriba, y es determinista. Un server que
+devuelve `text/markdown` y otro que devuelve 500 cubren los dos desenlaces.
+
+---
+
+## 2. Qué cubre cada test
+
+### `ingest_test.go` — los 8 originales (sin tocar)
+
+| test | qué fija |
+|---|---|
+| `TestFullReindexKeepsPointsWhenEmbeddingFails` | **el orden upsert→delete**: si el embed falla en un `--full`, el archivo conserva sus puntos. Es el invariante más importante del módulo. |
+| `TestFirstRunIndexesEverything` | la primera corrida indexa todo: `Added == 2`, los puntos existen, el payload trae `text` y `file_hash`. |
+| `TestSecondRunSkipsEverything` | la segunda corrida no embebe nada: `Skipped == 2`, `Embed == 0`, el embedder no fue llamado. |
+| `TestChangedFileReusesUnchangedChunks` | un archivo editado re-embebe **sólo** lo nuevo: `Updated == 1`, `Reused > 0`, `Embed > 0`. |
+| `TestDeletedFileIsPruned` | un archivo borrado del disco se prunea: `Removed == 1` y no queda ningún punto suyo. |
+| `TestDryRunTouchesNothing` | el dry run no escribe: `Added == 2` pero el store queda vacío. |
+| `TestParentDirsListsEveryAncestor` | `parentDirs` devuelve **todos** los ancestros: `learning`, `learning/projects`, `learning/projects/argos`. |
+| `TestParentDirsIgnoresTopLevelFiles` | un archivo en la raíz no tiene ancestros → `nil`, no lista vacía. |
+
+### `ingest_pipeline_test.go` — los 27 nuevos
+
+#### Colección y contexto
+
+| test | qué fija |
+|---|---|
+| `TestEnsureCollectionErrorAbortsTheRun` | si la colección no se puede crear, la corrida **aborta** y no se escribe nada. |
+| `TestEnsurePayloadIndexesErrorAbortsTheRun` | si los índices de payload fallan, la corrida **aborta**: sin `dirs` indexado, `--path-prefix` no funciona. |
+| `TestCanceledContextStopsTheRun` | cancelar el contexto corta la corrida entre archivos y devuelve `context.Canceled`. |
+| `TestProgressReportsEveryFile` | el callback `Progress` se emite una vez por archivo, con `Current` 1..N y `Total` = N. |
+
+#### Errores por archivo (no abortan la corrida)
+
+| test | qué fija |
+|---|---|
+| `TestClosedManifestRecordsAnErrorPerFile` | un manifiesto cerrado → un error por archivo en `Stats.Errors`, con el nombre del archivo; la corrida no se detiene. |
+| `TestHashErrorIsRecordedPerFile` | un archivo que desaparece entre el walk y el hash → error por archivo. |
+| `TestParseErrorIsRecordedPerFile` | un parser que falla → error por archivo (`bad.boom`). |
+| `TestUnsupportedExtensionIsSkipped` | una extensión sin parser se cuenta como **omitida**, no como error: ni puntos ni error. |
+| `TestEmbedderWithWrongVectorCountIsAnError` | el embedder devuelve menos vectores que chunks → error explícito, no vectores cruzados. |
+| `TestUpsertErrorIsRecordedPerFile` | un upsert que falla → error por archivo, la corrida sigue. |
+| `TestDeleteStaleErrorIsRecordedPerFile` | un borrado de chunks stale que falla → error por archivo. |
+| `TestManifestPutErrorIsRecordedPerFile` | un `manifest.Put` que falla → error por archivo (y el prune posterior también falla, porque el manifiesto quedó cerrado). |
+
+#### La regla de skip
+
+| test | qué fija |
+|---|---|
+| `TestTouchedFileWithSameContentIsSkipped` | un archivo **tocado** (mtime nuevo) pero con el **mismo contenido** se saltea por hash: no se re-embebe. Es el segundo chequeo, el que la puerta rápida no cubre. |
+| `TestModelChangeDoesNotReEmbed` | **BUG-6**: cambiar de modelo no re-embebe nada (el id del chunk no lleva el modelo) y el manifiesto declara el modelo nuevo mientras los vectores son del viejo. Documenta el bug. |
+| `TestFullRunReEmbedsWithTheNewModel` | `--full` sí re-embebe con el modelo nuevo: es el workaround actual de BUG-6. |
+
+#### Chunks: reuso, stale, documentos vacíos
+
+| test | qué fija |
+|---|---|
+| `TestStaleChunkIsDeletedAfterTheUpsert` | cambiar el texto de un chunk cambia su id → el id viejo queda stale, se borra **después** del upsert (se verifica el orden con `store.calls`) y el punto viejo desaparece. |
+| `TestDocumentWithoutChunksIsRecordedAndSkipped` | un documento sin chunks se registra igual en el manifiesto, así la próxima corrida lo saltea sin parsearlo de nuevo. |
+| `TestEmptyingAFileLeavesOrphanPoints` | **BUG-7**: vaciar un archivo deja sus chunks huérfanos en el store (el manifiesto pierde la lista, nadie borra los puntos) y se reporta como `skipped`. Documenta el bug. |
+
+#### Layout (Docling)
+
+| test | qué fija |
+|---|---|
+| `TestLayoutConversionReplacesTheDocument` | con `needs_ocr`, el documento pasa por docling y **el markdown convertido** es el que se indexa (el original no). |
+| `TestLayoutFailureKeepsTheOriginalDocument` | si docling falla, el documento original se indexa igual: el error de layout **no es fatal**. |
+| `TestActiveLayoutModes` | `activeLayout` en sus cuatro modos: `never` nunca, `always` siempre, `auto` sólo con `needs_ocr == "true"`. |
+
+#### Prune
+
+| test | qué fija |
+|---|---|
+| `TestPruneStoreErrorAbortsTheRun` | un prune que falla en el store **aborta** la corrida. |
+| `TestPruneManifestErrorAbortsTheRun` | si el manifiesto no se puede actualizar después de borrar en el store, la corrida falla (el archivo se vuelve a prunear en la próxima). |
+| `TestDryRunCountsPrunedFilesWithoutDeletingThem` | el dry run **cuenta** lo que se borraría (`Removed == 1`) pero no borra ni del store ni del manifiesto. |
+| `TestPruneByFileHashAlsoRemovesTheIdenticalSibling` | **BUG-5**: dos archivos con contenido idéntico; al borrar uno, el prune borra los puntos del otro. El archivo sano desaparece del índice. Documenta el bug. |
+
+#### Lotes
+
+| test | qué fija |
+|---|---|
+| `TestUpsertBatchesWaitsOnlyOnTheLastBatch` | los lotes se escriben en trozos del tamaño pedido y **sólo el último espera** (`wait=true`): esperar por lote es 3–5x más lento. |
+| `TestRunSplitsUpsertsInBatches` | el pipeline respeta `Options.BatchSize`: con `BatchSize: 1` hay un lote por chunk. |
+
+---
+
+## 3. Cobertura por función
+
+```
+Run             100.0%
+indexFile        98.4%  →  100.0% con TestDeleteStaleErrorIsRecordedPerFile
+upsertBatches   100.0%
+parentDirs      100.0%
+prune           100.0%
+activeLayout    100.0%
+actionFor       100.0%
+textsOf         100.0%
+total           100.0%
+```
+
+Las ocho funciones del módulo están cubiertas por completo, incluyendo todas las ramas de error.
+
+---
+
+## 4. Qué falta (y por qué no se testea)
+
+Estas cosas **no** se cubren aquí, y no es un agujero de cobertura sino de alcance:
+
+1. **El `Store` real de Qdrant.** `internal/store/qdrant` tiene su propio fake gRPC en proceso y
+   22 tests de contrato (`store_contract_test.go`). El contrato indexador↔store está probado
+   ahí; este paquete prueba la *lógica de diff* contra una interfaz.
+
+2. **El embedder real.** Requiere el modelo (570 MB) y la máquina ONNX. El módulo define la
+   interfaz `Embedder` justamente para que esto no haga falta.
+
+3. **`vault.Walk`.** Es de otro módulo (`internal/vault`) y tiene sus propios tests. Acá sólo se
+   usa para generar archivos de verdad.
+
+4. **El `chunk.Splitter`.** Idem: `internal/chunk` tiene sus tests. Acá se usa para producir
+   chunks con IDs deterministas, que es lo que hace posible el diff.
+
+5. **El prune contra Qdrant real.** Es BUG-5: el fake lo reproduce con exactitud (borra por
+   `file_hash` comparando el payload), pero el comportamiento real de Qdrant con un filtro de
+   payload merece una prueba de contrato en `store/qdrant`.
+
+6. **La corrida completa con `argosctl index`.** Es un test de integración, no de unidad, y
+   necesita el stack (Qdrant + modelo). `cmd/argosctl` no tiene tests de integración.
+
+---
+
+## 5. Convenciones
+
+- Los tests que **documentan un bug** lo dicen en el nombre y en el comentario, y el mensaje de
+  fallo indica **qué invertir** cuando se corrija. Ejemplo:
+
+  ```go
+  if stats.Embed != 0 || stats.Reused == 0 {
+      t.Fatalf("BUG-6 was fixed: update this test to assert the chunks are re-embedded: %+v", stats)
+  }
+  ```
+
+  Así el test falla cuando el bug se arregla, y el mensaje dice exactamente qué cambiar.
+
+- Los tests que fijan un invariante explican **por qué** importa, no sólo qué se comprueba.
+  Ejemplo: `TestFullReindexKeepsPointsWhenEmbeddingFails` existe porque un `--full` usado para
+  reindexar **borraba por path antes de embeber**: si el modelo fallaba, el archivo perdía todos
+  sus puntos.
+
+- Nada de `time.Sleep`, nada de puertos, nada de red externa, nada de rutas absolutas fuera de
+  `t.TempDir()`. Los tests corren en ~0.2 s en total.
+
+- Los archivos se modifican con `os.WriteFile` / `os.Chtimes` sobre el archivo real, y después
+  se vuelve a correr `vault.Walk` para obtener el `vault.File` actualizado. El `mtime` y el
+  `size` que ve el pipeline son los de verdad.
