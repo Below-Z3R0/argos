@@ -1,305 +1,229 @@
 # internal/registry
 
-Catálogo de modelos: la fuente de verdad de **qué modelos existen, dónde están sus archivos,
+Catálogo de modelos: la fuente de verdad de **qué modelos existen, qué archivos los componen,
 cuánta RAM necesitan y con qué dimensionalidad se indexan**.
 
-Módulo de 300 líneas, sin dependencias más allá de `gopkg.in/yaml.v3` y de
-`internal/config`. No hace I/O de red, no carga ONNX, no abre bases de datos: sólo resuelve
-metadatos.
+Es un módulo de datos, 300 líneas, con dos únicas dependencias: `gopkg.in/yaml.v3` para parsear
+y `internal/config` para resolver el home. **No hace I/O de red, no carga ONNX, no abre bases de
+datos y no valida contra el disco**: sólo resuelve metadatos y los valida contra las reglas del
+propio catálogo.
 
-## Superficie pública
+## Las dos fuentes y quién las lee
 
-| Símbolo | Qué hace |
-|---|---|
-| `Load() (*Catalog, error)` | Carga el catálogo embebido y lo mergea con el del usuario. |
-| `Catalog.Get(id string) (Model, bool)` | Busca un modelo por id. Devuelve una **copia** del `Model`. |
-| `Catalog.List() []string` | Ids de todos los modelos, **ordenados alfabéticamente**. |
-| `Model` | Metadatos de un modelo (abajo). |
-| `Model.EffectiveDims() int` | Dims con las que realmente se indexa (abajo). |
-| `UserCatalogPath() string` | Ruta del `models.yaml` del usuario: `config.Home()/models.yaml`. |
-
-## Las dos fuentes y su precedencia
-
-Hay **dos** catálogos y el usuario gana:
+Hay dos catálogos y son cosas distintas:
 
 1. **Catálogo embebido** — `internal/registry/catalog.yaml`, incrustado en el binario con
-   `//go:embed catalog.yaml` (`catalog.go:20-21`). Viaja con el ejecutable: no se puede perder
-   ni corromper en disco. Cubre los modelos que Argos soporta de fábrica.
-2. **Catálogo del usuario** — `config.Home()/models.yaml`, declarado en
-   `internal/registry/catalog.yaml` como `models:`. Permite agregar o corregir modelos **sin
-   tocar el binario ni recompilar**.
+   `//go:embed catalog.yaml` (`catalog.go:21-22`). Viaja con el ejecutable: no se puede perder
+   ni corromper en disco.
+2. **Catálogo del usuario** — `config.Home()/models.yaml`, el override opcional.
 
-`Load()` (`catalog.go:84-113`) parsea primero el embebido y después, si el archivo del usuario
-existe, lo parsea y **mergea** con esta regla:
+Lo que **no** existe es una función que cargue ambos a la vez. Hay dos:
 
-> **El catálogo del usuario pisa al embebido por `id`.** Si el usuario define un id que ya
-> existe en el embebido, la entrada del usuario **reemplaza** completa a la embebida (no se
-> mergean campo por campo). Si el usuario define un id nuevo, la entrada **se agrega**.
+| Función | Qué carga | Mergea el del usuario |
+|---|---|---|
+| `Load()` | Sólo el embebido (`catalog.go:123-132`) | No |
+| `LoadFile(path)` | El embebido **más** el archivo de `path` (`catalog.go:135-153`) | Sí |
 
-En los dos casos —reemplazo o agregado— la entrada final es exactamente la del usuario. El
-merge no es un "overlay" de campos: `Load()` no conserva `Specs`, `Files` ni `Name` del embebido
-cuando el usuario redefine el mismo `id`.
+`LoadFile` lee el archivo, parsea el embebido, aplica `Merge` sobre el resultado y **revalida**
+el catálogo entero. `Load()` no toca el disco: re-parsea el YAML embebido en cada llamada.
 
-En el código, esto vive en el bucle de `catalog.go:101-108`:
+Quién usa cuál es decisión del cliente, no del módulo. `cmd/argosctl/main.go:144-153` hace
+`os.Stat` sobre `UserCatalogPath()` y elige `LoadFile` si el archivo existe, `Load` si no.
+`cmd/argosd/main.go:46` llama `Load()` y por lo tanto **el daemon nunca ve el catálogo del
+usuario** (ver `bugs.md`, BUG-9).
 
-```go
-for id, m := range user.Models {
-    if _, exists := c.Models[id]; !exists {
-        c.Models[id] = m   // id nuevo: se agrega
-    } else {
-        c.Models[id] = m   // id existente: el usuario pisa
-    }
-}
-```
+## La regla de merge, exacta
 
-Ambas ramas asignan el mismo valor: la precedencia "usuario > embebido" es **total**, no
-condicional. (Ver `bugs.md`, BUG-3: la condición es código muerto.)
+`Merge` (`catalog.go:160-188`) no es un overlay de campos ni un reemplazo total:
+
+> Para un `id` **nuevo**, la entrada del usuario se agrega **completa**.
+> Para un `id` **existente**, se toman **sólo los pines** de archivo (`sha256` y `size_bytes`)
+> de los `dest` coincidentes. Todo lo demás —`name`, `task`, `tier`, `default`, `specs`,
+> `prefixes`, las URLs— se conserva del catálogo embebido.
+
+Los pines se matchean por `dest`. Un `dest` del archivo del usuario que no existe en la entrada
+base se descarta, y un pin vacío (`sha256: ""` o `size_bytes: 0`) **no** pisa el valor que ya
+tenía. La intención está en el comentario del código (`catalog.go:155-159`): una copia obsoleta
+del catálogo no debe resucitar tiers viejos, presupuestos de RAM ni defaults.
+
+Consecuencia práctica: `argosctl models sync` escribe un `models.yaml` con el catálogo
+**completo**, pero de ese archivo sólo se leen los pines (ver `bugs.md`, BUG-2).
 
 ## Anatomía de una entrada
 
-El esquema real está en `internal/registry/catalog.yaml` (30 líneas, 2 modelos). Copiado
-literal:
+El tipo Go que deserializa el YAML (`catalog.go:35-103`):
+
+```go
+type Catalog struct {
+	Version int     `yaml:"version"`
+	Updated string  `yaml:"updated"`
+	Models  []Model `yaml:"models"`
+}
+
+type Model struct {
+	ID       string `yaml:"id"`
+	Name     string `yaml:"name"`
+	Task     string `yaml:"task"`
+	Tier     string `yaml:"tier"`
+	Default  bool   `yaml:"default"`
+	Family   string `yaml:"family"`
+	License  string `yaml:"license"`
+	Homepage string `yaml:"homepage"`
+	Notes    string `yaml:"notes"`
+
+	QueryInstruction string `yaml:"query_instruction"`
+	RerankFormat     string `yaml:"rerank_format"`
+	Prefixes         Prefixes `yaml:"prefixes"`
+	Specs            Specs    `yaml:"specs"`
+	Files            []File   `yaml:"files"`
+}
+```
+
+`Files` es una lista de `File` (`catalog.go:97-103`), no de strings: cada artefacto tiene `url`,
+`dest`, `size_mb`, `size_bytes` y `sha256`. `DefaultDims` vive **dentro** de `Specs`, no en
+`Model`.
+
+`models:` es una **lista** de entradas, igual que en el embebido (`catalog.go:38`,
+`catalog.yaml:8-9`). Escrito como **mapa** (`models:` → `id:` como clave) no parsea:
+`cannot unmarshal !!map into []registry.Model` (ver `bugs.md`, BUG-5).
+
+## El catálogo embebido
+
+`catalog.yaml` tiene 183 líneas y **6 modelos**. Fragmento real:
 
 ```yaml
 models:
-  qwen3-embed-0.6b:
-    name: Qwen3 Embed 0.6B
-    files:
-      - model.onnx
-      - tokenizer.json
+  - id: qwen3-embed-0.6b
+    name: Qwen3-Embedding 0.6B
+    task: embedding
+    tier: balanced
+    default: true
     specs:
-      ram_mb: 12288
       dims: 1024
-    default_dims: 512
-  bge-m3:
-    name: BGE-M3
+      default_dims: 512
+      mrl: true
+      ram_mb: 1600
     files:
-      - model.onnx
-      - tokenizer.json
-    specs:
-      ram_mb: 2048
-      dims: 1024
+      - url: https://huggingface.co/onnx-community/Qwen3-Embedding-0.6B-ONNX/resolve/main/onnx/model_int8.onnx
+        dest: model.onnx
+        size_mb: 585
+        sha256: "6d0ea863f78b4a84afa3c7fcba1ec341572b5e28121aef77b7092b1dfdf679c7"
 ```
 
-Y el tipo Go que lo deserializa (`catalog.go:23-39`):
+Los seis, con los valores tal como están en el archivo:
 
-```go
-type Model struct {
-    Name        string `yaml:"name"`
-    Files       []string `yaml:"files"`
-    Specs       Specs   `yaml:"specs"`
-    DefaultDims int      `yaml:"default_dims"`
-}
+| `id` | `task` | `tier` | `default` | `dims` | `default_dims` | `ram_mb` | `max_tokens` |
+|---|---|---|---|---|---|---|---|
+| `qwen3-embed-0.6b` | embedding | balanced | sí | 1024 | 512 | 1600 | 32768 |
+| `embeddinggemma-300m` | embedding | fast | no | 768 | 768 | 380 | 2048 |
+| `bge-m3` | embedding | compat | no | 1024 | 1024 | 750 | 8192 |
+| `e5-base` | embedding | fast | no | 768 | 768 | 800 | 512 |
+| `bge-reranker-v2-m3-int8` | reranker | balanced | sí | — | — | 800 | 8192 |
+| `qwen3-reranker-0.6b` | reranker | quality | no | — | — | 1600 | 8192 |
 
-type Specs struct {
-    RAMMB int `yaml:"ram_mb"`
-    Dims  int `yaml:"dims"`
-}
-```
+Los dos rerankers **no declaran `dims`**: `EffectiveDims()` les devuelve 0 (ver `bugs.md`,
+BUG-11). `qwen3-reranker-0.6b` usa `rerank_format: qwen3` (el prompt ChatML de la exportación
+sequence-classification); el resto, el par BGE vacío.
 
-### `qwen3-embed-0.6b` como ejemplo real
+## La API
 
-Valores **tomados de `internal/registry/catalog.yaml`**, no inventados:
+Todas las firmas, copiadas de `catalog.go`:
 
-| Campo | Valor | Significado |
-|---|---|---|
-| `Name` | `Qwen3 Embed 0.6B` | Nombre para mostrar. |
-| `Files` | `["model.onnx", "tokenizer.json"]` | Archivos esperados del modelo. |
-| `Specs.RAMMB` | `12288` | RAM en MB que el modelo consume (~12 GiB). |
-| `Specs.Dims` | `1024` | **Dimensiones nativas** del encoder. |
-| `DefaultDims` | `512` | Dims por defecto con las que Argos lo indexa. |
+| Símbolo | Qué hace |
+|---|---|
+| `Load() (*Catalog, error)` | Parsea el catálogo **embebido** y lo valida. No lee el archivo del usuario. |
+| `LoadFile(path string) (*Catalog, error)` | Parsea el embebido, le mergea el de `path` y revalida todo. |
+| `Marshal(c Catalog) ([]byte, error)` | Renderiza un catálogo a YAML. Es lo que usa `argosctl models sync` para escribir el override. |
+| `func (c *Catalog) Get(id string) (Model, error)` | Devuelve la entrada con ese `id`. Si no está, error que envuelve `ErrNotFound`. |
+| `func (c *Catalog) Default(task string) (Model, error)` | Devuelve la entrada con `default: true` de esa tarea. Error si no hay ninguna. |
+| `func (c *Catalog) ByTask(task string) []Model` | Los modelos de una tarea, ordenados para mostrar. `task` vacío devuelve todos. |
+| `func (c *Catalog) Tasks() []string` | Los tasks presentes en el catálogo, sin repetir y ordenados alfabéticamente. |
+| `func (c *Catalog) Merge(other Catalog)` | Aplica los overrides del usuario. Sólo pines para ids existentes; entrada completa para ids nuevos. |
+| `func (c *Catalog) Validate() error` | Chequea el catálogo: id, duplicados, task, name, files, tier, URL https, `dest`. |
+| `func (m Model) EffectiveDims() int` | Las dims con las que se indexa ese modelo si el usuario no configuró otras. |
+| `StoreDir(task string) (string, error)` | Mapea un task al subdirectorio del store: `embeddings` o `rerankers`. |
+| `UserCatalogPath() (string, error)` | La ruta del override: `config.Home()/models.yaml`. |
 
-Contraste con `bge-m3` (mismo archivo): `Name: BGE-M3`, `Specs.RAMMB: 2048`,
-`Specs.Dims: 1024`, **sin `default_dims`**.
+Tipos: `Catalog`, `Model`, `Specs`, `Prefixes`, `File`. Constantes: `TaskEmbedding`,
+`TaskReranker`. Variable: `ErrNotFound`.
 
-## `EffectiveDims()`: por qué existe y qué NO es
+`Get` y `Default` devuelven una **copia** del `Model`: modificarla no corrompe el catálogo.
+El `Catalog` cero es usable y no hace panic: `Get` devuelve el error de `ErrNotFound`,
+`ByTask` devuelve `nil` y `Tasks` devuelve `nil`.
 
-`Model.EffectiveDims()` (`catalog.go:66-72`) devuelve, en este orden:
-
-1. `DefaultDims`, si es `> 0`.
-2. Si no, `Specs.Dims` (las dims nativas).
+## `EffectiveDims()`
 
 ```go
 func (m Model) EffectiveDims() int {
-    if m.DefaultDims > 0 {
-        return m.DefaultDims
-    }
-    return m.Specs.Dims
+	if m.Specs.DefaultDims > 0 {
+		return m.Specs.DefaultDims
+	}
+	return m.Specs.Dims
 }
 ```
 
-Para `qwen3-embed-0.6b` eso da **512**, no 1024. Para `bge-m3` da **1024**.
+Es la dimensión que Argos pide cuando `index.dims` no está configurado. Para
+`qwen3-embed-0.6b` da **512**, no 1024; para `bge-m3` da 1024.
 
-**No confundir `Specs.Dims` con `EffectiveDims()`.** `Specs.Dims` es lo que el modelo puede
-producir (dimension nativa del encoder); `EffectiveDims()` es lo que Argos **pide** y lo que
-determina la dimensión de los vectores en Qdrant.
+**No confundir `Specs.Dims` con `EffectiveDims()`.** `Specs.Dims` es lo que el encoder puede
+producir (dimensión nativa); `EffectiveDims()` es lo que Argos pide.
 
-### MRL (Matryoshka Representation Learning)
+El truncado es MRL (Matryoshka Representation Learning): los modelos entrenados con MRL son
+*prefix-consistent*, así que las primeras 512 dimensiones conservan la mayor parte de la señal.
+Por eso `default_dims` es un campo de primera clase: es una decisión de indexado, no una
+propiedad del modelo. El flag `mrl` existe justamente para distinguir el truncado legítimo del
+peligroso: `cmd/argosctl/main.go:1534-1537` avisa cuando se trunca un modelo que **no** es MRL.
 
-El truncado a 512 de un encoder de 1024 dims es exactamente MRL: los modelos Qwen3-embedding
-están entrenados para que sus embeddings sean *prefix-consistent* — las primeras 512 dimensiones
-conservan la mayor parte de la señal semántica. Indexar a 512 dims:
+Dónde se usa `EffectiveDims()`:
 
-- **ahorra** índice y RAM en Qdrant (4× menos vectores y bytes que a 1024);
-- **acelera** la búsqueda;
-- mantiene la calidad de检索 por encima del Recall@10 que da 1024.
+- `internal/service/engine.go:654-662` (`defaultDims`): si `index.dims` es 0, usa
+  `EffectiveDims()`.
+- `internal/service/engine.go:165-169` (`Resolve`): el target por defecto toma las mismas dims.
+- `cmd/argosctl/main.go:1574-1579` (`effectiveDims`): el override explícito gana.
 
-Por eso el catálogo trae `default_dims` como un campo de primera clase: es una decisión de
-indexado, no una propiedad intrínseca del modelo.
-
-### La clave del cache
-
-`EffectiveDims()` es lo que hace que la clave del cache de embeddings sea:
-
-```
-embed:<model>/512
-```
-
-Es decir, la clave lleva **las dims efectivas**, no las nativas. Cambiar `default_dims` en el
-catálogo cambia la clave del cache y por lo tanto invalida (o colisiona, si cambia a la
-misma vez el modelo) las entradas viejas. Ese acople es intencional: si se changearan las dims
-efectivas sin cambiar la clave, el cache devolvería vectores de otra dimensión y la collection
-de Qdrant quedaría con vectores de longitudes mezcladas.
-
-## `UserCatalogPath()`
-
-```go
-func UserCatalogPath() string {
-    return filepath.Join(config.Home(), "models.yaml")
-}
-```
-
-`config.Home()` es el directorio de datos de Argos, configurable por la variable de entorno
-`ARGOS_HOME`. Con `ARGOS_HOME` sin definir, `UserCatalogPath()` apunta al home de Argos por
-defecto (ver `internal/config/config.go`).
-
-El usuario escribe un `models.yaml` con la misma forma que el embebido (sección `models:`) y el
-archivo se mergea sobre el catálogo embebido en el próximo arranque.
+Y de ahí sale la clave del cache de embedders del engine:
+`embed:<model>/<dims>` (`internal/service/engine.go:665`). La clave lleva **las dims efectivas**,
+no las nativas: cambiar `default_dims` en el catálogo cambia la clave y obliga a cargar otra
+sesión. Es acople intencional — si las dims efectivas cambiaran sin cambiar la clave, el cache
+devolvería vectores de otra dimensión y la colección quedaría con longitudes mezcladas.
 
 ## Errores y modos de falla
 
 | Situación | Resultado |
 |---|---|
-| `catalog.yaml` embebido no parsea | `Load()` devuelve **error** (`catalog.go:89-91`). Es un bug de build: el archivo va embebido, no puede "desaparecer" en runtime. |
-| `models.yaml` del usuario **no existe** | No es error. Se ignora y queda sólo el embebido (`catalog.go:96-98`, `os.IsNotExist`). |
-| `models.yaml` del usuario **existe pero es YAML inválido** | `Load()` devuelve **error** (`catalog.go:99-100`). El catálogo embebido se descarta aunque sea válido. Ver `bugs.md`, BUG-1. |
-| `models.yaml` con **id repetido** | Error de `yaml.v3` ("mapping key ... already defined"), envuelto por `Load()`. Ver `bugs.md`, BUG-2. |
-| `models.yaml` con una entrada **sin `name`/`files`/`specs`** | **No** hay error: la entrada se carga con los campos en cero (`Name: ""`, `Files: nil`, `Specs` en cero). Ver `bugs.md`, BUG-4. |
+| El YAML embebido no parsea | `Load()` devuelve error (`catalog.go:126-127`). Es un bug de build: el archivo va embebido. |
+| El YAML embebido no valida | `Load()` devuelve el error de `Validate` (`catalog.go:128-130`). |
+| `models.yaml` **no existe** | `LoadFile` devuelve el error de `os.ReadFile` — un `*PathError` crudo, no un mensaje amigable. Quien debe decidir es el cliente (`os.Stat` primero). |
+| `models.yaml` existe pero es YAML inválido | `LoadFile` devuelve error (`catalog.go:141-143`), envuelto con la ruta. El catálogo embebido se descarta aunque sea válido (ver `bugs.md`, BUG-1). |
+| `models.yaml` con un `id` repetido | No da error: `Merge` colapsa los duplicados antes de que `Validate` los vea. Gana la primera entrada, con los pines de la última (ver `bugs.md`, BUG-3). |
+| `models.yaml` con una entrada sin `name` o sin `files` | Error de `Validate` y **falla la carga entera**: no se sirve ni el catálogo embebido. |
+| `models.yaml` con campos mal escritos | Se ignoran en silencio: el parser no usa `KnownFields` (ver `bugs.md`, BUG-6). |
+| `Get` con un `id` inexistente | Error que envuelve `ErrNotFound`; se comprueba con `errors.Is`. |
+| `Default` sin default para el task | Error que envuelve `ErrNotFound`. |
+| `StoreDir` con un task desconocido | Error `unknown task`. |
+| `UserCatalogPath` sin home resoluble | Error: no se puede determinar `config.Home()`. |
 
-`Load()` **no cachea**: cada llamada re-parsea el YAML embebido y relee `models.yaml` del disco.
-Es intencional (el usuario puede editar el catálogo entre llamadas) y barato.
+`Load()` **no cachea**: cada llamada re-parsea el YAML embebido. Es barato y deliberado.
 
-## Notas de uso
+## Qué valida `Validate()` y qué no
 
-- `Catalog.Get` devuelve una **copia** del `Model`; modificar lo que devuelve no corrompe el
-  catálogo.
-- `Catalog.List()` devuelve los ids **ordenados**: es la lista que se muestra al usuario, y el
-  orden importa para los tests de snapshots.
-- El `Catalog` cero (`&Catalog{}`) es usable: `Get` devuelve `(Model, false)` y `List` devuelve
-  `nil`. No hay panic.
-- `UserCatalogPath()` no toca el disco: sólo arma la ruta. Que el archivo exista o no, es
-  cosa de `Load()`.
+`Validate` (`catalog.go:191-223`) chequea, en este orden: `id` no vacío, `id` sin duplicados,
+`task` conocido (`embedding` o `reranker`), `name` no vacío, al menos un archivo, `tier` dentro
+de `tierOrder`, URL de archivo `https://` y `dest` no vacío.
+
+Lo que **no** chequea, y es una limitación conocida:
+
+- Que `default_dims` no supere las dims nativas (BUG-7). El síntoma aparece en el embedder,
+  no en la validación.
+- Que un modelo de embedding tenga `dims > 0` (BUG-12).
+- Que exista exactamente un default por task (BUG-10).
+
+Un id agregado por el usuario con `default: true` **no** cambia el default: `Merge` lo agrega
+al final de `c.Models` y `Default` devuelve el primer match en orden de slice, que sigue siendo
+el embebido.
 
 ## Documentos relacionados
 
-- `bugs.md` — defectos verificados de este módulo (con `archivo:línea`).
-- `tests.md` — qué cubre `catalog_test.go` y qué falta.
+- `bugs.md` — 12 defectos verificados de este módulo, con `archivo:línea`.
+- `tests.md` — qué cubre `catalog_test.go` y `catalog_extra_test.go`, y qué falta.
 - `catalog.yaml` — el catálogo embebido, fuente de todos los valores citados arriba.
-
----
-
-## Corrección de API (agregada 2026-11-18)
-
-> **Las secciones de arriba describen una API que no coincide con el código.** No se
-> reescribieron porque el README ya estaba aprobado; esta sección anota la realidad
-> verificada contra `internal/registry/catalog.go`. Ver `bugs.md`, BUG-4.
-
-### Firmas reales
-
-| Símbolo | Firma real | Ubicación |
-|---|---|---|
-| `Load` | `func Load() (*Catalog, error)` | `catalog.go:123` |
-| `LoadFile` | `func LoadFile(path string) (*Catalog, error)` | `catalog.go:135` |
-| `Marshal` | `func Marshal(c Catalog) ([]byte, error)` | `catalog.go:118` |
-| `Catalog.Get` | `func (c *Catalog) Get(id string) (Model, error)` | `catalog.go:226` |
-| `Catalog.Default` | `func (c *Catalog) Default(task string) (Model, error)` | `catalog.go:236` |
-| `Catalog.ByTask` | `func (c *Catalog) ByTask(task string) []Model` | `catalog.go:246` |
-| `Catalog.Tasks` | `func (c *Catalog) Tasks() []string` | `catalog.go:267` |
-| `Catalog.Merge` | `func (c *Catalog) Merge(other Catalog)` | `catalog.go:160` |
-| `Catalog.Validate` | `func (c *Catalog) Validate() error` | `catalog.go:191` |
-| `StoreDir` | `func StoreDir(task string) (string, error)` | `catalog.go:281` |
-| `UserCatalogPath` | `func UserCatalogPath() (string, error)` | `catalog.go:294` |
-| `Model.EffectiveDims` | `func (m Model) EffectiveDims() int` | `catalog.go:89` |
-
-**Correcciones puntuales:**
-
-- `Get` devuelve `(Model, error)`, no `(Model, bool)`. El error envuelve a `ErrNotFound`
-  (`catalog.go:32`), así que se comprueba con `errors.Is`.
-- **No existe `Catalog.List()`.** Lo más cercano es `Tasks()` (los tasks presentes,
-  ordenados) y `ByTask("")` (todos los modelos, ordenados por task y tier).
-- `UserCatalogPath()` devuelve `(string, error)`, no `string`. El error aparece cuando no
-  se puede resolver el home (`catalog.go:296-298`).
-- `Files` es `[]File` (`catalog.go:59`), no `[]string`: cada archivo tiene `URL`, `Dest`,
-  `SizeMB`, `SizeBytes` y `SHA256` (`catalog.go:97-103`).
-- `DefaultDims` vive dentro de `Specs` (`catalog.go:75`), no en `Model`.
-
-### Precedencia real: `Load` vs `LoadFile`
-
-`Load()` parsea **sólo** el catálogo embebido (`catalog.go:123-132`). **No** lee el archivo
-del usuario.
-
-`LoadFile(path)` parsea un catálogo externo, lo **mergea** sobre el embebido y revalida
-(`catalog.go:135-153`). Es el que produce el catálogo final.
-
-Quién llama a cuál es decisión del cliente, no del módulo:
-`cmd/argosctl/main.go:144-153` hace `os.Stat` sobre `UserCatalogPath()` y elige `LoadFile`
-si el archivo existe, `Load` si no.
-
-### La regla de merge, en una línea
-
-> Para un `id` **nuevo**, la entrada del usuario se agrega **completa**. Para un `id`
-> **existente**, se toman **sólo los pines** de archivo (`sha256` y `size_bytes`) de los
-> `dest` coincidentes. Todo lo demás —`name`, `task`, `tier`, `default`, `specs`, las URLs—
-> se conserva del catálogo embebido.
-
-Esto no es un "overlay" de campos ni un reemplazo total. Es lo que hace
-`argosctl models sync` (`cmd/argosctl/main.go:717-761`), que escribe un `models.yaml` con
-el catálogo completo pero del que sólo se leen los pines. Ver `bugs.md`, BUG-2.
-
-### Formato del archivo del usuario
-
-`models:` es una **lista** de entradas, igual que el embebido (`catalog.yaml:8-9`):
-
-```yaml
-models:
-  - id: mi-modelo
-    name: Mi Modelo
-    task: embedding
-    tier: light
-    specs:
-      dims: 512
-      default_dims: 256
-    files:
-      - url: https://example.com/model.onnx
-        dest: model.onnx
-```
-
-Como **mapa** (`models:` → `id:` como clave) **no parsea**: `yaml: unmarshal errors: cannot
-unmarshal !!map into []registry.Model`. Ver `bugs.md`, BUG-5.
-
-### Valores reales del catálogo embebido
-
-`catalog.yaml` tiene **183 líneas y 6 modelos**: `qwen3-embed-0.6b` (embedding, balanced,
-default), `embeddinggemma-300m` (embedding, fast), `bge-m3` (embedding, compat),
-`e5-base` (embedding, fast), `bge-reranker-v2-m3-int8` (reranker, balanced, default) y
-`qwen3-reranker-0.6b` (reranker, quality). `qwen3-embed-0.6b` declara `ram_mb: 1600`
-(`catalog.yaml:25`), `dims: 1024` y `default_dims: 512` (`catalog.yaml:19-20`); `bge-m3`
-**sí** declara `default_dims: 1024` (`catalog.yaml:85`).
-
-### La clave del cache, verificada
-
-`EffectiveDims()` alimenta la clave `embed:<model>/<dims>` en
-`internal/service/engine.go:665`, vía `defaultDims()` (`engine.go:654-662`), que usa
-`EffectiveDims()` cuando `index.dims` no está configurado. La afirmación de arriba es
-correcta; la línea de código de `EffectiveDims` citada en la sección original
-(`catalog.go:66-72`) es `catalog.go:89-94`.
