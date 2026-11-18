@@ -1,0 +1,357 @@
+# bugs — `internal/registry`
+
+Defectos verificados leyendo el código y ejecutando el módulo. Cada entrada lleva
+`archivo:línea`, qué se rompe y por qué importa.
+
+Severidades: **alta** = deja al usuario sin catálogo o corrompe el índice; **media** = el
+comportamiento es razonable pero silencioso o engañoso; **baja** = cosmético o acotado.
+
+Todos los valores citados salen de `internal/registry/catalog.yaml` (183 líneas, 6 modelos)
+y de `internal/registry/catalog.go` (300 líneas). No hay nada inventado.
+
+---
+
+## BUG-1 — Un `models.yaml` corrupto deja a `argosctl` sin catálogo (alta)
+
+**`internal/registry/catalog.go:141-143`** + **`cmd/argosctl/main.go:144-153`**
+
+`LoadFile` devuelve el error de parseo tal cual, envuelto con la ruta:
+
+```go
+if err := yaml.Unmarshal(data, &user); err != nil {
+    return nil, fmt.Errorf("parse %s: %w", path, err)
+}
+```
+
+Y `openCatalog` no cae al catálogo embebido cuando `LoadFile` falla:
+
+```go
+if _, err := os.Stat(user); err == nil {
+    return registry.LoadFile(user)   // si el archivo existe pero está roto, error duro
+}
+return registry.Load()
+```
+
+**Qué se rompe:** un typo de YAML (una tabulación, un `:` de más) en
+`$ARGOS_HOME/models.yaml` hace que **todos** los subcomandos que abren el catálogo fallen
+—`models list`, `models show`, `models install`, `models sync`—, aunque el catálogo embebido
+siga siendo perfectamente válido. El usuario no tiene forma de "volver atrás" desde la CLI:
+no existe `argosctl models reset` (los subcomandos de `models` son `list`, `show`,
+`install` y `sync`), y `argosctl config reset` (`main.go:1016-1020`) sólo borra claves del
+`config.yaml`, no el `models.yaml`. La salida es borrar el archivo a mano.
+
+**Por qué importa:** el catálogo embebido es la fuente de verdad que por diseño nunca puede
+fallar (`//go:embed`, `catalog.go:21-22`). La capa del usuario es opcional y debería
+heredarse de esa misma garantía: si está rota, se ignora con un aviso, no se corta todo.
+Hoy el override es opcional sólo cuando no existe, y es mortal cuando existe pero está roto.
+
+**Cómo se ve:** `parse /home/<user>/Services/argos/models.yaml: yaml: line 12: mapping
+values are not allowed in this context`.
+
+---
+
+## BUG-2 — El override del usuario no puede cambiar nada del metadata de un modelo existente (media)
+
+**`internal/registry/catalog.go:155-188`**
+
+El comentario del código declara la intención ("una copia obsoleta del catálogo no debe
+resucitar tiers antiguos"), y la implementación la cumple al pie de la letra: para un `id`
+que ya existe, `Merge` recorre `m.Files` y **sólo** copia `SHA256` y `SizeBytes` de los
+archivos cuyo `Dest` coincide.
+
+```go
+base := &c.Models[idx]
+for _, f := range m.Files {
+    for j := range base.Files {
+        if base.Files[j].Dest != f.Dest { continue }
+        if f.SHA256 != ""   { base.Files[j].SHA256 = f.SHA256 }
+        if f.SizeBytes != 0 { base.Files[j].SizeBytes = f.SizeBytes }
+    }
+}
+```
+
+**Qué se rompe:** el usuario edita a mano `ram_mb`, `default_dims`, `tier`, `default: true`,
+`task`, `prefixes` o `query_instruction` de un modelo que ya existe. **El cambio se
+descarta en silencio**: no hay error, no hay aviso, el modelo vuelve con los valores
+embebidos.
+
+**Por qué importa:** el único ajuste que la herramienta oficial hace (`argosctl models
+sync`, `cmd/argosctl/main.go:717-761`) es escribir un `models.yaml` con el catálogo
+**completo** — nombre, task, tier, specs, files — cuando en realidad de ese archivo sólo
+se van a leer los pines. El archivo que escribe la herramienta no es un catálogo, es un
+"archivo de pines con forma de catálogo". Y `cmd/argosctl/main.go:757` lo confirma: el
+mensaje al usuario es `pins escritos en <ruta>`.
+
+---
+
+## BUG-3 — Un `id` repetido se colapsa en silencio: gana el primero (media)
+
+**`internal/registry/catalog.go:160-188`** (`Merge`) + **`internal/registry/catalog.go:197-199`**
+(`Validate`)
+
+`Merge` busca el `id` en `c.Models` con un `for` que corta en la primera coincidencia
+(`catalog.go:163-168`). Para un `id` **nuevo**, la primera entrada se agrega
+(`catalog.go:169-171`) y la segunda vuelta la **encuentra** —porque ya está ahí— y entra por
+la rama de los pines.
+
+**Qué se rompe:** un `models.yaml` con el mismo `id` dos veces **no da error**. Verificado:
+
+| Campo | Resultado |
+|---|---|
+| `id`, `name`, `task`, `tier`, `specs` | **Gana la primera entrada** |
+| `files` (URL, `dest`) | **Gana la primera entrada** |
+| `sha256` / `size_bytes` del `dest` coincidente | **Gana la última entrada** |
+
+Es decir, el resultado es una mezcla: metadata de la primera, pines de la última. Y el
+catálogo queda con **una sola** entrada de ese `id`, no con dos.
+
+**Por qué importa:** el usuario copia-pega una entrada para cambiarle un parámetro, se le
+olvida borrar la original, y el archivo se carga sin ningún aviso. El resultado es un
+modelo con la metadata de una entrada y el hash de otra — el peor de los dos mundos, y
+silencioso. Si el `id` duplicado fuera de un modelo embebido, el mismo colapso aplica
+(`Merge` encuentra la entrada base y sólo toma los pines).
+
+**Consecuencia sobre `Validate`:** el chequeo `duplicate model id` de `catalog.go:197-199`
+**es inalcanzable a través de `LoadFile`** — `Merge` colapsa los duplicados antes de que
+`Validate` los vea. Sólo se dispara sobre el catálogo embebido (ver
+`catalog_test.go:65`), donde un duplicado sí es un bug de build. La validación existe,
+pero la ruta que la usa el usuario está cubierta por otra validación más laxa.
+
+**Detalle fino:** como la rama de los pines sólo pinea `Dest` coincidentes, si la segunda
+entrada del par tiene un `dest` distinto, su pin se descarta y el resultado es
+exactamente la primera entrada.
+
+---
+
+## BUG-4 — El README documenta una API que no existe (alta)
+
+**`internal/registry/README.md`** vs **`internal/registry/catalog.go`**
+
+El README describe un módulo con otra API. Discrepancias verificadas:
+
+| README | Realidad (`catalog.go`) |
+|---|---|
+| `Catalog.Get(id) (Model, bool)` | `Get(id) (Model, error)` — `catalog.go:226` |
+| `Catalog.List() []string` | **no existe**. Lo más cercano: `Tasks()` (`catalog.go:267`) y `ByTask()` (`catalog.go:246`) |
+| `UserCatalogPath() string` | `UserCatalogPath() (string, error)` — `catalog.go:294` |
+| `Load()` carga embebido **y** mergea el del usuario | `Load()` sólo carga el embebido (`catalog.go:123`); el merge lo hace `LoadFile()` (`catalog.go:135`), que además sólo toma pines |
+| "el catálogo del usuario **pisa** al embebido por `id`" | Falso para ids existentes: sólo se toman pines (ver BUG-2). Para ids **nuevos** sí se agrega la entrada completa (`catalog.go:169-171`) |
+| `catalog.yaml` tiene "30 líneas, 2 modelos" | 183 líneas, 6 modelos |
+| `Files []string` | `Files []File` — `catalog.go:59`, `catalog.go:97-103` |
+| `DefaultDims` es campo de `Model` | Está dentro de `Specs` — `catalog.go:75` |
+| `qwen3-embed-0.6b` con `ram_mb: 12288` | `ram_mb: 1600` (`catalog.yaml:25`) |
+| `bge-m3` "sin `default_dims`" | `default_dims: 1024` (`catalog.yaml:85`) |
+| El usuario escribe `models:` como **mapa** | El código espera una **lista** (`catalog.go:38`, `catalog.yaml:8`) → ver BUG-5 |
+| `catalog.go:84-113`, `catalog.go:101-108`, `catalog.go:66-72`, `catalog.go:23-39` | Esas líneas no corresponden al código citado |
+
+**Por qué importa:** el README es la puerta de entrada al módulo. Quien lo lea para
+integrar `registry` en otro binario escribirá código que no compila (`Get` con dos
+valores, `List()` inexistente) y, peor, implementará la política de precedencia al revés
+—creyendo que su `models.yaml` pisa al embebido, cuando para ids existentes sólo se toman
+pines—. BUG-5 es la consecuencia directa de seguir el README.
+
+**Nota:** la sección "Corrección de API" agregada al final del README documenta las firmas
+reales. Esta entrada queda como registro de la divergencia.
+
+---
+
+## BUG-5 — El formato documentado para `models.yaml` (mapa) no parsea (media)
+
+**`internal/registry/catalog.go:38`** (`Models []Model`) + **`internal/registry/catalog.yaml:8`**
+
+El tipo Go exige una **lista** de entradas:
+
+```go
+type Catalog struct {
+    Version int     `yaml:"version"`
+    Updated string  `yaml:"updated"`
+    Models  []Model `yaml:"models"`   // lista, no mapa
+}
+```
+
+y el embebido lo confirma (`catalog.yaml:8-9`):
+
+```yaml
+models:
+  - id: qwen3-embed-0.6b
+```
+
+**Qué se rompe:** un `models.yaml` escrito como mapa —`models:` seguido de `id:` como
+clave— da error de deserialización:
+
+```
+parse /…/models.yaml: yaml: unmarshal errors:
+  line 3: cannot unmarshal !!map into []registry.Model
+```
+
+**Por qué importa:** es exactamente el formato que el README documenta (README.md:64-82).
+El usuario que sigue la documentación al pie de la letra no puede crear su primer
+`models.yaml` — y el error que recibe no sugiere que el problema es la forma del documento.
+
+---
+
+## BUG-6 — Los campos mal escritos en `models.yaml` se ignoran en silencio (media)
+
+**`internal/registry/catalog.go:141`** (`yaml.Unmarshal`, sin `KnownFields`)
+
+`yaml.Unmarshal` acepta cualquier clave desconocida y la descarta. No hay
+`Decoder.KnownFields(true)` en ningún lado del módulo.
+
+**Qué se rompe:** `default_dimss: 512`, `ram: 1600` o `defualt: true` pasan la carga sin
+error y sin efecto. Para un `id` nuevo la entrada se agrega tal cual (`catalog.go:169-171`)
+y queda con `default_dims` en cero, así que `EffectiveDims()` devuelve las dims nativas
+(`catalog.go:89-94`) — el modelo se indexa al tamaño nativo sin que nadie lo haya pedido.
+
+**Por qué importa:** el usuario cree que redefinió algo; no cambió nada. Un error tipográfico
+en un YAML de configuración debería ser ruidoso, porque el síntoma (dims unexpectedly
+1024, o el default que no cambia) aparece a kilómetros de la causa.
+
+---
+
+## BUG-7 — `DefaultDims` no se valida contra las dims nativas (media)
+
+**`internal/registry/catalog.go:191-223`** (`Validate`) + **`internal/registry/catalog.go:89-94`** (`EffectiveDims`)
+
+`Validate` comprueba id, id duplicado, task, name, files, tier, URL https y `Dest` no
+vacío. **No** comprueba la relación entre `Specs.DefaultDims` y `Specs.Dims`, ni que
+`Dims > 0` en un modelo de embedding.
+
+**Qué se rompe:** el usuario agrega un modelo nuevo con `default_dims: 4096` y `dims: 1024`
+(el caso "más dims es mejor"). La entrada es aceptada. `EffectiveDims()` devuelve **4096**
+(`catalog.go:89-94` no aplica ningún tope), que es lo que se usa como dimensión de la
+colección Qdrant y como sufijo de la clave del cache (`embed:<model>/4096`), contra un
+encoder que emite 1024. El error aflora en el embedder, no en la validación.
+
+**Por qué importa:** el módulo valida siete cosas y deja pasar la única que produce
+vectores de dimensión incorrecta. Una entrada inválida es barata de rechazar en el
+`Validate` y cara de diagnosticar más adelante.
+
+**Nota:** el catálogo embebido sí es consistente — `catalog_test.go:114-116` lo comprueba
+para cuatro modelos—, pero esa consistencia es un accidente del dato, no una garantía del
+código.
+
+---
+
+## BUG-8 — `UserCatalogPath()` depende de un env leído en vivo, no del `Config` ya cargado (baja)
+
+**`internal/registry/catalog.go:294-300`** → **`internal/config/config.go:264-276`**
+(`Home()` → `defaultHome()`) vs **`internal/config/config.go:123`**
+
+`UserCatalogPath()` llama a `config.Home()`, que es una **función viva**: `defaultHome()`
+lee `ARGOS_HOME` en cada llamada. En cambio, `config.Load()` congela el valor en el struct:
+
+```go
+Home: defaultHome(),   // config.go:123 — congelado al cargar
+```
+
+**Qué se rompe:** si el entorno cambia entre `config.Load()` y la llamada a
+`UserCatalogPath()`, las dos rutas divergen — la config se lee de un directorio y el
+catálogo del usuario se busca en otro. `config.FilePath()` (`config.go:148-156`) usa
+`defaultHome()` directamente, así que tampoco sigue al `Config`.
+
+Además, `UserCatalogPath()` devuelve error si no puede resolver el home
+(`catalog.go:296-298`): con `ARGOS_HOME` vacío y `HOME` vacío, `os.UserHomeDir()` falla y
+no hay ruta. `openCatalog` (`main.go:145-148`) propaga ese error, con lo que un `HOME` no
+definido deja al `argosctl` sin catálogo por un motivo que no aparece en el mensaje.
+
+**Por qué importa:** la ruta de la única extensión del usuario depende de un env que se
+puede mover entre la carga de la config y el uso. Es una inconsistencia real, aunque
+difícil de alcanzar en la práctica porque el proceso no suele cambiar su propio entorno.
+
+---
+
+## BUG-9 — `Load()` no lee el catálogo del usuario, y el nombre engaña (media)
+
+**`internal/registry/catalog.go:123-132`** vs **`cmd/argosctl/main.go:144-153`**
+
+`Load()` parsea **sólo** el YAML embebido. Quien decide si el override entra es el
+cliente, que hace `os.Stat` + `LoadFile`. La API tiene dos funciones con nombres casi
+idénticos y semánticas distintas, y la que parece la principal (`Load`) es la que **no**
+incluye las entradas del usuario.
+
+**Por qué importa:** cualquier consumidor nuevo que llame a `Load()` verá un catálogo sin
+las entradas del usuario y no va a tener forma de saber por qué — el README además le dice
+que `Load()` sí las mergea (ver BUG-4). El merge real vive en `LoadFile`, que además
+*revalida* el catálogo entero después de mergear (`catalog.go:149-151`).
+
+Efecto secundario: `Load()` re-parsea el YAML embebido en cada llamada. Es barato y
+deliberado (el usuario puede editar el catálogo entre llamadas), pero multiplicado por
+`openCatalog` en cada subcomando es trabajo innecesario.
+
+---
+
+## BUG-10 — No hay default por tarea garantizado, y el del usuario es letra muerta (baja)
+
+**`internal/registry/catalog.go:236-243`** (`Default`) + **`internal/registry/catalog.go:169-171`** (`Merge`)
+
+`Default(task)` devuelve el **primer** `m.Task == task && m.Default` en orden de slice.
+`Validate` no garantiza que exista exactamente uno, ni que exista alguno.
+
+**Qué se rompe:** el usuario agrega un modelo nuevo con `task: embedding` y `default: true`.
+`Merge` lo **agrega al final** de `c.Models` (`catalog.go:169-171`), así que el primer
+match sigue siendo el embebido (`qwen3-embed-0.6b`, `catalog.yaml:9-13`). El
+`default: true` del usuario no produce ningún efecto observable, y como `Default` devuelve
+un `Model` y no un índice, el llamador no tiene forma de notar que hubo dos.
+
+**Por qué importa:** el default de una tarea es la decisión que más se nota cuando falla
+(el usuario indexa con el modelo que no quería). Cambiarlo exige editar el YAML embebido
+y recompilar, que es justo lo que el override del usuario promete evitar.
+
+---
+
+## BUG-11 — `EffectiveDims()` devuelve 0 para los rerankers (baja)
+
+**`internal/registry/catalog.go:89-94`** + **`internal/registry/catalog.yaml:133-156`** y
+**`internal/registry/catalog.yaml:158-183`**
+
+Ni `bge-reranker-v2-m3-int8` ni `qwen3-reranker-0.6b` declaran `dims` ni `default_dims`
+en `specs`, así que `EffectiveDims()` devuelve **0** para los dos.
+
+**Qué se rompe:** `cmd/argosctl/main.go:401` arma el tamaño mostrado con
+`fmt.Sprintf("%dx%d", m.EffectiveDims(), m.Specs.MaxTokens)` → `0x8192` en vez de
+`0x0` con sentido. Hoy es cosmético porque un reranker no produce vectores.
+
+**Por qué importa:** `0` es un valor peligroso por defecto en cualquier consumidor futuro
+que use `EffectiveDims()` para decidir una dimensión de colección. Un `if dims > 0` en
+medio del camino es más barato que un `0` silencioso.
+
+---
+
+## BUG-12 — `Validate` acepta entradas sin `dims` en un modelo de embedding (baja)
+
+**`internal/registry/catalog.go:191-223`**
+
+No hay ninguna comprobación de que `Specs.Dims > 0` para `task: embedding`. Una entrada
+nueva del usuario sin `dims` (o con `dims: 0`) pasa la validación con
+`EffectiveDims() == 0`.
+
+**Por qué importa:** es la otra mitad de BUG-7. Un modelo de embedding sin dims no
+puede indexar nada, y el módulo no es el lugar que avise.
+
+---
+
+## Lo que NO es bug
+
+- **`Merge` no deduplica ids nuevos**: es correcto según el diseño (deduplicar y
+  rechazar son la misma decisión, y `Validate` rechaza). El problema es BUG-3: que el
+  rechazo no diga de qué archivo vino.
+- **`Load()` no cachea**: es intencional, el usuario puede editar el catálogo entre
+  llamadas. Está anotado en el README.
+- **El YAML embebido no parsea → `Load()` devuelve error** (`catalog.go:125-127`): es
+  correcto y no puede ocurrir en runtime. `//go:embed` (`catalog.go:21-22`) hace que el
+  archivo falte → **error de compilación**, no un error de arranque; y que esté corrupto →
+  un bug de build que se manifiesta en el primer arranque. El error existe y está
+  envuelto con `parse embedded catalogue`, que es lo que debe.
+- **`catalog.yaml` embebido con `sha256: ""`** en cinco entradas (`catalog.yaml:63`, `:67`,
+  `:71`, `:95`, `:99`): es el estado esperado — los hashes se completan con
+  `argosctl models sync`, que los escribe al `models.yaml` del usuario.
+  `Merge` los pinea contra el embebido, que es exactamente el diseño de BUG-2.
+- **`Validate` rechaza URLs `http://`** (`catalog.go:214-216`): correcto, y ya está
+  cubierto por `catalog_test.go:69`.
+- **`Validate` rechaza entradas sin `id` y sin `name`** (`catalog.go:194-196` y
+  `catalog.go:204-206`): correcto, y ahora cubierto por los tests agregados.
+- **`Get` devuelve una copia** del `Model` (es un `value receiver`, `catalog.go:226`):
+  correcto, el llamador no puede corromper el catálogo.
+- **`Default` devuelve el primer match** (`catalog.go:237-240`): correcto dado que el
+  orden de `c.Models` es estable. El problema real es que no se garantiza que exista
+  exactamente uno (BUG-10), no el criterio de selección.
