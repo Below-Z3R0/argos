@@ -1,0 +1,574 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// configEnvVars are every environment variable this package reads. The tests
+// clear all of them first so the developer's real shell cannot change the
+// outcome.
+//
+// t.Setenv forbids t.Parallel: the process environment is global state, so
+// these tests are deliberately sequential.
+var configEnvVars = []string{
+	"ARGOS_HOME",
+	"ARGOS_CONFIG",
+	"ARGOS_COMPOSE_DIR",
+	"ARGOS_VAULT",
+	"ARGOS_QDRANT_URL",
+	"ARGOS_SERVICE_URL",
+	"ARGOS_LAYOUT_URL",
+	"ARGOS_LAYOUT",
+}
+
+// clearConfigEnv unsets every variable the package reads. t.Setenv restores
+// the previous values when the test ends.
+func clearConfigEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range configEnvVars {
+		t.Setenv(key, "")
+	}
+}
+
+// writeConfig writes a YAML config into a fresh temp dir and returns its path.
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+// validConfig is Default() with an absolute home: the baseline every save
+// and validation test starts from.
+func validConfig(t *testing.T) Config {
+	t.Helper()
+	cfg := Default()
+	cfg.Paths.Home = t.TempDir()
+	return cfg
+}
+
+// loadConfig writes body as a config.yaml and loads it back.
+func loadConfig(t *testing.T, body string) (Config, error) {
+	t.Helper()
+	return Load(writeConfig(t, body))
+}
+
+// --- paths ----------------------------------------------------------------
+
+func TestHomeUsesArgosHome(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ARGOS_HOME", dir)
+	if got := Home(); got != dir {
+		t.Fatalf("Home() = %q, want %q", got, dir)
+	}
+}
+
+func TestHomeFallsBackToUserHome(t *testing.T) {
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	want := filepath.Join(fake, "Services", "argos")
+	if got := Home(); got != want {
+		t.Fatalf("Home() = %q, want %q", got, want)
+	}
+}
+
+func TestHomeIsEmptyWithoutUserHome(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("HOME", "")
+	if got := Home(); got != "" {
+		t.Fatalf("Home() = %q, want empty", got)
+	}
+}
+
+func TestFilePathPrefersArgosConfig(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_HOME", t.TempDir())
+	t.Setenv("ARGOS_CONFIG", "/etc/argos/config.yaml")
+	got, err := FilePath()
+	if err != nil {
+		t.Fatalf("FilePath: %v", err)
+	}
+	if got != "/etc/argos/config.yaml" {
+		t.Fatalf("FilePath() = %q, want the ARGOS_CONFIG value", got)
+	}
+}
+
+func TestFilePathLivesInsideArgosHome(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ARGOS_HOME", dir)
+	got, err := FilePath()
+	if err != nil {
+		t.Fatalf("FilePath: %v", err)
+	}
+	want := filepath.Join(dir, "config.yaml")
+	if got != want {
+		t.Fatalf("FilePath() = %q, want %q", got, want)
+	}
+}
+
+func TestFilePathFailsWithoutHome(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("HOME", "")
+	if _, err := FilePath(); err == nil {
+		t.Fatal("FilePath must fail when the home directory cannot be resolved")
+	}
+}
+
+func TestDefaultComposePointsAtTheOldRepoPath(t *testing.T) {
+	// BUG-3: the default checkout path no longer exists. The repo moved to
+	// ~/Documents/Github/Argos/argos. The literal is pinned here so the fix
+	// has to update this test on purpose.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	want := filepath.Join(fake, "Documents", "Github", "argos")
+	if got := defaultCompose(); got != want {
+		t.Fatalf("defaultCompose() = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultComposeEnvOverride(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ARGOS_COMPOSE_DIR", dir)
+	if got := defaultCompose(); got != dir {
+		t.Fatalf("defaultCompose() = %q, want %q", got, dir)
+	}
+}
+
+func TestDefaultVaultEnvOverride(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ARGOS_VAULT", dir)
+	if got := defaultVault(); got != dir {
+		t.Fatalf("defaultVault() = %q, want %q", got, dir)
+	}
+}
+
+func TestDefaultVaultFallsBackToUserHome(t *testing.T) {
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	want := filepath.Join(fake, "Documents", "Knowledge")
+	if got := defaultVault(); got != want {
+		t.Fatalf("defaultVault() = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultVaultAndComposeAreEmptyWithoutUserHome(t *testing.T) {
+	// os.UserHomeDir fails when HOME is unset: both helpers give up and
+	// return the empty string instead of a broken path.
+	clearConfigEnv(t)
+	t.Setenv("HOME", "")
+	if got := defaultVault(); got != "" {
+		t.Fatalf("defaultVault() = %q, want empty", got)
+	}
+	if got := defaultCompose(); got != "" {
+		t.Fatalf("defaultCompose() = %q, want empty", got)
+	}
+}
+
+// --- defaults -------------------------------------------------------------
+
+func TestDefaultReadsEnvironmentOverrides(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_QDRANT_URL", "http://qdrant:6334")
+	t.Setenv("ARGOS_SERVICE_URL", "http://argosd:7712")
+	t.Setenv("ARGOS_LAYOUT_URL", "http://docling:5001")
+	t.Setenv("ARGOS_LAYOUT", "never")
+
+	cfg := Default()
+	if cfg.Qdrant.URL != "qdrant:6334" {
+		t.Fatalf("qdrant.url = %q, want the scheme stripped", cfg.Qdrant.URL)
+	}
+	if cfg.Service.URL != "http://argosd:7712" {
+		t.Fatalf("service.url = %q", cfg.Service.URL)
+	}
+	if cfg.Layout.URL != "http://docling:5001" {
+		t.Fatalf("layout.url = %q", cfg.Layout.URL)
+	}
+	if cfg.Layout.Mode != "never" {
+		t.Fatalf("layout.mode = %q", cfg.Layout.Mode)
+	}
+}
+
+func TestDefaultFallsBackWhenEnvIsBlank(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_QDRANT_URL", "   ")
+	t.Setenv("ARGOS_SERVICE_URL", "")
+	t.Setenv("ARGOS_LAYOUT_URL", " ")
+	t.Setenv("ARGOS_LAYOUT", "")
+
+	cfg := Default()
+	if cfg.Qdrant.URL != "127.0.0.1:6334" {
+		t.Fatalf("qdrant.url = %q, want the default", cfg.Qdrant.URL)
+	}
+	if cfg.Service.URL != "http://127.0.0.1:7712" {
+		t.Fatalf("service.url = %q, want the default", cfg.Service.URL)
+	}
+	if cfg.Layout.URL != "http://127.0.0.1:5001" {
+		t.Fatalf("layout.url = %q, want the default", cfg.Layout.URL)
+	}
+	if cfg.Layout.Mode != "auto" {
+		t.Fatalf("layout.mode = %q, want auto", cfg.Layout.Mode)
+	}
+}
+
+func TestEnvOrStripsSchemesAndSpaces(t *testing.T) {
+	cases := map[string]string{
+		"http://qdrant:6334":  "qdrant:6334",
+		"https://qdrant:6334": "qdrant:6334",
+		"  qdrant:6334  ":     "qdrant:6334",
+		"":                    "",
+	}
+	for in, want := range cases {
+		t.Setenv("ARGOS_TEST_ENVOR", in)
+		if got := envOr("ARGOS_TEST_ENVOR"); got != want {
+			t.Fatalf("envOr(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFirstNonEmpty(t *testing.T) {
+	if got := firstNonEmpty("", "   ", "value"); got != "value" {
+		t.Fatalf("firstNonEmpty = %q", got)
+	}
+	if got := firstNonEmpty("", "  "); got != "" {
+		t.Fatalf("firstNonEmpty = %q, want empty", got)
+	}
+}
+
+// --- load -----------------------------------------------------------------
+
+func TestLoadFileOverridesEnvironment(t *testing.T) {
+	// BUG-5: the file wins over the environment, because Load seeds the
+	// struct with Default() (which reads the env) and then unmarshals the
+	// document over it.
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_QDRANT_URL", "qdrant:6334")
+	t.Setenv("ARGOS_HOME", t.TempDir())
+
+	cfg, err := loadConfig(t, "qdrant:\n  url: 127.0.0.1:6334\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Qdrant.URL != "127.0.0.1:6334" {
+		t.Fatalf("qdrant.url = %q, want the file value", cfg.Qdrant.URL)
+	}
+}
+
+func TestLoadKeepsEnvironmentWhenFileOmitsTheKey(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_QDRANT_URL", "qdrant:6334")
+
+	cfg, err := loadConfig(t, "search:\n  hybrid: false\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Qdrant.URL != "qdrant:6334" {
+		t.Fatalf("qdrant.url = %q, want the environment value", cfg.Qdrant.URL)
+	}
+	if cfg.Search.Hybrid {
+		t.Fatal("search.hybrid = true, want the file value false")
+	}
+}
+
+func TestLoadMergesPartialSections(t *testing.T) {
+	clearConfigEnv(t)
+
+	cfg, err := loadConfig(t, "paths:\n  home: /srv/argos\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Paths.Home != "/srv/argos" {
+		t.Fatalf("paths.home = %q", cfg.Paths.Home)
+	}
+	if cfg.Paths.Vault != defaultVault() {
+		t.Fatalf("paths.vault = %q, want the default", cfg.Paths.Vault)
+	}
+}
+
+func TestLoadRejectsInvalidYaml(t *testing.T) {
+	clearConfigEnv(t)
+
+	_, err := loadConfig(t, "paths: [unterminated\n")
+	if err == nil {
+		t.Fatal("invalid YAML must fail")
+	}
+	if !strings.Contains(err.Error(), "parse config") {
+		t.Fatalf("error = %v, want a parse error", err)
+	}
+}
+
+func TestLoadRejectsSemanticallyInvalidConfig(t *testing.T) {
+	clearConfigEnv(t)
+
+	_, err := loadConfig(t, "resources:\n  mode: turbo\n")
+	if err == nil {
+		t.Fatal("an invalid mode must fail")
+	}
+	if !strings.Contains(err.Error(), "resources.mode") {
+		t.Fatalf("error = %v, want the validation error", err)
+	}
+}
+
+func TestLoadFailsOnUnreadablePath(t *testing.T) {
+	clearConfigEnv(t)
+	// A directory cannot be read as a file: the error is not "not exist".
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("reading a directory must fail")
+	}
+	if !strings.Contains(err.Error(), "read config") {
+		t.Fatalf("error = %v, want a read error", err)
+	}
+}
+
+func TestLoadMissingFileSkipsValidation(t *testing.T) {
+	// BUG-7: a missing file returns the defaults without validating them, so
+	// a relative ARGOS_HOME is accepted here and rejected everywhere else.
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_HOME", "relative/path")
+
+	cfg, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Paths.Home != "relative/path" {
+		t.Fatalf("paths.home = %q", cfg.Paths.Home)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("the defaults themselves must not validate")
+	}
+}
+
+func TestLoadIgnoresUnknownKeys(t *testing.T) {
+	// BUG-8: a typo in a key is accepted silently.
+	clearConfigEnv(t)
+
+	cfg, err := loadConfig(t, "chuncking:\n  max_tokens: 100\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Chunking.MaxTokens != Default().Chunking.MaxTokens {
+		t.Fatalf("chunking.max_tokens = %d, want the default", cfg.Chunking.MaxTokens)
+	}
+}
+
+// --- save -----------------------------------------------------------------
+
+func TestSaveCreatesTheDirectory(t *testing.T) {
+	clearConfigEnv(t)
+	path := filepath.Join(t.TempDir(), "a", "b", "config.yaml")
+	cfg := validConfig(t)
+	if err := cfg.Save(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+}
+
+func TestSaveRejectsAnInvalidConfig(t *testing.T) {
+	clearConfigEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := Default()
+	cfg.Paths.Home = "relative/path"
+	if err := cfg.Save(path); err == nil {
+		t.Fatal("save must validate first")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("nothing must be written when the config is invalid")
+	}
+}
+
+func TestSaveFailsWhenTheDirectoryCannotBeCreated(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := validConfig(t)
+	if err := cfg.Save(filepath.Join(blocker, "config.yaml")); err == nil {
+		t.Fatal("save must fail when the parent is a file")
+	}
+}
+
+func TestSaveFailsWhenTheDirectoryIsReadOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	cfg := validConfig(t)
+	if err := cfg.Save(filepath.Join(dir, "config.yaml")); err == nil {
+		t.Fatal("save must fail on a read-only directory")
+	}
+}
+
+func TestSaveRoundTripsEverySection(t *testing.T) {
+	clearConfigEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := validConfig(t)
+	cfg.Paths.Vault = t.TempDir()
+	cfg.Paths.Compose = t.TempDir()
+	cfg.Defaults.Embedding = "qwen3-embed-0.6b"
+	cfg.Defaults.Reranker = "qwen3-reranker-0.6b"
+	cfg.Filters.Include = []string{".md", ".pdf"}
+	cfg.Filters.Exclude = []string{"draft"}
+	cfg.Filters.ExcludeDirs = []string{".git"}
+	cfg.Chunking = Chunking{MaxTokens: 512, MinTokens: 256, Overlap: 64}
+	cfg.Qdrant = Qdrant{URL: "qdrant:6334", RESTURL: "http://qdrant:6333", SnapshotsPath: "/qdrant/snapshots"}
+	cfg.Service = Service{URL: "http://argosd:7712"}
+	cfg.Layout = Layout{URL: "http://docling:5001", Mode: "always"}
+	cfg.Index = Index{Collection: "argos_knowledge", Dims: 512, Quantization: "none"}
+	cfg.Search = Search{Hybrid: false}
+	cfg.Resources = Resources{Mode: "cpu", Devices: Devices{Embed: "cpu", Rerank: "gpu"}, Threads: 4, Batch: 8, PauseAtPct: 50}
+
+	if err := cfg.Save(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !reflect.DeepEqual(got, cfg) {
+		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", got, cfg)
+	}
+}
+
+func TestSaveUsesTheYamlKeys(t *testing.T) {
+	clearConfigEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := validConfig(t)
+	cfg.Resources.PauseAtPct = 42
+	if err := cfg.Save(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	for _, key := range []string{"paths:", "defaults:", "filters:", "chunking:", "qdrant:", "service:", "layout:", "index:", "search:", "resources:", "pause_at_pct: 42"} {
+		if !strings.Contains(body, key) {
+			t.Fatalf("the saved YAML must contain %q:\n%s", key, body)
+		}
+	}
+}
+
+// --- validate -------------------------------------------------------------
+
+func TestValidateRejectsEveryBadValue(t *testing.T) {
+	cases := map[string]func(*Config){
+		"empty home":        func(c *Config) { c.Paths.Home = "" },
+		"relative home":     func(c *Config) { c.Paths.Home = "relative/path" },
+		"unknown mode":      func(c *Config) { c.Resources.Mode = "turbo" },
+		"empty qdrant url":  func(c *Config) { c.Qdrant.URL = "" },
+		"empty collection":  func(c *Config) { c.Index.Collection = "" },
+		"unknown layout":    func(c *Config) { c.Layout.Mode = "sometimes" },
+		"unknown quant":     func(c *Config) { c.Index.Quantization = "fp16" },
+		"negative dims":     func(c *Config) { c.Index.Dims = -1 },
+		"huge dims":         func(c *Config) { c.Index.Dims = 9000 },
+		"bad embed device":  func(c *Config) { c.Resources.Devices.Embed = "tpu" },
+		"bad rerank device": func(c *Config) { c.Resources.Devices.Rerank = "tpu" },
+		"min above max":     func(c *Config) { c.Chunking = Chunking{MaxTokens: 100, MinTokens: 200} },
+		"negative min":      func(c *Config) { c.Chunking = Chunking{MaxTokens: 100, MinTokens: -1} },
+		"overlap too big":   func(c *Config) { c.Chunking = Chunking{MaxTokens: 100, Overlap: 100} },
+		"negative overlap":  func(c *Config) { c.Chunking = Chunking{MaxTokens: 100, Overlap: -1} },
+		"pause too high":    func(c *Config) { c.Resources.PauseAtPct = 101 },
+		"negative pause":    func(c *Config) { c.Resources.PauseAtPct = -1 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := validConfig(t)
+			mutate(&cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("expected a validation error for %q", name)
+			}
+		})
+	}
+}
+
+func TestValidateAcceptsTheAllowedValues(t *testing.T) {
+	cases := map[string][]string{
+		"resources.mode":     {"", "auto", "cpu", "gpu", "mixed"},
+		"layout.mode":        {"", "auto", "always", "never"},
+		"index.quantization": {"", "none", "int8"},
+		"resources.devices":  {"", "auto", "cpu", "gpu"},
+	}
+	apply := map[string]func(*Config, string){
+		"resources.mode":     func(c *Config, v string) { c.Resources.Mode = v },
+		"layout.mode":        func(c *Config, v string) { c.Layout.Mode = v },
+		"index.quantization": func(c *Config, v string) { c.Index.Quantization = v },
+		"resources.devices":  func(c *Config, v string) { c.Resources.Devices = Devices{Embed: v, Rerank: v} },
+	}
+	for field, values := range cases {
+		for _, v := range values {
+			t.Run(field+"="+v, func(t *testing.T) {
+				cfg := validConfig(t)
+				apply[field](&cfg, v)
+				if err := cfg.Validate(); err != nil {
+					t.Fatalf("%s %q must be accepted: %v", field, v, err)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateIgnoresChunkingWhenMaxTokensIsZero(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Chunking = Chunking{MaxTokens: 0, MinTokens: 500, Overlap: 120}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("chunking must be ignored when max_tokens is 0: %v", err)
+	}
+}
+
+func TestValidateAcceptsTheBoundaries(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Index.Dims = 8192
+	cfg.Resources.PauseAtPct = 0
+	cfg.Chunking = Chunking{MaxTokens: 100, MinTokens: 100, Overlap: 99}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("the boundaries must be accepted: %v", err)
+	}
+
+	cfg.Resources.PauseAtPct = 100
+	cfg.Chunking = Chunking{MaxTokens: 100, MinTokens: 0, Overlap: 0}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("the boundaries must be accepted: %v", err)
+	}
+}
+
+func TestValidateAcceptsATildePathOnlyAsNonAbsolute(t *testing.T) {
+	// There is no tilde expansion in this module: a "~" path is rejected as
+	// relative, and the message does not mention the tilde.
+	cfg := Default()
+	cfg.Paths.Home = "~/Services/argos"
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("a tilde path must not validate")
+	}
+	if !strings.Contains(err.Error(), "must be absolute") {
+		t.Fatalf("error = %v, want an absolute-path error", err)
+	}
+}
