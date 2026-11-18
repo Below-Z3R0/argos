@@ -159,7 +159,7 @@ para jobs), `--read-only`, `--argosd` (http://127.0.0.1:7712).
 ### El estado de los jobs vive en memoria
 
 - **Por qué:** no hace falta persistir el historial de jobs de una sesión.
-- **Alternativa descartada:** guardar en disco (sobrevive reinicios,复杂度 y
+- **Alternativa descartada:** guardar en disco (sobrevive reinicios, complejidad y
   estado que nadie consulta).
 - **Costo:** reiniciar `argos-mcp` pierde los jobs y su salida.
 

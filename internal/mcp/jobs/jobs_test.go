@@ -106,3 +106,65 @@ func TestUnknownJob(t *testing.T) {
 		t.Fatal("unexpected job")
 	}
 }
+
+func TestGetWindowPaginatesOutput(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "long")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '0123456789'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := New(runner.New(bin, 10*time.Second, 1<<20), 2)
+	job, err := m.Start(context.Background(), "doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, ok := m.GetWindow(job.ID, 0, 0)
+		if ok && got.Done {
+			if got.TotalBytes != 10 {
+				t.Fatalf("total bytes %d", got.TotalBytes)
+			}
+			if got.Output != "0123456789" {
+				t.Fatalf("output %q", got.Output)
+			}
+			if got.More {
+				t.Fatal("unexpected more flag on the full window")
+			}
+			half, ok := m.GetWindow(job.ID, 0, 4)
+			if !ok {
+				t.Fatal("window not found")
+			}
+			if half.Output != "0123" || half.TotalBytes != 10 || !half.More {
+				t.Fatalf("half window %+v", half)
+			}
+			tail, _ := m.GetWindow(job.ID, 4, 100)
+			if tail.Output != "456789" || tail.More {
+				t.Fatalf("tail window %+v", tail)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("job never finished")
+}
+
+func TestGetWindowClampsOffsetAndLimit(t *testing.T) {
+	m := New(fakeRunner(t), 2)
+	job, err := m.Start(context.Background(), "doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.GetWindow("nope", 0, 0); ok {
+		t.Fatal("unexpected window")
+	}
+	// A negative offset clamps to the start and a negative limit falls back to
+	// the default window; neither may panic.
+	got, ok := m.GetWindow(job.ID, -5, -1)
+	if !ok {
+		t.Fatal("window not found")
+	}
+	if got.Offset != 0 {
+		t.Fatalf("offset %d", got.Offset)
+	}
+}
