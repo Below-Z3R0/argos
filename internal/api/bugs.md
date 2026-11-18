@@ -1,0 +1,241 @@
+# Bugs y refactors — `internal/api`
+
+Módulo de 164 líneas. Los hallazgos están verificados contra el código y, cuando
+importa, contra el comportamiento real de `net/http` (hay tests que los fijan).
+
+Severidades: **HIGH** = rompe el contrato con los clientes o tumba el servicio ·
+**MED** = comportamiento incorrecto que un cliente puede sufrir · **LOW** = ergonomicidad
+o robustez · **LIMITACIÓN** = decisión documentada, no un bug.
+
+---
+
+## BUG-001 — Un panic en un handler no tumba el proceso, pero deja al cliente sin respuesta
+
+**Severidad:** MED
+**Archivo:** `server.go:51-163` (todos los handlers)
+**Estado:** verificado — `TestPanicInHandlerDoesNotKillTheServer`
+
+**Qué se rompe.** No hay `recover()` en ningún handler. Cuando un handler entra en
+pánico, `net/http` lo recupera **por conexión** (`conn.serve` tiene un `defer` con
+`recover()`): el proceso sobrevive, pero el stack trace va al `ErrorLog` del server y
+la conexión se cierra sin respuesta. El cliente ve un error de transporte
+(`EOF`/`connection reset`), **no** un 500.
+
+**Por qué importa.** Un cliente que solo mira el status code (como `argosctl` en
+`main.go:2155`, que chequea `resp.StatusCode != http.StatusOK`) no puede distinguir
+"el daemon se cayó" de "una petición puntual falló". Además el stack trace sale por
+stderr, que el daemon no loguea con contexto: queda enterrado.
+
+**Refactor sugerido.** Un middleware de `recover()` que devuelva 500 con un mensaje
+neutro y registre el panic. No se implementa acá porque el encargo forbids tocar
+`server.go`.
+
+---
+
+## BUG-002 — `ErrInvalidRequest` en `/v1/models/load` se traduce a 503 en vez de 400
+
+**Severidad:** MED
+**Archivo:** `server.go:148-150`
+**Estado:** verificado leyendo `internal/service/engine.go:490` y `engine.go:505`
+
+**Qué se rompe.** El handler de `load` no consulta la tabla de errores: cualquier error
+del motor sale como 503. Pero `engine.LoadModel` devuelve
+`fmt.Errorf("%w: %v", ErrInvalidRequest, err)` cuando el id no está en el catálogo
+(`engine.go:490`) o cuando la tarea no es embedding ni reranker (`engine.go:505`).
+
+O sea: pedir `/v1/models/load` con `{"model":"no-existe"}` es **error del cliente**, y
+sin embargo sale **503 Service Unavailable**, que dice "reintentá".
+
+**Por qué importa.** La tabla de errores es un contrato. La fila `ErrInvalidRequest →
+400` es la que le dice al cliente "tu pedido está mal, no reintentes". Acá esa fila se
+pierde: un cliente con retry exponencial ante 503 reintenta un id inválido para
+siempre. `UnloadModel` sí usa 400 (`server.go:158`), así que **load y unload no son
+simétricos** para el mismo error.
+
+**Refactor sugerido.** En `modelAction`, aplicar la misma tabla de `search` antes del
+503 por defecto. O al menos: si `errors.Is(err, service.ErrInvalidRequest)` → 400.
+
+---
+
+## BUG-003 — `search` no distingue "cuerpo muy grande" de "JSON inválido"
+
+**Severidad:** LOW
+**Archivo:** `server.go:58-62`
+**Estado:** verificado — `TestSearchRejectsBodyOverOneMiB`
+
+**Qué se rompe.** `http.MaxBytesReader` corta la lectura y el `Decode` falla con
+`http: request body too large`. El handler responde `400` con el texto
+`JSON inválido: http: request body too large`. El mensaje menciona el límite (el
+test lo comprueba), pero el prefijo "JSON inválido" miente: el JSON era válido,
+lo que pasó es que era enorme.
+
+**Por qué importa.** Un cliente que parsea el mensaje para decidir qué hacer
+("JSON inválido" → corregir el payload; "too large" → achicar) tiene que hacer
+sub-string matching sobre texto en castellano. Frágil, pero no rompe nada: el 400 es
+correcto y el límite se anuncia.
+
+**Refactor sugerido.** Detectar `*http.MaxBytesError` y responder 413 con un mensaje
+propio. El 413 es más honesto que el 400, pero **cambia el código** y con él el
+contrato: si se hace, es una decisión de producto, no un fix silencioso.
+
+---
+
+## BUG-004 — `/v1/status` devuelve 200 aunque el motor esté caído
+
+**Severidad:** MED
+**Archivo:** `server.go:88-90`
+**Estado:** verificado leyendo `internal/service/engine.go:456`
+
+**Qué se rompe.** `service.Status` no es `(v, error)`: es una struct. El handler la
+serializa tal cual. Cuando Qdrant está caído, `engine.Status` igual devuelve
+`Collection`, `Model`, etc., y pone `Ready: false` — pero el **código HTTP sigue
+siendo 200**.
+
+**Por qué importa.** Un cliente que decide "¿puedo consultar?" mirando el status code
+de `/v1/status` cree que puede, y después cada búsqueda le da 502. La información
+correcta (`ready: false`) está en el JSON, pero hay que saber que está ahí.
+`/readyz` sí devuelve 503 — es el endpoint correcto para readiness, y está
+documentado como tal en el README.
+
+**Refactor sugerido.** Ninguno obligatorio: `/readyz` cubre el caso. Si se cambia,
+el riesgo de romper clientes es mayor que el beneficio.
+
+---
+
+## BUG-005 — `healthz` no valida nada; un orquestador puede marcar healthy con el store caído
+
+**Severidad:** LOW (documentado como intentional)
+**Archivo:** `server.go:45-47`
+**Estado:** verificado — `TestHealthzNeverTouchesEngine`
+
+**Qué se rompe.** `/healthz` es una constante. Responde `ok` sin tocar el motor, y
+`/readyz` es el que consulta. Es la convención correcta (liveness ≠ readiness) y está
+documentada en el README.
+
+**Por qué importa.** Solo importa si alguien apunta el readiness probe a `/healthz`
+en vez de a `/readyz`. Es un error de configuración del despliegue, no del código.
+
+**Nota.** Con Qdrant caído, `readyz` da 503 (correcto). Con el motor entero caído
+(panic en el handler), `healthz` **también** da 200 — porque nunca lo consultó. Ver
+BUG-001.
+
+---
+
+## BUG-006 — El decoder acepta basura después del primer valor JSON
+
+**Severidad:** LOW
+**Archivo:** `server.go:59`
+**Estado:** verificado — `TestSearchIgnoresTrailingGarbage`
+
+**Qué se rompe.** `json.Decoder.Decode` lee **un** valor JSON y deja el resto del
+stream sin mirar. `{"query":"hola"} esto no es json` se procesa con 200 y la basura
+se ignora silenciosamente.
+
+**Por qué importa.** Bajo, pero es la clase de cosa que después se convierte en
+"aceptamos requests duplicados" o "el body tenía dos objetos y el segundo se
+perdió". El `decoder.More()` / segundo `Decode` contra `io.EOF` lo detectaría.
+
+**Refactor sugerido.** Después del primer `Decode`, un `dec.Decode(&struct{}{})` debe
+devolver `io.EOF`; si no, es 400.
+
+---
+
+## BUG-007 — Solo `/v1/search` y `/v1/models/*` validan el método HTTP
+
+**Severidad:** LOW
+**Archivo:** `server.go:52-55` (search), `server.go:125-128` (modelAction)
+**Estado:** verificado — `TestReadOnlyEndpointsAcceptAnyMethod`
+
+**Qué se rompe.** `status`, `metrics`, `readyz` y `healthz` responden 200 a `POST`,
+`PUT` y `DELETE`. No es un problema funcional (son idempotentes), pero es una
+inconsistencia: la API es "POST donde hay escritura, GET donde no" y las rutas de
+escritura sí lo chequean.
+
+**Por qué importa.** Bajo. Un `POST /v1/status` desde un cliente mal escrito no
+falla, lo que esconde el error del cliente.
+
+**Refactor sugerido.** Un helper `requireMethod(w, r, http.MethodGet)` para las cuatro
+rutas de lectura. Cosmético.
+
+---
+
+## BUG-008 — Sin límite de concurrencia: N búsquedas compiten por el mismo modelo
+
+**Severidad:** LIMITACIÓN
+**Archivo:** `server.go:37-49` (no hay middleware), `cmd/argosd/main.go:137-145`
+
+**Qué se rompe.** No hay semáforo ni `MaxConns`. N búsquedas simultáneas llegan al
+motor. El motor serializa con `e.use.RLock()` (`internal/service/engine.go:241`), así
+que **no hay data race**, pero todas compiten por la misma sesión ONNX: la cola crece
+y el time to first result se dispara. El timeout de 2 min (`server.go:67`) se come
+las peticiones de la cola.
+
+**Por qué importa.** Con 10 búsquedas concurrentes sobre la misma colección, la
+última espera ~10× el tiempo de una. El cliente ve 504 y no un 429.
+
+**Por qué no es bug.** El módulo vive en loopback y lo expone el daemon. La
+contención de RAM la maneja el motor (`ramHeadroomMB`, `internal/service/engine.go:34`).
+Un rate limit acá sería una decisión de despliegue, no del módulo.
+
+**Refactor sugerido.** Si hace falta, un `http.Transport` con `MaxConnsPerHost` en el
+cliente, o un middleware con semáforo en el daemon. No en el módulo.
+
+---
+
+## BUG-009 — `Content-Type` de las respuestas de error no es JSON
+
+**Severidad:** LIMITACIÓN
+**Archivo:** `server.go:82`, `server.go:106`, `server.go:132`, `server.go:149`, `server.go:158`
+
+**Qué se rompe.** Las respuestas de **éxito** JSON usan `application/json`
+(`writeJSON`, `server.go:92-95` — verificado). Las de **error** usan `http.Error`, que
+pone `text/plain; charset=utf-8` con el texto del error como cuerpo.
+
+**Por qué importa.** Un cliente tiene que parsear dos formatos distintos según el
+status. Es la convención de `net/http` y los clientes actuales (`argosctl:2156`,
+`mcp/daemon/client.go:88-90`) la manejan bien: leen el cuerpo crudo y lo meten en el
+mensaje de error.
+
+**Nota.** `/metrics` es `text/plain; version=0.0.4` a propósito (Prometheus), y
+`/readyz` y `/healthz` son texto plano a propósito. Todo correcto.
+
+---
+
+## BUG-010 — `model` con espacios va a `LoadModel` en vez de a `Load`
+
+**Severidad:** LOW
+**Archivo:** `server.go:135-137`
+**Estado:** verificado — `TestModelLoadDefaultsToAll`
+
+**Qué se rompe.** Solo el string **exactamente vacío** se convierte en `"all"`.
+`{"model":"  "}` (dos espacios) pasa el chequeo de `== ""` y cae en el `default` del
+switch (`server.go:146`): se busca un modelo llamado `"  "` en el catálogo y falla con
+`ErrInvalidRequest` → 503 (ver BUG-002).
+
+**Por qué importa.** Un cliente que arma el JSON con espacios en blanco accidental
+recibe un error confuso ("modelo desconocido") en lugar de la intención evidente
+("cargá todo").
+
+**Refactor sugerido.** `strings.TrimSpace(req.Model)` antes del `== ""`, como hace
+`search` con `req.Query` (`server.go:63`).
+
+---
+
+## Refactors pendientes (no bugs)
+
+- **Extraer la tabla de errores a una función** (`statusFor(err) int`) y usarla en
+  `search` **y** en `modelAction`. Hoy está inline en `search` (`server.go:70-82`) y
+  `modelAction` tiene su propio mapeo de dos casos (`server.go:149`, `server.go:158`).
+  Una sola tabla = un solo lugar donde el contrato vive.
+- **Middleware de `recover()`** (ver BUG-001) y **logging de requests** con duración.
+  Ambos encajan como middleware del `ServeMux` en `Handler()` (`server.go:37-49`),
+  sin tocar los handlers.
+- **`Content-Type` de request no se valida**: un POST con `text/plain` y un JSON
+  válido se acepta. Trivialmente agregable, pero también trivialmente evitable.
+
+## Lo que NO es bug
+
+- **No hay auth, TLS, CORS ni rate limit.** Decisión documentada: el módulo vive en
+  loopback y lo expone el daemon, que es quien autentica y termina TLS. Ver README.
+- **`/healthz` fijo.** Convención liveness/readiness estándar. Ver BUG-005.
+- **No hay `Content-Type: application/json` en las rutas de texto.** Intencional.
