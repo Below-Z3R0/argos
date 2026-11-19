@@ -12,6 +12,8 @@
 ## BUG-5 — El prune borra por `file_hash` y dos archivos iguales se pisan
 
 **Severidad:** HIGH
+**Estado:** ✅ **arreglado** — `f602c2a` `fix(ingest): podar por id de chunk en vez de por hash de contenido`.
+El mismo arreglo cierra BUG-3 de `manifest` (renombrar un archivo lo borraba del índice).
 **Origen:** `docs/phase1-bugs.md` (confirmado aquí)
 **Dónde:** `internal/ingest/ingest.go:333` (`prune`) → `internal/store/qdrant/store.go` (`DeleteByPayload`)
 
@@ -155,6 +157,7 @@ upsert sobrescribe los vectores viejos y no quedan huérfanos.
 ## BUG-7 — Vaciar un archivo deja sus chunks huérfanos en el índice
 
 **Severidad:** MEDIUM
+**Estado:** ✅ **arreglado** — `0a5cbfb` `fix(ingest): borrar los chunks de un archivo que quedo vacio`.
 **Dónde:** `internal/ingest/ingest.go:189-195` (camino de "documento sin chunks")
 
 ### Qué se rompe
