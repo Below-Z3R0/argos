@@ -5,6 +5,7 @@ package qdrant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -118,12 +119,33 @@ func (s *Store) Health(ctx context.Context) error {
 }
 
 // CollectionDim returns the vector size of an existing collection.
+// ErrCollectionNotFound marks a collection that does not exist. It is separate
+// from a transport error: the store is fine, the collection is not there.
+var ErrCollectionNotFound = errors.New("collection not found")
+
+// CollectionDim returns the size of the dense vector. A collection that does not
+// exist, uses the old unnamed schema, or reports size 0 is an error: returning 0
+// would let the caller treat it as a usable dimension.
 func (s *Store) CollectionDim(ctx context.Context, name string) (int, error) {
 	info, err := s.client.GetCollectionsClient().Get(ctx, &qdrant.GetCollectionInfoRequest{CollectionName: name})
 	if err != nil {
-		return 0, err
+		if status.Code(err) == codes.NotFound {
+			return 0, fmt.Errorf("%w: %s", ErrCollectionNotFound, name)
+		}
+		return 0, fmt.Errorf("get collection %s: %w", name, err)
 	}
-	return int(info.GetResult().GetConfig().GetParams().GetVectorsConfig().GetParamsMap().GetMap()["dense"].GetSize()), nil
+	cfg := info.GetResult().GetConfig().GetParams().GetVectorsConfig()
+	if cfg.GetParams() != nil {
+		return 0, fmt.Errorf("collection %s uses the unnamed vector schema; reindex it with the named one", name)
+	}
+	dense := cfg.GetParamsMap().GetMap()["dense"]
+	if dense == nil {
+		return 0, fmt.Errorf("%w: %s has no dense vector", ErrCollectionNotFound, name)
+	}
+	if dense.GetSize() == 0 {
+		return 0, fmt.Errorf("collection %s reports dimension 0", name)
+	}
+	return int(dense.GetSize()), nil
 }
 
 // EnsurePayloadIndexes creates the indexes the filter paths depend on.
