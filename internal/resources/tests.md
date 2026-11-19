@@ -1,0 +1,219 @@
+# TESTS — `internal/resources`
+
+## Estado
+
+```
+go test ./internal/resources/... -cover -count=1
+ok  github.com/Below-Z3R0/argos/internal/resources  0.010s  coverage: 100.0% of statements
+```
+
+**Antes de esta pasada la cobertura era 63.2%** (3 tests, 62 líneas de test
+para 138 de producción). Ahora es **100%**, con 4 archivos de test:
+
+| Archivo | Líneas | Qué cubre |
+|---|---|---|
+| `detect_test.go` | 62 | Lo que ya existía: detección, provider, `Best`, sin GPU |
+| `detect_gpu_test.go` | 198 | La mitad GPU: funciones puras, filtros, orden, `Detect()` real |
+| `detect_ram_test.go` | 164 | La mitad RAM: contrato, truncamiento, invariantes |
+| `detect_ram_fakeproc_test.go` | 154 | Los tres caminos de error de `AvailableRAMMB` |
+
+| Función | Antes | Ahora |
+|---|---|---|
+| `Provider` | 60.0% | **100.0%** |
+| `Dedicated` | 100.0% | 100.0% |
+| `Detect` | 0.0% | **100.0%** |
+| `detectIn` | 84.2% | **100.0%** |
+| `vendorOf` | 60.0% | **100.0%** |
+| `driverOf` | 75.0% | **100.0%** |
+| `readTrim` | 100.0% | 100.0% |
+| `AvailableRAMMB` | 0.0% | **100.0%** |
+| `Best` | 100.0% | 100.0% |
+
+---
+
+## La regla que gobierna estos tests
+
+**No se asume la RAM de la máquina.** Ningún test dice "la máquina tiene
+7 GB". Todos **miden** el `/proc/meminfo` de la máquina en el momento del test
+y comparan contra eso, o comparan contra invariantes que un número fijo
+rompería.
+
+Esto no es una preferencia estética: un test que asume 7 GB pasa en la
+máquina del autor y falla en la de CI, en la de un contributor, y en un
+contenedor con 512 MB. La suite de Argos corre en máquinas que nadie
+controla.
+
+La forma concreta es una **ventana**: se lee `MemAvailable` antes y después de
+la llamada, y se acepta un rango.
+
+```go
+before := meminfo(t)
+got := AvailableRAMMB()
+after := meminfo(t)
+// lo <= got*1024 <= hi, con 8 MB de slack
+```
+
+El kernel recalcula `MemAvailable` en cada lectura, así que dos lecturas
+independientes difieren. Comparar una contra la otra sin rango sería una
+carrera.
+
+**La ventana tiene que ser simétrica.** El kernel mueve `MemAvailable` en
+las dos direcciones, así que el valor que devuelve una llamada puede quedar
+**por debajo** de una lectura tomada antes. Esto no es teórico: con la
+ventana mal escrita (min/max de los extremos solamente, sin tolerancia) el
+test falló en esta máquina con
+
+```
+call 1 returned 3788 MB (3878912 kB), outside the window [3880168, 3880396] kB
+```
+
+— una caída de 1,2 MB. La tolerancia (`ramDriftKB = 8 MB`) es mucho mayor que
+la deriva observada y mucho menor que cualquier defecto real: un divisor
+equivocado se desvía 1024x, un campo equivocado, gigabytes.
+
+---
+
+## Qué prueba cada test
+
+### `detect_test.go` (preexistente)
+
+| Test | Qué fija |
+|---|---|
+| `TestDetectAndProvider` | Detecta intel + nvidia, el conector `card1-DP-1` se ignora, `Best` elige la nvidia |
+| `TestBestFallsBackToIntegrated` | Sin dGPU, `Best` devuelve la integrada con provider OpenVINO |
+| `TestNoGPU` | Un directorio vacío no produce GPU |
+
+### `detect_gpu_test.go` (nuevo)
+
+| Test | Qué fija |
+|---|---|
+| `TestVendorOf` | La tabla PCI completa: `0x10de`→nvidia, `0x1002`→amd, `0x8086`→intel, cualquier otra cosa→unknown. Incluye `TrimSpace`, `ToLower` y los falsos positivos (`0X10DE` sí es nvidia; `nvidia` y `0x10deX` no) |
+| `TestDriverOf` | El parseo de `uevent`: gana la primera línea `DRIVER=`, una línea sin `DRIVER=` da `""`, `DRIVERS=` **no** cuenta como `DRIVER=` |
+| `TestReadTrim` | Lee y recorta espacios; un archivo inexistente da `""` en vez de panic |
+| `TestGPUProviderAndDedicated` | El mapa vendor→EP completo (CUDA/ROCM/OpenVINO/CPU) y la clasificación dedicated/integrada, incluido el vendor vacío |
+| `TestBestSelection` | El orden de `Best`: dGPU primero, si no la primera de la lista, si no `(GPU{}, false)`. Un vendor `unknown` **igual** es una tarjeta y se devuelve (con provider CPU) |
+| `TestDetectInFilters` | Cada entrada que el escaneo debe descartar: conector (`card1-DP-1`), no-card (`renderD128`), índice no numérico (`cardfoo`), vendor desconocido (`0x1234`), y card sin archivo `vendor` |
+| `TestDetectInSortsByNumericIndex` | `card9` va **antes** que `card10`. El orden del directorio es lexicográfico (`card10` < `card9`); el orden del resultado es numérico. Un `sort.Slice` por string sería un bug |
+| `TestDetectInMissingRoot` | Un root inexistente devuelve `nil`, no un error |
+| `TestDetectOnThisMachine` | `Detect()` contra el `/sys/class/drm` real. Solo **invariantes**: el vendor tiene que ser conocido, el índice no negativo, el resultado ordenado. La máquina puede tener la GPU que quiera —o ninguna— y el test pasa igual |
+
+### `detect_ram_test.go` (nuevo)
+
+| Test | Qué fija |
+|---|---|
+| `TestAvailableRAMMBContract` | El contrato completo: sin `/proc/meminfo` → `0`; sin línea `MemAvailable` (kernel < 3.14) → `0`; con ella → el valor de `MemAvailable` en MB dentro de la ventana, nunca más que el RAM total, y con la conversión `kb / 1024` **entera** (el remanente del floor es menor de 1 MB) |
+| `TestAvailableRAMMBIsStableAcrossCalls` | El número es un **snapshot vivo**, no un valor aleatorio ni una constante cacheada al inicio. Las dos llamadas tienen que caer dentro de la ventana de lecturas tomadas alrededor |
+| `TestAvailableRAMMBCountsCacheAsAvailable` | El número incluye la caché reclamable (`>= MemFree`), no es `MemFree` puro, y nunca excede `MemTotal`. Registra en el log que un `memory.max` de cgroup presente **no** cambia el resultado: el módulo no mira cgroups (BUG-02 de `bugs.md`) |
+
+### `detect_ram_fakeproc_test.go` (nuevo)
+
+| Test | Qué fija |
+|---|---|
+| `TestAvailableRAMMBInFakeProc` | El **helper**: corre dentro de un `/proc` falso, instala cinco `/proc/meminfo` distintos y escribe el valor de `AvailableRAMMB()` de cada uno en un archivo. No es un test por sí mismo — se skipea si se corre directo |
+| `TestAvailableRAMMBErrorPaths` | Los tres caminos de error que un proceso normal no puede alcanzar, más el caso del campo mal escrito |
+
+Los cinco casos del `/proc` falso:
+
+| `/proc/meminfo` | `AvailableRAMMB()` | Por qué |
+|---|---|---|
+| (no existe) | `0` | La lectura falla → "desconocido, no bloquear" |
+| `MemTotal` solamente | `0` | No hay línea `MemAvailable:` → kernel pre 3.14 |
+| `MemAvailable: notanumber kB` | `0` | `strconv.Atoi` falla → "desconocido" |
+| `MemAvailable: 1572864 kB` | `1536` | El camino normal: 1572864 / 1024 |
+| `MemAvailableX: 1572864 kB` | `0` | El match es **exacto** (`fields[0] != "MemAvailable:"`), no un prefijo |
+
+El último caso importa: un `grep` por prefijo dejaría pasar `MemAvailableX`
+y devolvería 1536 en vez de 0.
+
+**El hijo escribe los resultados en un archivo**, no en stdout. La razón es
+que el padre necesita distinguir dos situaciones que en stdout se
+confunden: "el sandbox no pudo correr" (→ skip) y "el código devolvió el
+número equivocado" (→ fail). Si el hijo no escribe el archivo, el padre
+skipea; si lo escribe, el padre **falla** con el valor que recibió.
+
+**Verificado** que el test falla cuando el código está mal. Cambiando el
+divisor de `detect.go:121` de `/ 1024` a `/ 1000`:
+
+```
+--- FAIL: TestAvailableRAMMBErrorPaths (0.01s)
+    detect_ram_fakeproc_test.go:152: case "ok": AvailableRAMMB() = 1572, want 1536
+```
+
+---
+
+## El truco del `/proc` falso
+
+`AvailableRAMMB()` lee `/proc/meminfo` de una **ruta fija** (`detect.go:108`).
+No hay forma de inyectarle otra. Los tres caminos de error —archivo
+inexistente, campo ausente, valor no numérico— son inaccesibles desde un
+proceso normal.
+
+El encargo fue explícito: **no tocar `detect.go`**. Así que en vez de tocar
+producción, el test **cambia el mundo** en el que corre el código:
+
+```
+unshare -Urm --propagation private sh -c 'mount -t tmpfs none /proc && exec <binario-de-test>'
+```
+
+Dentro de ese user namespace, `/proc` es un tmpfs vacío: el helper crea
+`/proc/meminfo`, lo borra y lo reescribe a voluntad, y `AvailableRAMMB()`
+—el mismo binario, el mismo código de producción— lee lo que encuentra ahí.
+
+El hijo es **el mismo binario instrumentado**, y se le pasa
+`-test.gocoverdir` con el mismo `GOCOVERDIR` del padre, así que sus
+contadores se **fusionan con el perfil del padre**. Sin eso, el hijo
+probaría el comportamiento pero la cobertura seguiría en 94,7 %.
+
+**El test skipea, nunca falla, si el namespace no está disponible** (sin
+`unshare`, o sin user namespaces sin privilegios). Lo que se prueba es el
+comportamiento del código de producción, no la capacidad del sandbox: que
+falte `unshare` no es un bug de Argos.
+
+### Por qué no se hizo más simple
+
+La alternativa limpia sería una variable de paquete:
+
+```go
+var meminfoPath = "/proc/meminfo"   // los tests lo sobreescriben
+```
+
+Eso es lo que hace `detectIn(root)` con el root del DRM, y es la razón por
+que la mitad GPU es fácil de testear y la mitad RAM no. Pero tocar
+`detect.go` está fuera del alcance de este encargo, así que quedó
+documentado como **R-1 de `bugs.md`** en vez de aplicado.
+
+---
+
+## Qué falta
+
+| Hueco | Por qué importa | Prioridad |
+|---|---|---|
+| La lectura de RAM no es inyectable | Obliga al truco del namespace para cubrir 3 ramas, y hace que la cobertura dependa de que el sandbox tenga user namespaces. Con una variable de paquete, los tres casos serían tests de una línea en el propio proceso | ALTA |
+| El guard de `internal/service` no tiene test con `AvailableRAMMB` real | `checkRAM` está testeado con un `ramAvailable` inyectado (`engine_test.go:273`), nunca contra el valor real del host. Un cambio en el módulo no rompería ningún test del service | MEDIA |
+| `Detect()` con un `/sys/class/drm` real y varied | Solo se prueba la máquina actual. Un `/sys` de verdad con GPU Intel + NVIDIA simultáneas no se puede fabricar sin una máquina con las dos | BAJA |
+| El `0` de "desconocido" no está distinguido de "no hay memoria" | El contrato es ambiguo a propósito (`detect.go:105-106`). Un test no puede fijar un contrato que el código no expresa | MEDIA |
+
+El primero es el importante: es la razón de que este módulo tenga la mitad
+GPU al 100 % y la mitad RAM al 75 % sin truco.
+
+---
+
+## Reproducir
+
+```bash
+cd /home/b3low-z3r0/Documents/Github/Argos/branches/resources
+go test ./internal/resources/... -cover -count=1
+go test ./internal/resources/... -coverprofile=/tmp/cov.out -count=1 && go tool cover -func=/tmp/cov.out
+go vet ./internal/resources/... && gofmt -l internal/resources/
+```
+
+Sin user namespaces, el fake-proc skipea y la cobertura queda en **94,7 %**
+— igual o arriba del objetivo de 85 % de todas formas.
+
+```bash
+# Verificar que el fake-proc efectivamente corre (no skipea):
+go test ./internal/resources/ -run TestAvailableRAMMBErrorPaths -v -count=1
+```
+
+La suite es determinista: `-count=5` da el mismo resultado, y ningún test
+depende de la cantidad de RAM de la máquina.
