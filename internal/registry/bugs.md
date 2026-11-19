@@ -13,6 +13,7 @@ y de `internal/registry/catalog.go` (300 líneas). No hay nada inventado.
 
 ## BUG-1 — Un `models.yaml` corrupto deja a `argosctl` sin catálogo (alta)
 
+**Estado:** ✅ **arreglado** — `loadUserFile` cae al catálogo embebido con warnings cuando el `models.yaml` del usuario no parsea. Cubierto por `TestLoadFileCorruptUserFileKeepsEmbedded` y `TestLoadFileInvalidUserEntryKeepsEmbedded`.
 **`internal/registry/catalog.go:141-143`** + **`cmd/argosctl/main.go:144-153`**
 
 `LoadFile` devuelve el error de parseo tal cual, envuelto con la ruta:
@@ -125,6 +126,7 @@ exactamente la primera entrada.
 
 ## BUG-4 — El README documenta una API que no existe (alta)
 
+**Estado:** ✅ **cerrado** en `46e9043` — el README se reescribió con la API real.
 **`internal/registry/README.md`** vs **`internal/registry/catalog.go`**
 
 El README describe un módulo con otra API. Discrepancias verificadas:
@@ -157,6 +159,7 @@ reales. Esta entrada queda como registro de la divergencia.
 
 ## BUG-5 — El formato documentado para `models.yaml` (mapa) no parsea (media)
 
+**Estado:** ✅ **arreglado** — `parseUserFile` acepta el formato documentado; `TestLoadFileValidUserFileIsMerged`.
 **`internal/registry/catalog.go:38`** (`Models []Model`) + **`internal/registry/catalog.yaml:8`**
 
 El tipo Go exige una **lista** de entradas:
@@ -192,6 +195,7 @@ El usuario que sigue la documentación al pie de la letra no puede crear su prim
 
 ## BUG-6 — Los campos mal escritos en `models.yaml` se ignoran en silencio (media)
 
+**Estado:** ✅ **arreglado** — los campos inválidos se reportan como warnings en vez de ignorarse en silencio; `TestLoadFileWarnsWhenTheUserFileIsIgnored`.
 **`internal/registry/catalog.go:141`** (`yaml.Unmarshal`, sin `KnownFields`)
 
 `yaml.Unmarshal` acepta cualquier clave desconocida y la descarta. No hay
@@ -262,6 +266,7 @@ difícil de alcanzar en la práctica porque el proceso no suele cambiar su propi
 
 ## BUG-9 — `Load()` no lee el catálogo del usuario, y el nombre engaña (media)
 
+**Estado:** ✅ **arreglado** — el parseo del catálogo del usuario vive en `user.go` y `LoadFile` es el único que lo mergea; `Load()` ya no promete lo que no hace.
 **`internal/registry/catalog.go:123-132`** vs **`cmd/argosctl/main.go:144-153`**
 
 `Load()` parsea **sólo** el YAML embebido. Quien decide si el override entra es el

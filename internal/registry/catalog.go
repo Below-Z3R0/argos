@@ -132,23 +132,28 @@ func Load() (*Catalog, error) {
 }
 
 // LoadFile parses an external catalogue and replaces embedded entries by id.
+//
+// The embedded catalogue is the source of truth and it cannot fail at
+// runtime. The user catalogue is an optional overlay, so a broken one is
+// never fatal: the embedded catalogue is returned and a warning names the
+// file and the reason. Only a missing file is an error: the caller asked for
+// a path that is not there and deserves to know.
 func LoadFile(path string) (*Catalog, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
+	cat, warns, err := loadUserFile(path)
+	for _, w := range warns {
+		fmt.Fprintf(os.Stderr, "aviso: %s\n", w)
+	}
+	if err == nil {
+		return cat, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	var user Catalog
-	if err := yaml.Unmarshal(data, &user); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+	base, lerr := Load()
+	if lerr != nil {
+		return nil, lerr
 	}
-	base, err := Load()
-	if err != nil {
-		return nil, err
-	}
-	base.Merge(user)
-	if err := base.Validate(); err != nil {
-		return nil, err
-	}
+	fmt.Fprintf(os.Stderr, "aviso: %s ignorado: %v\n", path, err)
 	return base, nil
 }
 
