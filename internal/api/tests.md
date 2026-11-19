@@ -1,0 +1,122 @@
+# Tests — `internal/api`
+
+## Estado
+
+```
+Cobertura:  41.3%  →  100.0%   de statements del paquete
+Tests:      5 test funs (antes) → 29 (ahora)  = 41 casos, con subtests
+Comando:    go test ./internal/api/... -cover -count=1
+```
+
+```bash
+cd /home/b3low-z3r0/Documents/Github/Argos/branches/api
+go test ./internal/api/... -cover -count=1   # ok  coverage: 100.0% of statements
+go vet ./internal/api/...                    # limpio
+gofmt -l internal/api/                        # vacío
+```
+
+Todos los tests son **deterministas**: `httptest`, un `Engine` falso, sin red, sin
+`argosd`, sin Qdrant, sin modelo ONNX. No hay `t.Skip()` y no hay test que dependa
+del orden.
+
+## El doble de test
+
+`Engine` (`server.go:16-26`) existe para esto. El doble es `stubEngine`
+(`server_contract_test.go:22`): registra **cada llamada** (contadores, último request,
+deadline observado) y devuelve lo que se le programe. Los contadores permiten
+afirmar lo que **no** pasó: "con query vacía, el motor no se tocó" (0 llamadas).
+
+Es el **único** doble del paquete: el `fakeEngine` que traía `server_test.go`
+duplicaba la interfaz entera con los mismos defaults, así que se eliminó y los
+5 tests originales ahora usan `stubEngine`. Un solo doble, una sola fuente de verdad.
+
+## `server_test.go` — los 5 tests originales
+
+| Test | Qué prueba |
+|---|---|
+| `TestSearchOK` | POST `/v1/search` con query válida → 200, 1 hit, y el request reenviado al motor (`db`, `k` intactos) |
+| `TestSearchRejectsEmptyQuery` | query de solo espacios → 400 |
+| `TestSearchRejectsBadJSON` | body `{` (JSON truncado) → 400 |
+| `TestSearchRejectsGET` | GET en `/v1/search` → 405 |
+| `TestStatusAndHealth` | `/v1/status` devuelve el status del motor; `/healthz` → 200 |
+
+Cobertura que dejaban: 41.3%. Los caminos de error del motor, las rutas de modelos,
+`/metrics`, `/readyz` y los límites de tamaño no estaban cubiertos.
+
+## `server_contract_test.go` — los 24 tests nuevos (13 tablas, 11 subtests)
+
+### La tabla de errores (el contrato)
+
+| Test | Qué prueba |
+|---|---|
+| `TestSearchErrorTable` | **12 casos en tabla**: cada centinela del motor → su código HTTP. `ErrInvalidRequest`→400, `ErrModelUnavailable`→503, `ErrStoreUnavailable`→502, `context.Canceled`→504, `context.DeadlineExceeded`→504, error desconocido→500. Incluye las variantes **envueltas** (`fmt.Errorf("%w")`), que prueban que el `errors.Is` funciona. Verifica además que el cuerpo mentione el error y que el `Content-Type` sea `text/plain` |
+| `TestSearchErrorTablePrecedence` | Un error que envuelve `ErrModelUnavailable` **y** `ErrStoreUnavailable` da 503: el switch evalúa en orden y el modelo gana |
+
+Esta es la parte que no se debe tocar sin revisar `argosctl` y el tool MCP.
+
+### `/v1/search`
+
+| Test | Qué prueba |
+|---|---|
+| `TestSearchForwardsWholeRequest` | Los 13 campos de `service.SearchRequest` llegan intactos al motor (`query`, `db`, `dbs`, `model`, `exclude_dbs`, `k`, `max_per_file`, `min_score`, `rerank`, `mode`, `rerank_depth`, `filter`). Respuesta 200 con `Content-Type: application/json` |
+| `TestSearchSetsTwoMinuteTimeout` | El handler pone un deadline de ~2 min en el contexto (`server.go:67`) |
+| `TestSearchRejectsBodyOverOneMiB` | Body > 1 MiB → 400, **sin** llamar al motor, y el mensaje menciona `too large`. Cubre el `MaxBytesReader` de `server.go:58` |
+| `TestSearchEmptyQueryNeverReachesEngine` | `""`, `"   "` y `"\t\n "` → 400 y **0 llamadas al motor**. Distingue el guard de `server.go:63` del error del motor |
+| `TestSearchRejectsNonPostMethods` | GET/PUT/DELETE/PATCH/HEAD en `/v1/search` → 405, motor sin tocar |
+| `TestSearchIgnoresTrailingGarbage` | Fija el comportamiento actual: basura después del JSON se ignora (BUG-006) |
+
+### Las otras rutas
+
+| Test | Qué prueba |
+|---|---|
+| `TestStatusReturnsJSON` | `/v1/status` → 200, `application/json`, y **todos** los campos de `service.Status` (`collection`, `model`, `provider`, `ready`, listas) |
+| `TestMetricsReturnsPlainText` | `/metrics` → 200 con `Content-Type: text/plain; version=0.0.4` y el texto del motor **sin modificar** (ni siquiera un newline) |
+| `TestReadyOKAndNotReady` | `/readyz` sano → 200 `ready\n` con deadline de ~2 s; con error → 503 `no listo: <motivo>` |
+| `TestHealthzNeverTouchesEngine` | `/healthz` → 200 `ok\n` y **cero** llamadas a cualquier método del motor (contadores en 0) |
+| `TestUnknownRouteIs404` | Ruta inexistente → 404 |
+| `TestReadOnlyEndpointsAcceptAnyMethod` | Fija el comportamiento actual: `/v1/status`, `/metrics`, `/readyz`, `/healthz` responden 200 a POST/PUT/DELETE (BUG-007) |
+
+### `/v1/models/load` y `/v1/models/unload`
+
+| Test | Qué prueba |
+|---|---|
+| `TestModelLoadRoutesToTheRightEngineCall` | `embed`/`rerank`/`all` → `engine.Load(ctx, kind)`; cualquier otro id → `engine.LoadModel(ctx, id)`. Respuesta JSON `{"model":..., "loaded":true}` |
+| `TestModelLoadDefaultsToAll` | `{}` y `{"model":""}` → `Load(ctx, "all")`. `{"model":"  "}` → `LoadModel(ctx, "  ")` (no se trimea: BUG-010) |
+| `TestModelLoadSetsFiveMinuteTimeout` | Deadline de ~5 min en el contexto de load (`server.go:139`) |
+| `TestModelLoadErrorIs503` | Error de load → 503 con el mensaje del motor |
+| `TestModelUnloadRoutesToTheRightEngineCall` | `embed`/`rerank`/`all` → `engine.Unload(kind)`; otro id → `engine.UnloadModel(id)`. Respuesta JSON `{"model":..., "loaded":false}` |
+| `TestModelUnloadModelErrorIs400` | Error de `UnloadModel` → 400 con el mensaje |
+| `TestModelRoutesRejectNonPost` | GET en ambas rutas → 405, motor sin tocar |
+| `TestModelRoutesRejectBadJSON` | Body inválido → 400, motor sin tocar |
+| `TestModelRoutesRejectBodyOver64KiB` | Body > 64 KiB → 400, motor sin tocar. Cubre el `MaxBytesReader` de `server.go:131` |
+
+### Comportamiento de `net/http`
+
+| Test | Qué prueba |
+|---|---|
+| `TestPanicInHandlerDoesNotKillTheServer` | Un panic en el motor: el cliente recibe un **error de transporte** (no un 500) y **el server sigue sirviendo** (`/healthz` → 200 después). Documenta el comportamiento real de `net/http` (BUG-001) |
+
+## Qué falta
+
+Nada para el contrato. Quedan huecos que son de **integración**, no de este módulo:
+
+| Hueco | Por qué no está cubierto acá |
+|---|---|
+| `service.Engine` real como `Engine` | Requiere el motor completo (Qdrant + modelo ONNX). El doble cubre el contrato HTTP; que `service.Engine` cumpla `api.Engine` lo garantiza el compilador en `cmd/argosd/main.go:139` |
+| Comportamiento bajo carga | Requiere el stack. Los timeouts sí están cubiertos (deadline observado en el contexto) |
+| `argosctl` y el tool MCP contra un daemon real | Fuera del módulo: son los clientes, no la API |
+| TLS / auth | No existen en este módulo (ver README, "Qué NO hace") |
+
+Si mañana se agregan rutas, el patrón es: un test por ruta en la tabla de arriba, y
+**una fila más en `TestSearchErrorTable`** por cada error centinela nuevo.
+
+## Cobertura por función
+
+`go tool cover -func` da 100.0% de statements en las **10** funciones del paquete
+(`New`, `Handler`, `search`, `status`, `writeJSON`, `metrics`, `readyz`, `load`,
+`unload`, `modelAction`). El handler inline de `/healthz` (`server.go:45-47`) no
+aparece en el reporte por ser un closure, pero su rama está cubierta por
+`TestHealthzNeverTouchesEngine`.
+
+Lo que no se puede cubrir por statements y sí está verificado por tests: el
+comportamiento de `net/http` ante un panic (no es código del paquete).

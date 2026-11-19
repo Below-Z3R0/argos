@@ -1,0 +1,665 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Below-Z3R0/argos/internal/service"
+)
+
+// stubEngine is a fully programmable double of the Engine interface. It records
+// every call so the tests can assert what did NOT happen (e.g. the engine is not
+// called when the query is empty).
+type stubEngine struct {
+	searchErr   error
+	searchCalls int
+	lastReq     service.SearchRequest
+	searchTime  time.Duration // remaining time on the deadline the handler set
+	searchHasDL bool
+
+	statusVal  service.Status
+	statusSet  bool
+	metricsVal string
+	readyErr   error
+	readyTime  time.Duration
+	readyHasDL bool
+
+	loadErr        error
+	loadKind       string
+	loadModelErr   error
+	loadModelID    string
+	loadTime       time.Duration
+	loadHasDL      bool
+	unloadModelErr error
+	unloaded       []string
+	unloadedModels []string
+
+	readyCalls int
+}
+
+func (s *stubEngine) Search(ctx context.Context, req service.SearchRequest) (service.SearchResponse, error) {
+	s.searchCalls++
+	s.lastReq = req
+	if dl, ok := ctx.Deadline(); ok {
+		s.searchHasDL = true
+		s.searchTime = time.Until(dl)
+	}
+	if s.searchErr != nil {
+		return service.SearchResponse{}, s.searchErr
+	}
+	return service.SearchResponse{
+		Query:      req.Query,
+		Collection: "c",
+		Hits:       []service.Hit{{Path: "a.md", Score: 0.9}},
+	}, nil
+}
+
+func (s *stubEngine) Status(context.Context) service.Status {
+	if !s.statusSet {
+		return service.Status{Collection: "c", Model: "embed"}
+	}
+	return s.statusVal
+}
+
+func (s *stubEngine) Metrics() string {
+	if s.metricsVal == "" {
+		return "argos_search_total 1\n"
+	}
+	return s.metricsVal
+}
+
+func (s *stubEngine) Ready(ctx context.Context) error {
+	s.readyCalls++
+	if dl, ok := ctx.Deadline(); ok {
+		s.readyHasDL = true
+		s.readyTime = time.Until(dl)
+	}
+	return s.readyErr
+}
+
+func (s *stubEngine) Load(ctx context.Context, kind string) error {
+	s.loadKind = kind
+	if dl, ok := ctx.Deadline(); ok {
+		s.loadHasDL = true
+		s.loadTime = time.Until(dl)
+	}
+	return s.loadErr
+}
+
+func (s *stubEngine) LoadModel(ctx context.Context, id string) error {
+	s.loadModelID = id
+	return s.loadModelErr
+}
+
+func (s *stubEngine) Unload(kind string) { s.unloaded = append(s.unloaded, kind) }
+
+func (s *stubEngine) UnloadModel(id string) error {
+	s.unloadedModels = append(s.unloadedModels, id)
+	return s.unloadModelErr
+}
+
+// post sends a POST with a JSON body to the test server.
+func post(t *testing.T, srv *httptest.Server, path, body string) *http.Response {
+	t.Helper()
+	resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func get(t *testing.T, srv *httptest.Server, path string) *http.Response {
+	t.Helper()
+	resp, err := http.Get(srv.URL + path)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func body(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// --- The error table: server.go:70-82 -------------------------------------
+//
+// This is the contract with argosctl and the MCP tool. Every row is pinned.
+
+func TestSearchErrorTable(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"invalid request", service.ErrInvalidRequest, http.StatusBadRequest},
+		{"invalid request wrapped", fmt.Errorf("search: %w", service.ErrInvalidRequest), http.StatusBadRequest},
+		{"model unavailable", service.ErrModelUnavailable, http.StatusServiceUnavailable},
+		{"model unavailable wrapped", fmt.Errorf("embed: %w", service.ErrModelUnavailable), http.StatusServiceUnavailable},
+		{"store unavailable", service.ErrStoreUnavailable, http.StatusBadGateway},
+		{"store unavailable wrapped", fmt.Errorf("qdrant: %w", service.ErrStoreUnavailable), http.StatusBadGateway},
+		{"context canceled", context.Canceled, http.StatusGatewayTimeout},
+		{"context canceled wrapped", fmt.Errorf("ctx: %w", context.Canceled), http.StatusGatewayTimeout},
+		{"deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout},
+		{"deadline exceeded wrapped", fmt.Errorf("ctx: %w", context.DeadlineExceeded), http.StatusGatewayTimeout},
+		{"unknown error", errors.New("boom"), http.StatusInternalServerError},
+		{"unknown wrapped error", fmt.Errorf("boom: %w", errors.New("root cause")), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &stubEngine{searchErr: tc.err}
+			srv := httptest.NewServer(New(eng).Handler())
+			defer srv.Close()
+
+			resp := post(t, srv, "/v1/search", `{"query":"hola"}`)
+			if resp.StatusCode != tc.want {
+				t.Fatalf("status = %d, want %d (err %v)", resp.StatusCode, tc.want, tc.err)
+			}
+			// The body carries the error text verbatim.
+			got := body(t, resp)
+			if !strings.Contains(got, tc.err.Error()) {
+				t.Fatalf("body %q does not mention %q", got, tc.err.Error())
+			}
+			// Error responses are plain text, not JSON.
+			if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+				t.Fatalf("content-type = %q, want text/plain", ct)
+			}
+		})
+	}
+}
+
+// TestSearchErrorTablePrecedence pins the order of the switch: a wrapped
+// ErrModelUnavailable that also wraps ErrStoreUnavailable is a 503, because
+// the model check comes first.
+func TestSearchErrorTablePrecedence(t *testing.T) {
+	both := fmt.Errorf("%w / %w", service.ErrModelUnavailable, service.ErrStoreUnavailable)
+	eng := &stubEngine{searchErr: both}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/search", `{"query":"hola"}`)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+}
+
+// --- Routes ---------------------------------------------------------------
+
+func TestSearchForwardsWholeRequest(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	payload := `{"query":"hola","db":"notas","dbs":["a","b"],"model":"m","exclude_dbs":["x"],` +
+		`"k":3,"max_per_file":2,"min_score":0.25,"rerank":"off","mode":"hybrid",` +
+		`"rerank_depth":50,"filter":{"tag":"go"}}`
+	resp := post(t, srv, "/v1/search", payload)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("content-type = %q, want application/json", ct)
+	}
+	var out service.SearchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Hits) != 1 || out.Hits[0].Path != "a.md" {
+		t.Fatalf("out %+v", out)
+	}
+	got := eng.lastReq
+	if got.DB != "notas" || got.K != 3 || got.Mode != "hybrid" || got.Rerank != "off" ||
+		got.RerankDepth != 50 || got.MinScore != 0.25 || got.MaxPerFile != 2 ||
+		got.Model != "m" || len(got.DBs) != 2 || len(got.ExcludeDBs) != 1 ||
+		got.Filter["tag"] != "go" {
+		t.Fatalf("request not forwarded verbatim: %+v", got)
+	}
+}
+
+func TestSearchSetsTwoMinuteTimeout(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	post(t, srv, "/v1/search", `{"query":"hola"}`)
+	if !eng.searchHasDL {
+		t.Fatal("search context has no deadline")
+	}
+	if eng.searchTime < 110*time.Second || eng.searchTime > 120*time.Second {
+		t.Fatalf("search deadline in %v, want ~2m", eng.searchTime)
+	}
+}
+
+func TestSearchRejectsBodyOverOneMiB(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	// 1 MiB of payload plus the JSON envelope: over the 1<<20 limit.
+	big := `{"query":"` + strings.Repeat("a", 1<<20) + `"}`
+	resp := post(t, srv, "/v1/search", big)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400", resp.StatusCode)
+	}
+	if eng.searchCalls != 0 {
+		t.Fatalf("engine called %d times, want 0", eng.searchCalls)
+	}
+	if !strings.Contains(body(t, resp), "too large") {
+		t.Fatalf("body %q does not report the size limit", body(t, resp))
+	}
+}
+
+func TestSearchEmptyQueryNeverReachesEngine(t *testing.T) {
+	for _, q := range []string{`{"query":""}`, `{"query":"   "}`, `{"query":"\t\n "}`} {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+		resp := post(t, srv, "/v1/search", q)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: status %d, want 400", q, resp.StatusCode)
+		}
+		if eng.searchCalls != 0 {
+			t.Fatalf("%s: engine called %d times, want 0", q, eng.searchCalls)
+		}
+		srv.Close()
+	}
+}
+
+func TestSearchRejectsNonPostMethods(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	for _, m := range []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPatch, http.MethodHead} {
+		req, err := http.NewRequest(m, srv.URL+"/v1/search", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s: status %d, want 405", m, resp.StatusCode)
+		}
+	}
+	if eng.searchCalls != 0 {
+		t.Fatalf("engine called %d times, want 0", eng.searchCalls)
+	}
+}
+
+func TestStatusReturnsJSON(t *testing.T) {
+	eng := &stubEngine{statusSet: true, statusVal: service.Status{
+		Collection: "col", Model: "embed", Provider: "onnx", Ready: true,
+		Embedders: []string{"e1"}, Rerankers: []string{"r1"},
+	}}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := get(t, srv, "/v1/status")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("content-type = %q, want application/json", ct)
+	}
+	var st service.Status
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Collection != "col" || st.Model != "embed" || st.Provider != "onnx" || !st.Ready {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+func TestMetricsReturnsPlainText(t *testing.T) {
+	eng := &stubEngine{metricsVal: "argos_search_total 7\n"}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := get(t, srv, "/metrics")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/plain; version=0.0.4" {
+		t.Fatalf("content-type = %q", ct)
+	}
+	if got := body(t, resp); got != "argos_search_total 7\n" {
+		t.Fatalf("body %q", got)
+	}
+}
+
+func TestReadyOKAndNotReady(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := get(t, srv, "/readyz")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := body(t, resp); got != "ready\n" {
+		t.Fatalf("body %q", got)
+	}
+	if !eng.readyHasDL {
+		t.Fatal("readyz context has no deadline")
+	}
+	if eng.readyTime < time.Second || eng.readyTime > 2*time.Second {
+		t.Fatalf("readyz deadline in %v, want ~2s", eng.readyTime)
+	}
+
+	eng.readyErr = errors.New("qdrant caido")
+	resp2 := get(t, srv, "/readyz")
+	if resp2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", resp2.StatusCode)
+	}
+	if got := body(t, resp2); !strings.Contains(got, "no listo") || !strings.Contains(got, "qdrant caido") {
+		t.Fatalf("body %q", got)
+	}
+}
+
+func TestHealthzNeverTouchesEngine(t *testing.T) {
+	eng := &stubEngine{
+		searchErr:    errors.New("should not be called"),
+		readyErr:     errors.New("should not be called"),
+		loadErr:      errors.New("should not be called"),
+		loadModelErr: errors.New("should not be called"),
+	}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := get(t, srv, "/healthz")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := body(t, resp); got != "ok\n" {
+		t.Fatalf("body %q", got)
+	}
+	// Nothing on the engine was touched.
+	if eng.searchCalls != 0 || eng.readyCalls != 0 || eng.loadKind != "" ||
+		eng.loadModelID != "" || len(eng.unloaded) != 0 || len(eng.unloadedModels) != 0 {
+		t.Fatalf("healthz touched the engine: %+v", eng)
+	}
+}
+
+// --- /v1/models/load and /v1/models/unload ---------------------------------
+
+func TestModelLoadRoutesToTheRightEngineCall(t *testing.T) {
+	cases := []struct {
+		model      string
+		wantKind   string
+		wantModelI string
+	}{
+		{"embed", "embed", ""},
+		{"rerank", "rerank", ""},
+		{"all", "all", ""},
+		{"nomic-embed-text", "", "nomic-embed-text"},
+	}
+	for _, tc := range cases {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+
+		resp := post(t, srv, "/v1/models/load", fmt.Sprintf(`{"model":%q}`, tc.model))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", tc.model, resp.StatusCode)
+		}
+		if eng.loadKind != tc.wantKind || eng.loadModelID != tc.wantModelI {
+			t.Fatalf("%s: Load(%q)/LoadModel(%q)", tc.model, eng.loadKind, eng.loadModelID)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if out["model"] != tc.model || out["loaded"] != true {
+			t.Fatalf("%s: body %v", tc.model, out)
+		}
+		srv.Close()
+	}
+}
+
+func TestModelLoadDefaultsToAll(t *testing.T) {
+	for _, payload := range []string{`{}`, `{"model":""}`, `{"model":"  "}`} {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+
+		resp := post(t, srv, "/v1/models/load", payload)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", payload, resp.StatusCode)
+		}
+		// Empty string is not trimmed: it is passed through as a model id.
+		if payload == `{"model":"  "}` {
+			if eng.loadModelID != "  " {
+				t.Fatalf("%s: LoadModel(%q)", payload, eng.loadModelID)
+			}
+		} else if eng.loadKind != "all" {
+			t.Fatalf("%s: Load(%q), want all", payload, eng.loadKind)
+		}
+		srv.Close()
+	}
+}
+
+func TestModelLoadSetsFiveMinuteTimeout(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	post(t, srv, "/v1/models/load", `{"model":"embed"}`)
+	if !eng.loadHasDL {
+		t.Fatal("load context has no deadline")
+	}
+	if eng.loadTime < 290*time.Second || eng.loadTime > 300*time.Second {
+		t.Fatalf("load deadline in %v, want ~5m", eng.loadTime)
+	}
+}
+
+func TestModelLoadErrorIs503(t *testing.T) {
+	eng := &stubEngine{loadErr: errors.New("sin RAM")}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/models/load", `{"model":"embed"}`)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", resp.StatusCode)
+	}
+	if !strings.Contains(body(t, resp), "sin RAM") {
+		t.Fatalf("body %q", body(t, resp))
+	}
+}
+
+func TestModelUnloadRoutesToTheRightEngineCall(t *testing.T) {
+	cases := []struct {
+		model string
+		kind  string
+		id    string
+	}{
+		{"embed", "embed", ""},
+		{"rerank", "rerank", ""},
+		{"all", "all", ""},
+		{"nomic-embed-text", "", "nomic-embed-text"},
+	}
+	for _, tc := range cases {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+
+		resp := post(t, srv, "/v1/models/unload", fmt.Sprintf(`{"model":%q}`, tc.model))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", tc.model, resp.StatusCode)
+		}
+		gotKind, gotID := "", ""
+		if len(eng.unloaded) == 1 {
+			gotKind = eng.unloaded[0]
+		}
+		if len(eng.unloadedModels) == 1 {
+			gotID = eng.unloadedModels[0]
+		}
+		if gotKind != tc.kind || gotID != tc.id {
+			t.Fatalf("%s: Unload(%v) UnloadModel(%v)", tc.model, eng.unloaded, eng.unloadedModels)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if out["model"] != tc.model || out["loaded"] != false {
+			t.Fatalf("%s: body %v", tc.model, out)
+		}
+		srv.Close()
+	}
+}
+
+func TestModelUnloadModelErrorIs400(t *testing.T) {
+	eng := &stubEngine{unloadModelErr: errors.New("model desconocido")}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/models/unload", `{"model":"nope"}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400", resp.StatusCode)
+	}
+	if !strings.Contains(body(t, resp), "model desconocido") {
+		t.Fatalf("body %q", body(t, resp))
+	}
+}
+
+func TestModelRoutesRejectNonPost(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	for _, path := range []string{"/v1/models/load", "/v1/models/unload"} {
+		resp := get(t, srv, path)
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s: status %d, want 405", path, resp.StatusCode)
+		}
+	}
+	if eng.loadKind != "" || eng.loadModelID != "" || len(eng.unloaded) != 0 || len(eng.unloadedModels) != 0 {
+		t.Fatalf("engine touched: %+v", eng)
+	}
+}
+
+func TestModelRoutesRejectBadJSON(t *testing.T) {
+	for _, path := range []string{"/v1/models/load", "/v1/models/unload"} {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+		resp := post(t, srv, path, `{`)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: status %d, want 400", path, resp.StatusCode)
+		}
+		if eng.loadKind != "" || eng.loadModelID != "" || len(eng.unloaded) != 0 {
+			t.Fatalf("%s: engine touched", path)
+		}
+		srv.Close()
+	}
+}
+
+func TestModelRoutesRejectBodyOver64KiB(t *testing.T) {
+	for _, path := range []string{"/v1/models/load", "/v1/models/unload"} {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+		big := `{"model":"` + strings.Repeat("a", 1<<16) + `"}`
+		resp := post(t, srv, path, big)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: status %d, want 400", path, resp.StatusCode)
+		}
+		if eng.loadKind != "" || eng.loadModelID != "" || len(eng.unloaded) != 0 {
+			t.Fatalf("%s: engine touched", path)
+		}
+		srv.Close()
+	}
+}
+
+// --- Misc ------------------------------------------------------------------
+
+func TestUnknownRouteIs404(t *testing.T) {
+	srv := httptest.NewServer(New(&stubEngine{}).Handler())
+	defer srv.Close()
+
+	resp := get(t, srv, "/v1/nope")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestSearchIgnoresTrailingGarbage pins the current behavior: the decoder
+// reads one JSON value and never looks at what follows, so
+// `{"query":"x"} <basura>` is accepted with 200. See bugs.md, BUG-006.
+func TestSearchIgnoresTrailingGarbage(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/search", `{"query":"hola"} basura que no es json`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, want 200 (trailing data is not validated)", resp.StatusCode)
+	}
+	if eng.lastReq.Query != "hola" {
+		t.Fatalf("query %q", eng.lastReq.Query)
+	}
+}
+
+// TestReadOnlyEndpointsAcceptAnyMethod pins the current behavior: only
+// /v1/search and /v1/models/* enforce POST. See bugs.md, BUG-007.
+func TestReadOnlyEndpointsAcceptAnyMethod(t *testing.T) {
+	srv := httptest.NewServer(New(&stubEngine{}).Handler())
+	defer srv.Close()
+
+	for _, path := range []string{"/v1/status", "/metrics", "/readyz", "/healthz"} {
+		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+			req, err := http.NewRequest(m, srv.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s %s: status %d, want 200", m, path, resp.StatusCode)
+			}
+		}
+	}
+}
+
+// TestPanicInHandlerDoesNotKillTheServer documents what net/http actually does:
+// it recovers per connection, so the process survives but the client gets no
+// response at all. See bugs.md, BUG-001.
+func TestPanicInHandlerDoesNotKillTheServer(t *testing.T) {
+	eng := &panicEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/search", "application/json", strings.NewReader(`{"query":"x"}`))
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("client got a response %d, want a transport error", resp.StatusCode)
+	}
+
+	// The server is still alive and serving.
+	ok := get(t, srv, "/healthz")
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("status %d after panic, want 200", ok.StatusCode)
+	}
+}
+
+// panicEngine panics on Search.
+type panicEngine struct{ stubEngine }
+
+func (p *panicEngine) Search(context.Context, service.SearchRequest) (service.SearchResponse, error) {
+	panic("boom")
+}
