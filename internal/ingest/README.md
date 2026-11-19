@@ -4,9 +4,11 @@
 > `store/qdrant`, `manifest`, `vault`) son piezas independientes con contratos angostos, y eso es
 > lo que permite probar la lógica de diff **sin modelo y sin base vectorial**.
 
-- **Archivos:** `ingest.go` (372 líneas), `ingest_test.go` (273 líneas).
+- **Archivos:** `ingest.go` (401 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (929),
+  `ingest_prune_test.go` (165), `ingest_regresion_test.go`.
 - **Cobertura:** ver `tests.md`.
-- **Errores conocidos:** ver `bugs.md` (BUG-5: el prune borra por `file_hash`).
+- **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-8 a BUG-16 (BUG-12 a BUG-16 son de la
+  revisión de regresión del 2026-11-19).
 
 ---
 
@@ -35,13 +37,14 @@ vault.Walk ──▶ Run
                     11. DeleteByIDs(stale)         → borra los chunks que ya no existen
                     12. manifest.Put               → guarda el estado nuevo
                 │
-                └─ prune: borra del store los archivos que ya no están en disco
+                └─ prune: borra del store los archivos del manifiesto que no vinieron
+                    en la lista (BUG-12: la lista, no el disco)
 ```
 
 Dos invariantes de orden, ambas en comentarios del código y **fijadas por tests**:
 
 - **El upsert va antes que el delete.** Si el embed falla, el archivo conserva sus puntos viejos
-  en vez de perderlos. `ingest.go:257` (upsert) → `ingest.go:266` (delete).
+  en vez de perderlos. `ingest.go:272` (upsert) → `ingest.go:281` (delete).
 - **El prune corre al final**, después de todos los archivos, no en paralelo ni por archivo.
 
 ### Contratos con el resto
@@ -113,11 +116,13 @@ De ahí se sigue la regla que hay que tener clara:
 `Options.Full` (`--full`) desactiva **los dos** chequeos: ignora el manifiesto y re-embebe todo.
 Ojo: `Full` no borra el manifiesto previo — se lo conserva a propósito, porque sus `ChunkRef.ID`
 son la única forma de saber qué puntos hay que borrar después del upsert
-(`ingest.go:210-212`).
+(`ingest.go:208-219`).
 
 **El modelo entra en la comparación, el hash no.** El `file_hash` del payload es el hash del
 *contenido* (`vault.Hash(file.Path)`), no del par contenido+modelo. Si el modelo cambia, el
-archivo se reprocesa pero su `file_hash` sigue siendo el mismo → es exactamente la causa de BUG-5.
+archivo se reprocesa pero su `file_hash` sigue siendo el mismo. Ojo: eso ya no rompe el prune
+(que borra por id de chunk), pero **el payload de un chunk reusado no se re-escribe** → el
+`file_hash` del payload puede quedar viejo (BUG-13).
 
 ### El detalle: cambiar de modelo re-embebe (BUG-6, arreglado)
 
@@ -128,7 +133,7 @@ modelo distinto todos los ids "previos" coinciden y el chunk se reusaría con el
 modelo viejo. Por eso el reuso exige que el modelo coincida:
 
 ```go
-// ingest.go:213-220
+// ingest.go:227-235
 sameModel := prev.Model == opts.Model
 ...
 if previous[c.ID] && !opts.Full && sameModel {
@@ -141,30 +146,41 @@ Ver `bugs.md` (BUG-6).
 
 **Reuso de chunks.** Los IDs de chunk son deterministas (UUID v5), así que un chunk que no cambió
 conserva su ID. En una edición, `toEmbed` contiene solo los chunks nuevos y `stale` los que
-desaparecieron (`ingest.go:197-220`). Ojo: el ID del chunk se deriva de su **hash de texto**, así
+desaparecieron (`ingest.go:208-219`). Ojo: el ID del chunk se deriva de su **hash de texto**, así
 que un chunk cuyo texto cambió tiene un ID nuevo y el viejo queda en `stale` → se borra. Lo que
 no cambia es el texto del chunk: si el contenido es idéntico, el ID es idéntico y el vector
 antiguo se conserva.
 
 ---
 
-## 3. El prune y su bug (BUG-5)
+## 3. El prune
 
-Al final de la corrida, `prune` (`ingest.go:322-343`) recorre el manifiesto y borra del store los
-archivos que ya no están en la lista de `present`:
+Al final de la corrida, `prune` (`ingest.go:336-372`) recorre el manifiesto y borra del store los
+archivos que **no vinieron en la lista** de `present`:
 
 ```go
-if err := store.DeleteByPayload(ctx, opts.Collection, "file_hash", st.Hash); err != nil {
+// ingest.go:343-361
+for _, st := range all {
+    if present[st.Rel] {
+        continue
+    }
+    // borra por id de chunk; si la entrada no tiene ids (es de una versión
+    // vieja), cae a DeleteByPayload por file_hash
 ```
 
-El borrado es **por `file_hash`**, no por path. Como el `file_hash` es el hash del contenido, dos
-archivos distintos con contenido idéntico comparten valor → **el prune de uno borra los puntos del
-otro**. Un archivo desaparece del índice sin haber sido tocado. Es **BUG-5 (HIGH)**; el detalle y
-el impacto están en `bugs.md`.
+El borrado es **por id de chunk**, no por `file_hash`: el manifiesto guarda el `ChunkRef.ID` de
+cada archivo (`manifest.FileState.Chunks`) y el store sabe borrar por id. Eso arregló **BUG-5
+(HIGH)**: antes el prune borraba por `file_hash`, que es el hash del contenido, así que dos
+archivos con contenido idéntico compartían valor y el prune de uno borraba los puntos del otro.
+El detalle está en `bugs.md`.
 
-El prune borra en dos pasos, y el orden importa: primero `DeleteByPayload` (el store), después
-`manifest.Delete` (el estado local). Si el primero falla, el archivo sigue en el manifiesto y se
-reintenta en la próxima corrida.
+El prune borra en dos pasos, y el orden importa: primero el store, después `manifest.Delete` (el
+estado local). Si el primero falla, el archivo sigue en el manifiesto y se reintenta en la
+próxima corrida.
+
+**Ojo:** `present` es la lista que recibió `Run`, no el disco. El CLI recorta esa lista con
+`--path` y `--limit`, así que una indexación parcial **borra del índice todo lo demás** — es
+**BUG-12 (HIGH)**, ver `bugs.md`.
 
 Con `--dry-run` el prune **cuenta** pero no borra: `removed++` sin tocar el store ni el manifiesto.
 
@@ -172,7 +188,7 @@ Con `--dry-run` el prune **cuenta** pero no borra: `removed++` sin tocar el stor
 
 ## 4. El payload: `dirs` y por qué existe `--path-prefix`
 
-Cada punto lleva este payload (`ingest.go:242-254`):
+Cada punto lleva este payload (`ingest.go:257-269`):
 
 | clave | tipo | para qué |
 |---|---|---|
@@ -188,7 +204,7 @@ Cada punto lleva este payload (`ingest.go:242-254`):
 | `tags` | []string | tags del frontmatter |
 | `lang` | string | idioma detectado |
 
-`dirs` lo calcula `parentDirs` (`ingest.go:308-319`): para `learning/projects/argos/README.md`
+`dirs` lo calcula `parentDirs` (`ingest.go:323-334`): para `learning/projects/argos/README.md`
 devuelve `["learning", "learning/projects", "learning/projects/argos"]`. Un archivo en la raíz no
 tiene ancestros → `dirs` es `nil` (no una lista vacía).
 
@@ -196,7 +212,7 @@ Esto es lo que hace posible el filtro por carpeta: `argosctl search --path-prefi
 mete `filters["dirs"] = "learning/projects"` en el filtro de Qdrant, y como el payload trae
 **todos** los ancestros, un match exacto alcanza a todo lo que está debajo de esa carpeta. El
 índice keyword sobre `dirs` lo crea `store/qdrant.EnsurePayloadIndexes`
-(`internal/store/qdrant/store.go:137`) — y solo si la colección es nueva (`ingest.go:99-107`):
+(`internal/store/qdrant/store.go:153`) — y solo si la colección es nueva (`ingest.go:99-107`):
 en una colección existente Qdrant ya lo tiene, y recrearlo en cada indexada serían cinco llamadas
 que vuelven con "already exists".
 
@@ -210,9 +226,9 @@ usa el prune.
 `Options.DryRun` recorre y cuenta **sin escribir nada**:
 
 - no llama a `EnsureCollection` ni a `EnsurePayloadIndexes` (`ingest.go:95`);
-- no embebe: devuelve `len(toEmbed)` como número de vectores *que se embeberían* (`ingest.go:222-224`);
+- no embebe: devuelve `len(toEmbed)` como número de vectores *que se embeberían* (`ingest.go:237-239`);
 - no hace upsert, ni delete de chunks stale, ni `manifest.Put`;
-- el prune cuenta lo que se borraría pero no borra (`ingest.go:332`).
+- el prune cuenta lo que se borraría pero no borra (`ingest.go:347`).
 
 Sobre el vault real, `--dry-run` ve **6737 archivos**. Es el número de archivos que *entran* con
 los filtros de la config (`filters.include`, `filters.exclude_dirs`), no el total de archivos en
@@ -225,7 +241,7 @@ entrarían; con `--chunks` parsea y chunkea para contar, y ahí sí necesita el 
 
 ## 6. Lotes, RAM y concurrencia
 
-**Lotes.** `upsertBatches` (`ingest.go:290-302`) parte los puntos de un archivo en lotes de
+**Lotes.** `upsertBatches` (`ingest.go:305-317`) parte los puntos de un archivo en lotes de
 `Options.BatchSize` y espera **una sola vez, al final**:
 
 ```go
@@ -283,10 +299,10 @@ type Options struct {
 (`added`/`updated`/`skipped`), `Chunks`, `Embed`, `Reused`, `Current`, `Total`.
 
 `actionFor` decide entre `added` y `updated` por si el archivo **ya estaba** en el manifiesto
-(`ingest.go:359-364`): un archivo reindexado porque cambió el modelo cuenta como `updated`, no
+(`ingest.go:388-393`): un archivo reindexado porque cambió el modelo cuenta como `updated`, no
 como `added`.
 
-**Docling / layout.** `activeLayout` (`ingest.go:348-357`): `never` → nunca; `always` → siempre;
+**Docling / layout.** `activeLayout` (`ingest.go:377-386`): `never` → nunca; `always` → siempre;
 `auto` (default) → sólo si `doc.Meta["needs_ocr"] == "true"`, o sea un PDF sin capa de texto.
 Indexar un chunk vacío es peor que pagar los segundos extra. Si la conversión falla, se sigue con
 el documento original: el error de Docling **no** es fatal.
@@ -306,10 +322,10 @@ el documento original: el error de Docling **no** es fatal.
 | el embedder devuelve otra cantidad de vectores | error por archivo, se sigue |
 | `UpsertWithWait` falla | error por archivo, se sigue |
 | `DeleteByIDs` (stale) falla | error por archivo, se sigue |
-| `manifest.Put` falla | error por archivo, se sigue |
+| `manifest.Put` falla | error por archivo, se sigue — **salvo en la ruta de archivo vacío**, donde el error se descarta (BUG-14) |
 | `ctx` cancelado | **aborta** `Run` en el próximo archivo |
 | `manifest.All` falla (prune) | **aborta** `Run` |
-| `DeleteByPayload` falla (prune) | **aborta** `Run` |
+| `DeleteByIDs` / `DeleteByPayload` falla (prune) | **aborta** `Run` |
 
 El patrón es consistente: los errores de archivo van a `Stats.Errors` con el prefijo `rel:`, y
 `Run` devuelve `error` sólo por lo que impide seguir (colección, contexto, prune).

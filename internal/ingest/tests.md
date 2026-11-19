@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **35 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **46 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -11,10 +11,12 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 
 | | antes | después |
 |---|---|---|
-| tests | 8 | **35** |
+| tests | 8 | **46** |
 | cobertura | 78.4% | **100.0%** |
 | `ingest_test.go` | 273 líneas | 273 líneas (sin tocar) |
-| `ingest_pipeline_test.go` | — | 894 líneas (nuevo) |
+| `ingest_pipeline_test.go` | — | 929 líneas (nuevo) |
+| `ingest_prune_test.go` | — | 165 líneas (nuevo) |
+| `ingest_regresion_test.go` | — | 401 líneas (nuevo, 2026-11-19) |
 
 ---
 
@@ -155,6 +157,24 @@ devuelve `text/markdown` y otro que devuelve 500 cubren los dos desenlaces.
 |---|---|
 | `TestUpsertBatchesWaitsOnlyOnTheLastBatch` | los lotes se escriben en trozos del tamaño pedido y **sólo el último espera** (`wait=true`): esperar por lote es 3–5x más lento. |
 | `TestRunSplitsUpsertsInBatches` | el pipeline respeta `Options.BatchSize`: con `BatchSize: 1` hay un lote por chunk. |
+
+---
+
+## 2 bis. La regresión del 2026-11-19 (`ingest_regresion_test.go`)
+
+Estos tests **documentan bugs abiertos**: cada uno **falla** cuando el bug se corrige, y el
+mensaje dice qué invertir. Están en un archivo aparte para que se distingan de los tests que
+afirman el comportamiento correcto.
+
+| test | qué fija |
+|---|---|
+| `TestPruneDeletesFilesMissingFromTheList` | **BUG-12 (HIGH)**: el prune borra del store y del manifiesto todo archivo que **no vino en la lista** que recibió `Run` (lo que hace `argosctl index --path` / `--limit`). El hermano que sigue en disco pierde sus puntos. |
+| `TestPruneWipesEverythingWhenTheListIsEmpty` | **BUG-12 (HIGH)**: el caso extremo — con la lista vacía, el prune borra **todos** los puntos y **todas** las entradas del manifiesto. |
+| `TestReusedChunksKeepTheOldPayload` | **BUG-13 (MEDIUM)**: un chunk reusado no se re-escribe, así que su payload conserva los `tags` y el `file_hash` viejos. Un cambio de frontmatter no llega al índice. |
+| `TestReusedChunksKeepTheOldChunkIndex` | **BUG-13 (MEDIUM)**: el `chunk_index` del payload de un chunk reusado queda desfasado al insertar una sección antes. |
+| `TestEmptyFileIgnoresTheManifestPutError` | **BUG-14 (MEDIUM)**: la ruta de archivo vacío descarta el error del `manifest.Put` (`_ =`): `Stats.Errors` queda vacío y el manifiesto sigue con los chunks que ya no existen. |
+| `TestEmptiedFileIsReportedAsSkipped` | **BUG-15 (LOW)**: vaciar un archivo se reporta como `skipped` ("sin cambios") aunque sus puntos se acabaron de borrar. |
+| `TestFastPathSkipsAFileWhoseContentChanged` | **BUG-16 (MEDIUM)**: la puerta rápida (`mtime` + tamaño) saltea un archivo cuyo contenido cambió pero conserva el mtime y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo). |
 
 ---
 

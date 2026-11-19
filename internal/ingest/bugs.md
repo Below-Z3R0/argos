@@ -384,28 +384,406 @@ dejar el manifiesto de esos archivos marcado para reindexar.
 
 ---
 
+## BUG-12 — El prune borra los archivos que no están en la lista que recibió `Run`
+
+**Severidad:** HIGH
+**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Dónde:** `internal/ingest/ingest.go:110-112` (`present`) y `internal/ingest/ingest.go:343-346`
+(`prune`)
+
+### Qué se rompe
+
+`prune` decide qué borrar comparando el manifiesto contra `present`, y `present` es **la lista
+que le pasó el llamador**, no el disco:
+
+```go
+// ingest.go:110-112
+present := make(map[string]bool, len(files))
+for i, file := range files {
+    present[file.Rel] = true
+```
+
+```go
+// ingest.go:343-346
+for _, st := range all {
+    if present[st.Rel] {
+        continue
+    }
+    // ... borra los puntos de st y la entrada del manifiesto
+```
+
+Todo lo que el manifiesto registra y **no** viene en `files` se borra del store y del manifiesto.
+El comentario de `prune` dice "removes points of files that no longer exist on disk", pero eso
+sólo es cierto si la lista es la lista completa.
+
+El CLI rompe esa precondición de tres formas (`cmd/argosctl/main.go`):
+
+- `--path <archivo o carpeta>` → `filterByPath` recorta la lista (`main.go:1346-1350`).
+- `--limit N` → `files = files[:*limit]` recorta la lista (`main.go:1352-1354`).
+- `--include` / `--exclude` / `--exclude-dir` cambian los filtros del `vault.Walk`, así que la
+  lista deja de contener archivos que sí están en disco.
+
+### Por qué importa
+
+**Se borra contenido que está en disco.** `argosctl index --path learning/projects` sobre un
+vault indexado completo deja el índice con **sólo** `learning/projects`: todo lo demás se borra
+del store y del manifiesto. Y como el manifiesto también se limpia, la próxima corrida completa
+no sabe que esos archivos existían: los reindexa desde cero (re-embebe todo) o, si el prune ya
+borró sus entradas, los pierde del índice hasta que se reindexen.
+
+El caso peor es una lista vacía: `--limit 0` no, pero un filtro que no deja pasar ningún archivo
+(`--include .xyz` en un vault de Markdown) deja `files` vacío, y el prune **borra el índice
+entero**: todos los puntos y todas las entradas del manifiesto.
+
+Es la misma clase de bug que BUG-5 (arreglado): el prune usaba la identidad equivocada del
+archivo. BUG-5 usaba el **hash del contenido**; BUG-12 usa la **lista de entrada** en vez del
+**disco**. Los dos hacen que el prune borre lo que no debe.
+
+### Cómo se verifica
+
+`TestPruneDeletesFilesMissingFromTheList` (`ingest_regresion_test.go`):
+
+1. Fixture con `a.md` y `sub/b.md`; la primera corrida indexa los dos.
+2. Segunda corrida con **sólo** `a.md` en la lista (lo que hace `--path a.md`).
+3. El prune borra los puntos de `sub/b.md` y su entrada del manifiesto: `stats.Removed == 1` y
+   `b.md` se queda sin puntos, aunque `sub/b.md` **sigue en disco**.
+
+`TestPruneWipesEverythingWhenTheListIsEmpty` (mismo archivo) documenta el extremo: con la lista
+vacía, `stats.Removed == 2`, el store queda sin puntos y el manifiesto sin entradas.
+
+### Qué se espera
+
+El prune tiene que distinguir "no está en la lista" de "no está en el disco". Dos salidas
+posibles:
+
+- **`Options.Prune bool`** (o `Partial bool`): el prune sólo corre cuando la corrida cubre el
+  vault entero. El CLI lo pone en `false` cuando hay `--path`, `--limit` o filtros distintos de
+  los de la config.
+- **El prune consulta el disco**: en vez de confiar en la lista, el indexador averigua si el
+  archivo sigue existiendo (basta con un `os.Stat` por entrada del manifiesto). Es lo correcto,
+  pero cuesta una syscall por archivo eliminado — que son pocos.
+
+---
+
+## BUG-13 — Un chunk reusado conserva el payload viejo: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados
+
+**Severidad:** MEDIUM
+**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Dónde:** `internal/ingest/ingest.go:229-235` (el reuso) y `internal/ingest/ingest.go:249-271`
+(el payload)
+
+### Qué se rompe
+
+El reuso por chunk es una optimización: si el id del chunk ya está en el manifiesto, no se
+re-embebe **y no se re-escribe**. El punto sigue en Qdrant con el payload del momento en que se
+escribió:
+
+```go
+// ingest.go:229-235
+for _, c := range chunksList {
+    if previous[c.ID] && !opts.Full && sameModel {
+        reused++
+        continue          // <- el punto no se vuelve a escribir
+    }
+    toEmbed = append(toEmbed, c)
+}
+```
+
+El id del chunk es `uuid5(rel#hash-de-texto#ocurrencia)` (`internal/chunk/chunk.go:107-112`): el
+id depende del **texto del chunk**, no del archivo. Entonces hay cambios que **no cambian el
+texto del chunk** y por lo tanto **no cambian su id**: el reuso los ignora, pero el payload
+guarda datos que sí cambiaron.
+
+El caso limpio: el **frontmatter**. `parse` saca el frontmatter del cuerpo
+(`internal/parse/markdown.go:59`), así que los tags no están en el texto del chunk. Cambiar
+`tags: [viejo]` por `tags: [nuevo]` deja los textos de los chunks **idénticos** → los ids
+idénticos → los chunks se reusan → **el payload sigue diciendo `viejo`**.
+
+Lo mismo pasa con:
+
+- **`file_hash`** (`ingest.go:263`): el payload lleva el hash del contenido del archivo. Si el
+  archivo cambió (aunque sea el frontmatter) y el chunk se reusó, el payload lleva el hash viejo
+  mientras el manifiesto lleva el nuevo. Los dos no coinciden.
+- **`mtime`** (`ingest.go:264`): el payload lleva el mtime viejo del archivo.
+- **`chunk_index`** (`ingest.go:261`): si se inserta una sección **antes**, el texto de las
+  secciones siguientes no cambia (el `prefix` es el breadcrumb de esa sección, no su posición) →
+  sus ids no cambian → se reusan → pero su posición en el documento **sí** cambió. El
+  `chunk_index` del payload queda desfasado en uno.
+
+### Por qué importa
+
+El índice **miente** sobre el contenido del vault, y las mentiras son consultables:
+
+- `tags` es un campo indexado como keyword (`internal/store/qdrant/store.go:162`). Un filtro por
+  tag (`argosctl search --filter tags=nuevo`) **no encuentra** el archivo: el punto todavía
+  dice `viejo`. Y `--filter tags=viejo` **sí** lo encuentra, aunque el archivo ya no tenga ese
+  tag.
+- `file_hash`: el payload y el manifiesto **dejan de coincidir** para el mismo archivo — el
+  manifiesto tiene el hash nuevo, el payload el viejo. Y si sólo cambiaron *algunos* chunks del
+  archivo, en el store conviven puntos del mismo archivo con los dos hashes: los reusados con el
+  viejo, los re-embebidos con el nuevo.
+- `chunk_index` es lo que el servicio devuelve en cada resultado de búsqueda
+  (`internal/service/engine.go:821`). Los resultados muestran la posición equivocada.
+
+No es un caso raro: cambiar los tags de una nota es una de las edits más comunes del vault, y
+es **exactamente** la que no se propaga al índice.
+
+### Cómo se verifica
+
+`TestReusedChunksKeepTheOldPayload` (`ingest_regresion_test.go`):
+
+1. `a.md` con `tags: [viejo]` y un cuerpo que produce chunks.
+2. Se indexa.
+3. Se cambia **sólo** el frontmatter a `tags: [nuevo]`. El mtime se adelanta para que la puerta
+   rápida no lo saltee (el caso interesante es el reuso por id, no la puerta rápida).
+4. La corrida da `Embed: 0, Reused: N`: los chunks se reusan.
+5. El test verifica que **todos** los puntos siguen con `tags: ["viejo"]` y con el `file_hash`
+   viejo, mientras el manifiesto ya tiene el hash nuevo.
+
+`TestReusedChunksKeepTheOldChunkIndex` (mismo archivo) inserta una sección al principio y
+verifica que el `chunk_index` máximo del payload sigue siendo el anterior (no se reprogramó).
+
+### Qué se espera
+
+El reuso tiene que **reescribir el payload** aunque no re-embeba: el vector no cambia (es el
+mismo texto, el mismo modelo), pero los metadatos sí. Opciones:
+
+- **Upsert del punto reusado con el payload nuevo y el vector viejo.** El store no expone una
+  forma de "actualizar sólo el payload", así que esto requiere una operación nueva en
+  `store/qdrant`.
+- **Cambiar la granularidad del id**: que el id dependa también de los metadatos que se
+  guardan en el payload (tags, lang). Es más simple pero re-embebe cuando cambian los tags, que
+  es justo lo que se quiere evitar.
+- **Sacar del payload lo que depende del archivo** y dejarlo en otro lado (un punto por archivo
+  con los metadatos), para que el payload del chunk sea sólo lo intrínseco al chunk.
+
+---
+
+## BUG-14 — La ruta de "archivo vacío" se come el error del `manifest.Put`
+
+**Severidad:** MEDIUM
+**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Dónde:** `internal/ingest/ingest.go:203`
+
+### Qué se rompe
+
+El camino de "documento sin chunks" borra los puntos viejos y después graba el estado, pero el
+error del `Put` se descarta:
+
+```go
+// ingest.go:194-205
+if len(prev.Chunks) > 0 {
+    ids := ...
+    if err := store.DeleteByIDs(ctx, opts.Collection, ids); err != nil {
+        return "", 0, 0, 0, err
+    }
+}
+_ = man.Put(manifest.FileState{Rel: file.Rel, Hash: hash, ...})   // <- el error se descarta
+```
+
+El `_ =` es la diferencia con **todas** las demás escrituras del manifiesto del módulo, que
+devuelven el error (línea 299-301). El arreglo de BUG-7 (`0a5cbfb`) añadió el `DeleteByIDs` con
+el error bien manejado, pero dejó el `Put` sin manejar.
+
+### Por qué importa
+
+Si el `Put` falla (disco lleno, bbolt bloqueado), el estado queda **a medias** y el sistema no
+lo sabe:
+
+- Los puntos del store **ya se borraron** (el `DeleteByIDs` corrió antes).
+- El manifiesto **conserva la entrada vieja**, con la lista de chunks que ya no existen.
+
+El archivo queda sin puntos en el índice pero el manifiesto dice que tiene N chunks. En la
+corrida siguiente, el prune va a intentar borrar esos N ids (que no existen: no rompe) pero
+también va a **no borrarlo del manifiesto** si la entrada se considera "presente"... y el
+archivo va a seguir apareciendo como indexado cuando no lo está.
+
+Peor: el error **no aparece en `stats.Errors`**. El `Run` devuelve `nil` y la corrida se reporta
+exitosa. Un disco lleno o un bbolt trabado pasan desapercibidos, y el índice queda
+inconsistente sin que nadie lo note.
+
+### Cómo se verifica
+
+`TestEmptyFileIgnoresTheManifestPutError` (`ingest_regresion_test.go`):
+
+1. `a.md` con contenido → indexado → 5 puntos y una entrada con 5 chunks en el manifiesto.
+2. Se vacía el archivo.
+3. El store cierra el manifiesto en el momento del `DeleteByIDs` (`stubStore.onDeleteByIDs`), así
+   que el `Put` que viene después falla.
+4. El test verifica que `stats.Errors` está **vacío** (el error se tragó) y que la entrada del
+   manifiesto **sigue con los 5 chunks viejos**, mientras los puntos ya no están en el store.
+
+### Qué se espera
+
+El mismo manejo que el resto del módulo: `man.Put` devuelve el error y `indexFile` lo propaga
+como error por archivo.
+
+```go
+if err := man.Put(manifest.FileState{...}); err != nil {
+    return "", 0, 0, 0, err
+}
+```
+
+Ojo con el orden: si el `Put` falla **después** del `DeleteByIDs`, los puntos ya se borraron.
+El arreglo mínimo (propagar el error) deja el store y el manifiesto desincronizados igual, pero
+al menos **lo dice**. El arreglo completo es escribir el estado del manifiesto **antes** de
+borrar los puntos y revertirlo si el borrado falla.
+
+---
+
+## BUG-15 — Vaciar un archivo se reporta como "sin cambios"
+
+**Severidad:** LOW
+**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Dónde:** `internal/ingest/ingest.go:205`
+
+### Qué se rompe
+
+La ruta de "documento sin chunks" devuelve `"skipped"`:
+
+```go
+// ingest.go:205
+return "skipped", 0, 0, 0, nil
+```
+
+`Run` cuenta `"skipped"` en `stats.Skipped` y emite un `Event` con `Action: "skipped"`
+(`ingest.go:124-134`). Pero el archivo **cambió**: sus puntos se borraron del store.
+
+El `stats.Skipped` mezcla dos cosas que no son lo mismo: "no cambió" (el caso normal) y "cambió
+y quedó vacío" (este caso). El usuario ve "sin cambios" donde en realidad perdió contenido del
+índice.
+
+Es la observación que ya estaba anotada en BUG-7 ("De paso, la acción devuelta debería ser
+'updated'"). El arreglo de BUG-7 (`0a5cbfb`) arregló el borrado de los huérfanos pero **no**
+corrigió la acción, así que la nota sigue en pie.
+
+### Por qué importa
+
+El reporte de la corrida es la señal que el usuario usa para saber si el índice está al día.
+Un "sin cambios" que en realidad borró contenido es peor que un error: el usuario no va a
+mirar.
+
+### Cómo se verifica
+
+`TestEmptiedFileIsReportedAsSkipped` (`ingest_regresion_test.go`): se indexa `a.md`, se vacía, se
+reindexa. La corrida da `Skipped: 1, Updated: 0` y el store queda sin puntos. El test afirma
+ese comportamiento actual.
+
+### Qué se espera
+
+Devolver `"updated"` (o una acción nueva, `"emptied"`), que `Run` cuente aparte:
+
+```go
+return "updated", 0, 0, 0, nil
+```
+
+Y en `Run`, separar el conteo: `stats.Skipped` para los que no cambiaron, `stats.Updated` (o un
+`stats.Emptied`) para los que quedaron vacíos.
+
+---
+
+## BUG-16 — La puerta rápida se come un cambio de contenido si el mtime y el tamaño no cambian
+
+**Severidad:** MEDIUM
+**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Dónde:** `internal/ingest/ingest.go:162-165`
+
+### Qué se rompe
+
+La puerta rápida compara **mtime y tamaño** y, si coinciden, saltea el archivo sin leerlo:
+
+```go
+// ingest.go:162-165
+if !opts.Full && known && prev.Model == opts.Model &&
+    prev.MTime == file.MTime && prev.Size == file.Size {
+    return "skipped", 0, 0, 0, nil
+}
+```
+
+El `mtime` que se guarda es **en segundos** (`internal/vault/vault.go:147`:
+`info.ModTime().Unix()`), y el tamaño es en bytes. La combinación (mtime, tamaño) **no**
+determina el contenido: dos contenidos distintos pueden tener el mismo tamaño, y el mtime
+puede volver al valor anterior.
+
+El caso real: **`rsync -a`, `cp -p` y `tar -x` restauran el mtime** (`git checkout` no: pone
+la hora actual). Un archivo
+cuyo contenido cambió pero cuyo mtime fue restaurado al valor que tenía al indexarse, y cuyo
+tamaño quedó igual, se saltea para siempre: el índice conserva el texto viejo y el manifiesto
+dice que el archivo está al día.
+
+Hay un caso más común y más sutil: **el mtime tiene resolución de un segundo**. Un archivo
+editado y re-indexado dentro del mismo segundo, con el mismo tamaño final (un typo de una
+letra), tiene el mismo `mtime` en segundos y el mismo tamaño → se saltea.
+
+El README (§2, "La regla de skip") describe la puerta rápida como "una optimización: un
+archivo intacto no se vuelve a leer ni a hashear". El problema es que la optimización asume
+una premisa que no está garantizada.
+
+### Por qué importa
+
+El índice queda con contenido obsoleto y **no hay forma de recuperarlo** por la vía normal: el
+manifiesto dice que el archivo está al día, así que ni un `--full` corto ni una corrida más lo
+detectan. Hay que tocar el archivo o forzar un `--full`.
+
+Es la misma clase que el resto de los bugs de "el índice mintiendo": el pipeline cree que sabe
+algo que no sabe.
+
+### Cómo se verifica
+
+`TestFastPathSkipsAFileWhoseContentChanged` (`ingest_regresion_test.go`):
+
+1. `a.md` con un cuerpo de 266 bytes → indexado.
+2. Se reescribe el contenido con **otro** texto del **mismo** tamaño y se le devuelve el mtime
+   exacto que tenía al indexarse (`os.Chtimes`).
+3. La corrida da `Skipped: 1, Embed: 0`: el archivo se saltó.
+4. El test verifica que los puntos del store siguen con el texto **viejo**.
+
+### Qué se espera
+
+La puerta rápida tiene que usar una señal que sí cambie con el contenido. Opciones:
+
+- **Guardar el mtime con resolución fina** (nanosegundos, `info.ModTime().UnixNano()`): elimina
+  el caso del mismo segundo, pero **no** el de las herramientas que restauran el mtime.
+- **Guardar el tamaño y el mtime, y verificar el hash cuando el archivo es "reciente"**: un
+  archivo modificado en los últimos N segundos se hashea siempre. Costo acotado.
+- **Dejar de usar la puerta rápida** y hashear siempre: es lo más simple y lo más caro (un
+  `sha256` por archivo por corrida). Para 6737 archivos es el precio de correctness.
+
+---
+
 ## Resumen
 
 | id | severidad | archivo:línea | qué se rompe |
 |---|---|---|---|
-| BUG-5 | HIGH | `ingest.go:333` | el prune borra por `file_hash`: dos archivos con contenido idéntico se pisan y uno desaparece del índice |
+| BUG-5 | HIGH | `ingest.go:333` | ✅ arreglado: el prune borra por `file_hash`: dos archivos con contenido idéntico se pisan y uno desaparece del índice |
 | BUG-6 | HIGH | `ingest.go:215` | ✅ arreglado: cambiar de modelo re-embebe los chunks (antes: el manifiesto declaraba el modelo nuevo, los vectores eran del viejo) |
-| BUG-7 | MEDIUM | `ingest.go:189-195` | vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
+| BUG-7 | MEDIUM | `ingest.go:189-195` | ✅ arreglado: vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
 | BUG-8 | MEDIUM | `ingest.go:322-343` | el prune borra archivos cuyo upsert falló: una corrida fallida deja el índice peor |
 | BUG-9 | LOW | `ingest.go:89-91` | `resources.batch` no controla el lote de upsert: `argosctl index` manda un `64` hardcodeado |
 | BUG-10 | LOW | `ingest.go:284-286` | un `manifest.Put` fallido deja el archivo indexado sin estado (se recupera en la corrida siguiente) |
 | BUG-11 | LOW | `ingest.go:116-120` | la corrida no es transaccional: el prune no sabe qué archivos fallaron |
+| **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
+| **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |
+| **BUG-14** | **MEDIUM** | `ingest.go:203` | **la ruta de archivo vacío descarta el error del `manifest.Put`**: el store y el manifiesto quedan desincronizados y la corrida se reporta exitosa |
+| **BUG-15** | **LOW** | `ingest.go:205` | **vaciar un archivo se reporta como "skipped"**: el usuario ve "sin cambios" cuando perdió contenido del índice |
+| **BUG-16** | **MEDIUM** | `ingest.go:162-165` | **la puerta rápida se come un cambio de contenido** si el mtime y el tamaño no cambian (`rsync -a`, `cp -p`, resolución de un segundo) |
 
 ### Nota sobre el alcance
 
-BUG-6, BUG-7 y BUG-9 son **hallazgos nuevos** de esta pasada, no estaban en
+BUG-6, BUG-7 y BUG-9 son **hallazgos nuevos** de la pasada anterior, no estaban en
 `docs/phase1-bugs.md`. BUG-5 y BUG-8 son de la lista original. BUG-10 y BUG-11 son observaciones
 menores, registradas porque el cambio de código que sugieren es el mismo.
 
-Ninguno se corrigió: el encargo es **documentar y testear**, no tocar `ingest.go`. Los tests que
-los reproducen están en `ingest_pipeline_test.go` y documentan el comportamiento **actual**; el
-mensaje de fallo de cada uno dice qué invertir cuando se corrija.
+**BUG-12 a BUG-16** son de la **revisión de regresión del 2026-11-19** (encargo `regresion.md`,
+contexto cero: sin saber qué se había arreglado). Los cinco están **verificados** con tests que
+documentan el comportamiento actual; cada mensaje de fallo dice qué invertir cuando se
+corrijan. Sus tests están en `ingest_regresion_test.go`.
+
+Ninguno se corrigió en esta pasada: el encargo es **documentar y testear**, no tocar
+`ingest.go`. Los tests que los reproducen están en `ingest_pipeline_test.go` y documentan el
+comportamiento **actual**; el mensaje de fallo de cada uno dice qué invertir cuando se corrija.
 
 **Excepción:** BUG-6 ya está **arreglado** (commit `fix(ingest): re-embeder cuando cambia el
 modelo`, HEAD de `mod/ingest-fixes`): su test documentaba el bug y ahora afirma lo contrario.
-BUG-5, BUG-7, BUG-8, BUG-9, BUG-10 y BUG-11 siguen **sin corregir**.
+BUG-5 y BUG-7 también están arreglados (`f602c2a` y `0a5cbfb`).
+BUG-8, BUG-9, BUG-10, BUG-11, BUG-12, BUG-13, BUG-14, BUG-15 y BUG-16 siguen **sin corregir**.
