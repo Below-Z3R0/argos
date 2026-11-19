@@ -11,6 +11,7 @@
 
 ## HIGH — Una base con `meta.json` corrupto no se puede borrar
 
+**Estado:** ✅ **arreglado** — `Remove` ya no hace `Get` previo: valida el nombre, exige que el directorio exista y borra. Una base con `meta.json` corrupto es la que el operador necesita sacar. De paso rechaza nombres que escapan de la raíz (`..`, `a/b`).
 **Archivo:** `db.go:136-141` (`Remove`) + `db.go:71-74` (`List`)
 
 ```go

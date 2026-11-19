@@ -233,10 +233,9 @@ func TestListSkipsIncompleteDir(t *testing.T) {
 	}
 }
 
-// Un base corrupta no se puede borrar: Remove exige un Get previo.
-// Ver bugs.md → "Una base corrupta es invisible y no se puede borrar".
-// Si este test falla, el bug se arregló.
-func TestRemoveCorruptBaseFails(t *testing.T) {
+// Una base corrupta TIENE que poder borrarse: es la que el operador necesita
+// sacar. Antes Remove exigía un Get previo y fallaba justo en ese caso.
+func TestRemoveCorruptBaseWorks(t *testing.T) {
 	m := manager(t)
 	dir := filepath.Join(m.Root, "rota")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -245,11 +244,11 @@ func TestRemoveCorruptBaseFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Remove("rota"); err == nil {
-		t.Fatal("expected an error removing a base with a corrupt meta.json")
+	if err := m.Remove("rota"); err != nil {
+		t.Fatalf("Remove on a corrupt base: %v", err)
 	}
-	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("the directory was removed anyway: %v", err)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the directory survived the removal: %v", err)
 	}
 }
 

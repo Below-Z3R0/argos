@@ -133,11 +133,22 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 
 // Remove deletes the metadata directory. The collection is the caller's job:
 // this package does not talk to Qdrant.
+// Remove deletes a base. It does not read meta.json first: a base whose
+// metadata is corrupt is exactly the one the operator needs to remove, and
+// requiring a valid file made it impossible to delete from the CLI.
 func (m *Manager) Remove(name string) error {
-	if _, err := m.Get(name); err != nil {
-		return err
+	if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+		return fmt.Errorf("db: invalid name %q", name)
 	}
-	return os.RemoveAll(m.Dir(name))
+	dir := m.Dir(name)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("db %s: %w", name, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("db %s: not a directory", name)
+	}
+	return os.RemoveAll(dir)
 }
 
 // within reports whether child is parent or lives under it.
