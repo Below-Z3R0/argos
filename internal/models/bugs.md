@@ -9,6 +9,7 @@ Cada entrada: dónde, qué se rompe, por qué importa y cómo se reproduce.
 
 ## ALTO — BUG-4: `Verify` no verifica nada en los modelos sin pin
 
+**Estado:** ✅ **arreglado** — `Verify` devuelve `UnpinnedFilesError` (envuelve `ErrUnpinned`) nombrando los archivos que el catálogo no fija, en vez de darlos por buenos. Cubierto por 5 tests en `store_fixes_test.go`.
 **Dónde:** `internal/models/store.go:307-309` (el `continue` que saltea los
 archivos sin `sha256`).
 
