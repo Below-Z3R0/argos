@@ -121,8 +121,8 @@ devuelve `text/markdown` y otro que devuelve 500 cubren los dos desenlaces.
 | test | qué fija |
 |---|---|
 | `TestTouchedFileWithSameContentIsSkipped` | un archivo **tocado** (mtime nuevo) pero con el **mismo contenido** se saltea por hash: no se re-embebe. Es el segundo chequeo, el que la puerta rápida no cubre. |
-| `TestModelChangeDoesNotReEmbed` | **BUG-6**: cambiar de modelo no re-embebe nada (el id del chunk no lleva el modelo) y el manifiesto declara el modelo nuevo mientras los vectores son del viejo. Documenta el bug. |
-| `TestFullRunReEmbedsWithTheNewModel` | `--full` sí re-embebe con el modelo nuevo: es el workaround actual de BUG-6. |
+| `TestModelChangeReEmbedsChunksWithTheNewModel` | **BUG-6 (arreglado)**: cambiar de modelo **re-embebe** los chunks (el id del chunk no lleva el modelo, así que el reuso exige que el modelo coincida): el embedder vuelve a ser llamado, `Embed > 0`, `Reused == 0`, los vectores guardados son del modelo nuevo y el manifiesto declara el modelo nuevo. |
+| `TestFullRunReEmbedsWithTheNewModel` | `--full` también re-embebe con el modelo nuevo. |
 
 #### Chunks: reuso, stale, documentos vacíos
 
@@ -208,12 +208,13 @@ Estas cosas **no** se cubren aquí, y no es un agujero de cobertura sino de alca
   fallo indica **qué invertir** cuando se corrija. Ejemplo:
 
   ```go
-  if stats.Embed != 0 || stats.Reused == 0 {
-      t.Fatalf("BUG-6 was fixed: update this test to assert the chunks are re-embedded: %+v", stats)
+  if len(store.points) != before {
+      t.Fatalf("BUG-7 was fixed: update this test to assert the orphan points are deleted (%d points left)", len(store.points))
   }
   ```
 
   Así el test falla cuando el bug se arregla, y el mensaje dice exactamente qué cambiar.
+  (BUG-6 ya está arreglado: su test afirmaba lo contrario y ahora afirma lo correcto.)
 
 - Los tests que fijan un invariante explican **por qué** importa, no sólo qué se comprueba.
   Ejemplo: `TestFullReindexKeepsPointsWhenEmbeddingFails` existe porque un `--full` usado para

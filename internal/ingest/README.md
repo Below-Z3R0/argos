@@ -106,7 +106,7 @@ De ahí se sigue la regla que hay que tener clara:
 | cambió el contenido | cambió el modelo | resultado |
 |---|---|---|
 | no | no | **skipped** (por la puerta rápida, sin hashear) |
-| no | **sí** | el archivo se reprocesa, pero **no se re-embebe** (BUG-6) |
+| no | **sí** | el archivo se reprocesa y **se re-embebe** con el modelo nuevo (BUG-6, arreglado) |
 | **sí** | no | reindexa solo los chunks que cambian (los demás se reusan) |
 | **sí** | **sí** | reindexa solo los chunks que cambian |
 
@@ -119,25 +119,25 @@ son la única forma de saber qué puntos hay que borrar después del upsert
 *contenido* (`vault.Hash(file.Path)`), no del par contenido+modelo. Si el modelo cambia, el
 archivo se reprocesa pero su `file_hash` sigue siendo el mismo → es exactamente la causa de BUG-5.
 
-### El pero: cambiar de modelo no re-embebe (BUG-6)
+### El detalle: cambiar de modelo re-embebe (BUG-6, arreglado)
 
-El chequeo por archivo detecta el cambio de modelo, pero el **reuso por chunk** no lo tiene en
-cuenta. El id de un chunk es `rel#hash#occurrence` (`internal/chunk/chunk.go:109`) y **no lleva el
-modelo**, así que con el mismo contenido y un modelo distinto todos los ids "previos" coinciden y
-**no se embebe ninguno**:
+El chequeo por archivo detecta el cambio de modelo, pero el **reuso por chunk** tiene que
+tenerlo en cuenta también: el id de un chunk es `rel#hash#occurrence`
+(`internal/chunk/chunk.go:109`) y **no lleva el modelo**, así que con el mismo contenido y un
+modelo distinto todos los ids "previos" coinciden y el chunk se reusaría con el vector del
+modelo viejo. Por eso el reuso exige que el modelo coincida:
 
 ```go
-// ingest.go:215
-if previous[c.ID] && !opts.Full {
-    reused++
-    continue
-}
+// ingest.go:213-220
+sameModel := prev.Model == opts.Model
+...
+if previous[c.ID] && !opts.Full && sameModel {
 ```
 
-El resultado es un índice mixto: el manifiesto graba `Model: "modelo-nuevo"` mientras los vectores
-en Qdrant son del modelo viejo. Con dos modelos de la misma dimensión (1024) el error no es
-visible: `EnsureCollection` verifica las dims, no el modelo. El único camino que funciona hoy es
-`--full`. Ver `bugs.md` (BUG-6).
+Con eso, un cambio de modelo re-embebe los chunks cuyo id coincide (que es el caso normal: el
+contenido no cambió) y el manifiesto deja de mentir. Los ids no cambian (dependen del
+contenido), así que el upsert sobrescribe los vectores viejos y no quedan puntos huérfanos.
+Ver `bugs.md` (BUG-6).
 
 **Reuso de chunks.** Los IDs de chunk son deterministas (UUID v5), así que un chunk que no cambió
 conserva su ID. En una edición, `toEmbed` contiene solo los chunks nuevos y `stale` los que

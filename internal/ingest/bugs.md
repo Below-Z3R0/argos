@@ -72,6 +72,8 @@ que el arreglo no requiere cambios en el store. Sólo `ingest.go:333`.
 ## BUG-6 — Cambiar de modelo no re-embebe: el manifiesto miente
 
 **Severidad:** HIGH
+**Estado:** ✅ **arreglado** — commit `fix(ingest): re-embeder cuando cambia el modelo`
+(`mod/ingest-fixes`, es el HEAD de la rama; el hash exacto va en el mensaje del commit).
 **Dónde:** `internal/ingest/ingest.go:213-220` (reuso de chunks) y `ingest.go:170` (chequeo por hash)
 
 ### Qué se rompe
@@ -115,27 +117,38 @@ El único camino que funciona hoy es `--full` (que desactiva el reuso por `opts.
 
 ### Cómo se verifica
 
-`TestModelChangeDoesNotReEmbed` (`ingest_pipeline_test.go`):
+`TestModelChangeReEmbedsChunksWithTheNewModel` (`ingest_pipeline_test.go`):
 
-1. Indexar con modelo `m`.
-2. Reindexar con modelo `m2`, mismo contenido.
-3. El test verifica `Embed == 0`, `Reused > 0`, que el embedder **no** fue llamado, y que el
-   manifiesto dice `Model: "m2"`.
+1. Indexar con el modelo `model-a`.
+2. Reindexar con el modelo `model-b`, mismo contenido.
+3. El test verifica que el embedder **volvió a ser llamado**, que `Embed > 0` y `Reused == 0`, que
+   cada vector guardado en el store es del modelo nuevo (el embedder marca cada vector con un
+   tag) y que el manifiesto dice `Model: "model-b"`.
 
-`TestFullRunReEmbedsWithTheNewModel` documenta el workaround: con `Full: true` sí re-embebe.
+`TestFullRunReEmbedsWithTheNewModel` documenta que `--full` también re-embebe.
 
 ### Qué se espera
 
 El reuso por chunk tiene que exigir que el modelo coincida:
 
 ```go
-if previous[c.ID] && !opts.Full && prev.Model == opts.Model {
+sameModel := prev.Model == opts.Model
+...
+if previous[c.ID] && !opts.Full && sameModel {
 ```
 
 Con eso, un cambio de modelo re-embebe los chunks cuyo id coincide (que es el caso normal: el
 contenido no cambió) y el manifiesto deja de mentir. Alternativa más fuerte: incluir el modelo
 en el id del chunk (`rel#model#hash#occurrence`), que además obliga a re-embeer y evita que dos
 modelos compartan puntos.
+
+### El arreglo (aplicado)
+
+`ingest.go:213-220` ahora calcula `sameModel := prev.Model == opts.Model` y lo exige para
+reusar un chunk. Con `!known` (`prev` es el valor cero) `prev.Model == ""`, así que `sameModel`
+da false y se re-embebe todo: que es lo correcto. Un cambio de modelo re-embebe todos los
+chunks del archivo; los ids siguen siendo los mismos (dependen del contenido), así que el
+upsert sobrescribe los vectores viejos y no quedan huérfanos.
 
 ---
 
@@ -373,7 +386,7 @@ dejar el manifiesto de esos archivos marcado para reindexar.
 | id | severidad | archivo:línea | qué se rompe |
 |---|---|---|---|
 | BUG-5 | HIGH | `ingest.go:333` | el prune borra por `file_hash`: dos archivos con contenido idéntico se pisan y uno desaparece del índice |
-| BUG-6 | HIGH | `ingest.go:215` | cambiar de modelo no re-embebe: el manifiesto declara el modelo nuevo, los vectores son del viejo |
+| BUG-6 | HIGH | `ingest.go:215` | ✅ arreglado: cambiar de modelo re-embebe los chunks (antes: el manifiesto declaraba el modelo nuevo, los vectores eran del viejo) |
 | BUG-7 | MEDIUM | `ingest.go:189-195` | vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
 | BUG-8 | MEDIUM | `ingest.go:322-343` | el prune borra archivos cuyo upsert falló: una corrida fallida deja el índice peor |
 | BUG-9 | LOW | `ingest.go:89-91` | `resources.batch` no controla el lote de upsert: `argosctl index` manda un `64` hardcodeado |
@@ -389,3 +402,7 @@ menores, registradas porque el cambio de código que sugieren es el mismo.
 Ninguno se corrigió: el encargo es **documentar y testear**, no tocar `ingest.go`. Los tests que
 los reproducen están en `ingest_pipeline_test.go` y documentan el comportamiento **actual**; el
 mensaje de fallo de cada uno dice qué invertir cuando se corrija.
+
+**Excepción:** BUG-6 ya está **arreglado** (commit `fix(ingest): re-embeder cuando cambia el
+modelo`, HEAD de `mod/ingest-fixes`): su test documentaba el bug y ahora afirma lo contrario.
+BUG-5, BUG-7, BUG-8, BUG-9, BUG-10 y BUG-11 siguen **sin corregir**.

@@ -401,26 +401,44 @@ func TestTouchedFileWithSameContentIsSkipped(t *testing.T) {
 	}
 }
 
-// BUG-6: cambiar de modelo NO re-embebe.
+// modelEmbedder etiqueta cada vector con el tag de su modelo: así el test
+// puede verificar de qué modelo es cada vector que quedó en el store.
+type modelEmbedder struct {
+	tag   float32
+	dim   int
+	calls int
+}
+
+func (m *modelEmbedder) Name() string { return "model" }
+func (m *modelEmbedder) Dim() int     { return m.dim }
+func (m *modelEmbedder) EmbedPassages(_ context.Context, texts []string) ([][]float32, error) {
+	m.calls++
+	out := make([][]float32, len(texts))
+	for i := range texts {
+		v := make([]float32, m.dim)
+		v[0] = m.tag
+		out[i] = v
+	}
+	return out, nil
+}
+
+// BUG-6: cambiar de modelo tiene que re-embeber.
 //
-// El chequeo por archivo sí detecta el cambio de modelo (el hash coincide pero
-// el modelo no, así que no se saltea). Pero el reuso por chunk ignora el
-// modelo: el id del chunk es rel#hash#occurrence y no lleva el modelo, así que
-// todos los chunks "previos" se reutilizan y no se embebe ninguno. El
-// manifiesto queda declarando el modelo nuevo mientras los vectores en
-// Qdrant son del modelo viejo.
-//
-// Este test documenta el comportamiento actual. Cuando se corrija, hay que
-// invertir la aserción: Embed > 0 y los vectores tienen que ser del modelo
-// nuevo.
-func TestModelChangeDoesNotReEmbed(t *testing.T) {
+// El id de un chunk es rel#hash#occurrence: depende del contenido, no del
+// modelo. Por eso el reuso por chunk sólo es válido si el modelo es el mismo.
+// Sin esa condición, un cambio de modelo reusa todos los vectores viejos y el
+// manifiesto declara un modelo que no es el de los vectores: el índice queda
+// mixto en silencio.
+func TestModelChangeReEmbedsChunksWithTheNewModel(t *testing.T) {
 	_, files, man := fixture(t)
 	store := newFakeStore()
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, Options{Collection: "c", Model: "m"}); err != nil {
+	oldEmb := &modelEmbedder{tag: 1, dim: 4}
+	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), oldEmb, store, man, Options{Collection: "c", Model: "model-a"}); err != nil {
 		t.Fatal(err)
 	}
-	emb := &fakeEmbedder{dim: 4}
-	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), emb, store, man, Options{Collection: "c", Model: "m2"})
+
+	newEmb := &modelEmbedder{tag: 2, dim: 4}
+	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), newEmb, store, man, Options{Collection: "c", Model: "model-b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,20 +448,25 @@ func TestModelChangeDoesNotReEmbed(t *testing.T) {
 	if stats.Updated != len(files) {
 		t.Fatalf("stats %+v", stats)
 	}
-	if stats.Embed != 0 || stats.Reused == 0 {
-		t.Fatalf("BUG-6 was fixed: update this test to assert the chunks are re-embedded: %+v", stats)
+	if newEmb.calls == 0 {
+		t.Fatal("the embedder was not called after the model changed")
 	}
-	if emb.calls != 0 {
-		t.Fatal("the embedder should not have been called")
+	if stats.Embed == 0 || stats.Reused != 0 {
+		t.Fatalf("the model change must re-embed every chunk: %+v", stats)
 	}
-	// El manifiesto miente: dice que el archivo está indexado con el modelo
-	// nuevo, pero los puntos son del viejo.
+	// Cada vector guardado tiene que ser del modelo nuevo.
+	for id, p := range store.points {
+		if len(p.Vector) == 0 || p.Vector[0] != newEmb.tag {
+			t.Fatalf("point %s carries a vector from the old model: %v", id, p.Vector)
+		}
+	}
+	// Y el manifiesto declara el modelo nuevo.
 	st, known, err := man.Get(files[0].Rel)
 	if err != nil || !known {
 		t.Fatalf("manifest %v %v", st, known)
 	}
-	if st.Model != "m2" {
-		t.Fatalf("manifest model = %q, want m2", st.Model)
+	if st.Model != "model-b" {
+		t.Fatalf("manifest model = %q, want model-b", st.Model)
 	}
 }
 
