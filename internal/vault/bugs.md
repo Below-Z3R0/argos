@@ -209,6 +209,347 @@ En el resumen de `argosctl` eso aparece como una fila con tipo vacío.
 
 ---
 
+## Revisión 2026-11-19 — regresión con contexto cero
+
+Pasada con el mismo encargo pero sin saber qué se había arreglado. Se leyó `vault.go` entero, el
+historial (`9447283 fix(vault): resolver la raiz symlink y no abortar por un archivo roto`,
+`e0cee16 docs(vault)`, `37d7d26 feat`) y los tres archivos de test. Los hallazgos de abajo son
+nuevos: no están en las secciones anteriores.
+
+Todos los casos marcados **verificado** se reprodujeron con un test temporal dentro del paquete
+(el test se borró después; el texto del log está citado para que se pueda rearmar). Los marcados
+**sospecha** no se pudieron disparar.
+
+---
+
+## HIGH — Un error a mitad del recorrido deja archivos afuera SIN avisar, y el prune borra del índice lo que sigue en disco
+
+**Archivo:** `vault.go:102-114` (el error se guarda) + `vault.go:156-158` (el error solo se
+devuelve si la corrida terminó en cero archivos)
+**Estado:** verificado, de punta a punta
+
+Esta es la pregunta central del encargo: **si `Walk` devuelve 100 archivos habiendo salteado 3,
+¿el que llama se entera? No.** `firstErr` se guarda pero se devuelve **únicamente** cuando
+`len(files) == 0`:
+
+```go
+// vault.go:156
+if len(files) == 0 && firstErr != nil {
+    return nil, fmt.Errorf("vault: %w", firstErr)
+}
+```
+
+Con un archivo legible arriba, el error se descarta y `Walk` devuelve `(files, nil)`. El caller
+no tiene forma de distinguir "el vault tiene 100 archivos" de "el vault tiene 100 archivos y 3
+más que no pude leer".
+
+**Verificado** (`Walk` con `ok.md` arriba y un subárbol que no se puede leer):
+
+| Escenario | `Walk` devuelve |
+|---|---|
+| Subárbol con modo `0000` | `files=[ok.md] err=<nil>` — el subárbol desapareció sin aviso |
+| Subárbol con ruta de 40 niveles (`ENAMETOOLONG`) | `files=[ok.md] err=<nil>` — **error que no es de permisos, y tampoco se reporta** |
+| Directorio con modo `0400` (legible, no ejecutable) | `files=[top.md] err=<nil>` — el `d.Info()` falla y el archivo se pierde en silencio |
+
+El segundo caso importa por sí solo: el fix `9447283` cambió el criterio de "solo los errores de
+permisos son tolerables" a "todos los errores son tolerables". La tolerancia ahora es correcta,
+pero el **silencio** no: `ENAMETOOLONG`, `EIO`, `ESTALE` (un NFS que se cae a mitad) ahora
+producen una lista parcial y un `err == nil`.
+
+**Por qué importa — y por qué es HIGH y no MEDIUM.** `ingest` construye el conjunto `present` a
+partir de lo que devuelve `Walk` y prunea todo lo que no está (`internal/ingest/ingest.go:110`,
+`:137`, `:337-372`). Un `Walk` parcial es indistinguible de "el archivo fue borrado". Verificado
+de punta a punta: se indexa un árbol, después se le saca el permiso de lectura a un subdirectorio
+y se reindexa.
+
+```
+PROBE: after first run:  map[a.md:1 sub/b.md:1]
+PROBE: second walk files=[…/a.md] err=<nil>      ← sin aviso
+PROBE: stats removed=1 errors=[]
+PROBE: after second run: map[a.md:1]             ← sub/b.md ya no está en el índice
+PROBE: sub/b.md was DELETED from the index but the file is still on disk
+```
+
+O sea: **un permiso que cambia, un NFS que parpadea o un directorio que se recrea borra del
+índice documentos que siguen existiendo en el disco**, y el run reporta `removed=1` como si
+fuera una baja legitima. El `vault` es la mitad del problema: la otra mitad es que el prune
+trata "ausente del recorrido" como "borrado".
+
+**Nota sobre el guard de tests.** `TestWalkAbortsOnANonPermissionError`
+(`vault_contract_test.go:415`) ya no verifica lo que su nombre dice: ahora hace
+`t.Skip()` cuando `err == nil`, así que el día que alguien agregue un archivo legible arriba del
+árbol profundo, el test **salta** en vez de fallar. La guarda de regresión quedó neutra.
+
+**Qué falta:** `Walk` no puede seguir devolviendo `([]File, error)` con la ambigüedad que tiene.
+Hace falta o bien devolver el error **junto con** la lista parcial (y que el caller decida), o
+bien un tipo de resultado que exponga qué entradas se saltearon y por qué:
+
+```go
+type Result struct {
+    Files   []File
+    Skipped []Skipped // {Path, Err}
+}
+```
+
+Y del lado de `ingest`: el prune no debería borrar por "ausente del recorrido" sin distinguir
+"no lo vi" de "no está".
+
+---
+
+## HIGH — El camino de `d.Info()` no registra el error: un directorio legible-pero-no-ejecutable deja el vault en cero archivos sin error
+
+**Archivo:** `vault.go:131-134`
+**Estado:** verificado
+
+```go
+info, ierr := d.Info()
+if ierr != nil {
+    return nil   // ← se salta el archivo y NO se toca firstErr
+}
+```
+
+Este camino es el que saltea el archivo **sin registrar nada**. Es la diferencia entre el error
+que llega por el callback de `WalkDir` (que sí se guarda en `firstErr`) y el error de stat
+(propiamente del archivo), que se pierde.
+
+**Verificado** — directorio con modo `0400` (se puede listar, no se puede hacer `stat` de lo que
+hay adentro):
+
+```
+PROBE P (0400, readdir ok / stat fails): files=[] err=<nil>
+PROBE O (0111, readdir falla):            files=[] err=vault: open …/locked: permission denied
+PROBE Q (0500, todo bien):                files=[locked/a.md] err=<nil>
+```
+
+Con `0400`, el `readdir` funciona y el `stat` de cada entrada falla: cada archivo se saltea en
+silencio, `firstErr` queda en `nil`, y `Walk` devuelve **`(nil, nil)` — cero archivos, sin
+error**. Eso rompe exactamente la invariante que el fix `9447283` dice haber establecido:
+
+> "Zero files with an error is never a valid answer: it is the shape of the silent failures this
+> package keeps producing." (`vault.go:154-155`)
+
+La invariante es cierta solo para la mitad de los caminos de error. `TestWalkNeverReturnsZeroFilesAndNoError`
+(`vault_root_test.go:41`) no la alcanza: ese test le pone `0000` a la **raíz**, que hace fallar el
+`readdir` y sí pasa por `firstErr`. Con `0400` el mismo vault vacío pasa sin avisar.
+
+Y no es un caso exótico: `d.Info()` también falla con `ENOENT` cuando el archivo desaparece
+entre el `readdir` y el `stat` — que es el caso que el README ya documenta como "se saltea en
+silencio" (`README.md:105-108`). O sea, **"no pude statsarlo" y "no existe" son el mismo
+código**, y los dos pueden dejar el vault en cero sin error.
+
+**Por qué importa:** combinado con el HIGH anterior, cero archivos sin error es la forma exacta
+del bug que `9447283` dice haber cerrado: índice vacío y prune que borra lo indexado.
+
+**Qué falta:** `d.Info()` fallido debería registrarse igual que el error del callback, y la
+distinción entre "el archivo no existe" (`ENOENT`) y "no lo puedo leer" (todo lo demás) debería
+llegar al caller.
+
+---
+
+## MEDIUM — `File.MTime` tiene granularidad de un segundo: una edición del mismo tamaño dentro del mismo segundo no se reindexa
+
+**Archivo:** `vault.go:147` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46`
+**Impacto en:** `internal/ingest/ingest.go:163`
+**Estado:** verificado de punta a punta
+
+`Walk` trunca el mtime a segundos enteros. El fast-path de `ingest` compara mtime y tamaño contra
+el manifest:
+
+```go
+// internal/ingest/ingest.go:163
+if !opts.Full && known && prev.Model == opts.Model &&
+    prev.MTime == file.MTime && prev.Size == file.Size {
+    return "skipped", 0, 0, 0, nil
+}
+```
+
+Si el archivo se edita en el sitio con **el mismo número de bytes** dentro del **mismo segundo**
+en que se leyó, el mtime truncado no cambia y el archivo se saltea. Verificado:
+
+```
+PROBE L: mtime1=1795095965 mtime2=1795095965 equal=true size1=4 size2=4
+PROBE L: after 1.1s mtime3=1795095966 equal=false
+```
+
+Y de punta a punta, con el contenido real en el índice:
+
+```
+PROBE: after first run: map[a.md:1]
+PROBE: walk2 mtime=1795096234 size=25 (walk1 mtime=1795096234 size=25)
+PROBE: stats skipped=1 updated=0 added=0
+PROBE: indexed text="A\n\nTexto de la nota A."      ← el archivo ya decía "B"
+```
+
+El índice sigue sirviendo el texto viejo. `skipped=1` y ningún error: el sistema reporta que
+todo bien mientras la respuesta de búsqueda es de una versión que ya no está en el disco.
+
+**Por qué importa:** es la respuesta incorrecta servida al usuario, no un crash. Y el README
+(`README.md:98-103`) presenta el fast-path como la red de seguridad que salva el caso
+"el archivo cambió": *"por eso compara mtime y tamaño contra el manifest antes de hashear y vuelve
+a hashear si no coinciden"*. Con la granularidad de un segundo, "coinciden" no significa "no
+cambió".
+
+**Qué falta:** `File.MTime` con nanosegundos (`info.ModTime().UnixNano()`), o el `ingest`
+validando el hash cuando el mtime no pasó de largo. Los dos son cambios en otro módulo; la
+decisión de la granularidad es de acá.
+
+---
+
+## MEDIUM — Con la raíz symlink, `File.Path` queda bajo la raíz **resuelta**, no la configurada: el filtro por path deja de matchear
+
+**Archivo:** `vault.go:93-95`
+**Impacto en:** `cmd/argosctl/main.go:1672-1685` (`filterByPath`)
+**Estado:** verificado
+
+El fix `9447283` resuelve la raíz antes de recorrer:
+
+```go
+// vault.go:93
+if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
+    root = resolved
+}
+```
+
+A partir de ahí, `path` (y por lo tanto `File.Path`) es la ruta **real**, no la que el usuario
+configuró. Verificado con una raíz que es symlink a un directorio real:
+
+```
+PROBE E: Path="…/001/a.md"          Rel="a.md"          ← ruta resuelta
+PROBE E: real Path="…/001/a.md"     Rel="a.md"          ← idéntica
+PROBE S: filterByPath(link) matched 0 of 1
+```
+
+`Rel` sí es estable (mismo `Rel` caminando el link o el directorio real — esto está bien y es lo
+que hace que el manifest no se rompa). El problema es `Path`: `filterByPath` compara contra
+`filepath.Abs(target)`, o sea contra la ruta **configurada**, y `File.Path` ya no empieza con
+ella:
+
+```go
+// cmd/argosctl/main.go:1680
+if f.Path == abs || strings.HasPrefix(f.Path, abs+string(filepath.Separator)) {
+```
+
+El `--path` del CLI no matchea nada y `argosctl index --path …` sale con "no hay archivos que
+coincidan con …" (`main.go:1349`).
+
+**Por qué importa:** el escenario que motivó el fix —un vault montado con
+`~/Vault -> /mnt/datos`— es justo el escenario en que el filtro por path deja de funcionar.
+Antes del fix ese caso no funcionaba para nada (cero documentos); ahora funciona el indexado y
+funciona mal el filtro. Es un bug de la regresión, no del código original.
+
+**Qué falta:** o `Walk` devuelve la ruta bajo la raíz **original** y solo usa la resuelta para
+recorrer, o `filterByPath` resuelve el target antes de comparar.
+
+---
+
+## MEDIUM — `File.Path` no es absoluto cuando la raíz es relativa, contra el contrato documentado
+
+**Archivo:** `vault.go:42` (`Path string // absolute`), `vault.go:82-89` (no se llama a
+`filepath.Abs`)
+**Estado:** verificado
+
+El contrato dice `Path` absoluta y el test de contrato lo exige:
+
+```go
+// vault_contract_test.go:106
+if !filepath.IsAbs(f.Path) {
+    t.Fatalf("path %q is not absolute", f.Path)
+}
+```
+
+Pero `Walk` valida la raíz con `os.Stat` y la resuelve con `EvalSymlinks`, y **ninguno de los dos
+hace la ruta absoluta**: con una raíz relativa, la ruta queda relativa.
+
+```
+PROBE D: Walk(".")  → Path="sub/a.md" abs=false
+PROBE R: Walk("sub") → Path="sub/a.md" abs=false
+```
+
+El test de contrato no lo alcanza porque `t.TempDir()` siempre es absoluta.
+
+**Por qué importa:** `Walk` es API pública del módulo y su contrato dice "absoluta". El impacto
+concreto está en `filterByPath` otra vez: compara `f.Path` (relativa) contra `filepath.Abs(target)`
+(absoluta) y no matchea nada — verificado:
+
+```
+PROBE R: filterByPath would match 0 of 1 files
+```
+
+Una raíz relativa es alcanzable: `config.Validate()` no chequea que `Paths.Vault` sea absoluta
+(`internal/config/bugs.md:226` lo dice explícitamente), y `ARGOS_VAULT` o el `paths.vault` del
+YAML pueden ser relativos.
+
+**Qué falta:** `filepath.Abs(root)` al principio de `Walk`, antes de `os.Stat`.
+
+---
+
+## LOW — `ExcludeDirs` matchea por nombre base con mayúsculas/minúsculas exactas, a diferencia de las extensiones
+
+**Archivo:** `vault.go:71-79` (`dirSet`: solo `TrimSpace`) vs `vault.go:61-69` (`normalizeList`:
+también `ToLower`)
+**Estado:** verificado
+
+Las extensiones se normalizan a minúsculas; los nombres de directorio no. Verificado:
+
+```
+PROBE U: exclude=node_modules → files=[Node_Modules/x.md keep.md]   ← no excluyó
+PROBE U: exclude=Node_Modules → files=[keep.md]                       ← excluyó
+```
+
+Con el default (`node_modules`, `venv`, `.venv` en minúsculas), un directorio `Node_Modules` o
+`VENV` en el vault **no se salta** y sus `.md` se indexan.
+
+**Por qué importa:** en Linux los nombres de directorio importan; en macOS (case-insensitive) el
+problema es al revés y no se ve. La asimetría con las extensiones —que sí son case-insensitive—
+es la que hace que el default parezca más fuerte de lo que es.
+
+**Qué falta:** aplicar la misma normalización a `ExcludeDirs` que a las extensiones, o
+documentar que el match es case-sensitive.
+
+---
+
+## Sospecha no verificada — el error de `EvalSymlinks` se descarta y devuelve el recorrido al comportamiento viejo
+
+**Archivo:** `vault.go:93-95`
+
+```go
+if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
+    root = resolved
+}
+```
+
+Si `EvalSymlinks` falla, el error se tira y el recorrido sigue con la raíz **sin resolver**. Si
+esa raíz es un symlink, `WalkDir` la ve con `Lstat` como un symlink, no entra y `Walk` devuelve
+cero archivos sin error: exactamente el bug que `9447283` dice haber arreglado, reintroducido por
+la otra puerta.
+
+**No verificado:** no logré construir un caso donde `os.Stat(root)` funcione y `EvalSymlinks(root)`
+falle. En Linux `EvalSymlinks` usa `lstat`/`readlink`, que necesitan el mismo permiso de
+búsqueda que `stat`, así que los dos fallan juntos en la mayoría de los casos (loop, symlink
+roto, padre sin `+x`). Queda como **sospecha**, no como bug confirmado: el día que aparezca un
+caso, el fallback es silencioso y reproduce el HIGH histórico.
+
+**Qué falta:** si `EvalSymlinks` falla, devolver el error en vez de seguir con la raíz sin
+resolver.
+
+---
+
+## Revisión 2026-11-19 — resumen
+
+| Severidad | Cantidad | Hallazgos |
+|---|---|---|
+| CRITICAL | 0 | — |
+| HIGH | 2 | Recorrido parcial sin aviso (→ el prune borra del índice) · `d.Info()` deja cero archivos sin error |
+| MEDIUM | 3 | mtime de 1 segundo (contenido viejo en el índice) · `Path` bajo la raíz resuelta (filtro roto) · `Path` no absoluta con raíz relativa |
+| LOW | 1 | `ExcludeDirs` case-sensitive |
+| Sospecha | 1 | El error de `EvalSymlinks` se descarta |
+
+Los dos HIGH son la misma raíz: **`Walk` no puede decir "esto no lo vi"**. El primero la dice y
+no la escucha; el segundo ni siquiera la dice. Y el prune de `ingest` trata la ausencia como una
+baja, así que cualquier "no lo vi" se convierte en "borrado del índice".
+
+---
+
 ## Resumen
 
 | Severidad | Cantidad | ¿Bloquea el indexado? |
@@ -220,3 +561,6 @@ En el resumen de `argosctl` eso aparece como una fila con tipo vacío.
 
 **El HIGH de la raíz symlinkada es el que hay que mirar antes de indexar el vault completo**: es
 el único que puede borrar lo ya indexado sin error visible.
+
+*(Los dos HIGH de arriba están arreglados — `9447283` y `e0cee16`. Los de la revisión del
+2026-11-19 son distintos y están sin arreglar.)*

@@ -14,7 +14,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 | `Options` | Qué se incluye: extensiones, exclusiones, directorios salteados, tamaño máximo |
 | `DefaultOptions()` | El default del proyecto: solo Markdown |
 | `Walk(root, opts) ([]File, error)` | Recorre `root` y devuelve los candidatos, ordenados por ruta relativa |
-| `File` | Un candidato: path absoluto, rel, ext, tamaño, mtime |
+| `File` | Un candidato: path absoluto (si la raíz es absoluta), rel, ext, tamaño, mtime |
 | `NormalizeExt(ext) string` | `"md"`, `".MD"`, `" .Pdf "` → `".md"`, `".pdf"`, `""` |
 | `Summarize(files) Summary` | Agrupa por extensión: cantidad y bytes |
 | `Hash(path) (string, error)` | sha256 del contenido, hex |
@@ -30,7 +30,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 
 ## El filtro de extensiones
 
-El orden de la decisión es fijo (`vault.go:115-121`):
+El orden de la decisión es fijo (`vault.go:124-130`):
 
 1. `ext := NormalizeExt(filepath.Ext(d.Name()))` — minúsculas, con punto.
 2. Si `Include` no está vacío y `ext` no está en él → el archivo no entra.
@@ -69,7 +69,7 @@ tests), no como efecto colateral del recorrido.
 
 ## Symlinks
 
-`filepath.WalkDir` **no sigue** symlinks. En `vault.go:112` el filtro es:
+`filepath.WalkDir` **no sigue** symlinks. En `vault.go:121-123` el filtro es:
 
 ```go
 if !d.Type().IsRegular() {
@@ -88,20 +88,24 @@ Un symlink (a archivo o a directorio) tiene tipo `ModeSymlink`, no `ModeRegular`
 Esto es lo contrario de `filepath.Walk`, que sí sigue symlinks y sí puede entrar en un loop. La
 elección de `WalkDir` es lo que hace que el bug de loop no exista.
 
-**Excepción:** la raíz. `Walk` hace `os.Stat(root)` (`vault.go:83`), que **sí** sigue symlinks, así
-que una raíz que es symlink a un directorio pasa la validación de "es un directorio". Pero
-`filepath.WalkDir` usa `Lstat` sobre la raíz, así que la entrada de la raíz es el symlink y no un
-directorio: el recorrido no entra en él y devuelve **lista vacía sin error**. Ver `bugs.md`.
+**Excepción:** la raíz. `Walk` la resuelve con `filepath.EvalSymlinks` antes de recorrer
+(`vault.go:93-95`), así que una raíz que es symlink a un directorio **sí** entra y sus archivos
+aparecen. El precio: `File.Path` es la ruta **resuelta**, no la configurada, y `Rel` es relativo
+a la raíz resuelta. Ver `bugs.md`.
 
 ## Archivos que cambian durante el recorrido
 
 `Walk` toma el tamaño y el mtime de cada archivo al momento de recorrerlo (`d.Info()`). Si el
 archivo cambia después, esos dos valores quedan viejos — son una foto, no una promesa. `ingest` lo
 sabe: por eso compara mtime y tamaño contra el manifest **antes** de hashear
-(`internal/ingest/ingest.go:162-165`) y vuelve a hashear si no coinciden.
+(`internal/ingest/ingest.go:162-165`) y vuelve a hashear si no coinciden. Ojo: el mtime viene
+truncado a segundos (`vault.go:147`), así que dos cambios dentro del mismo segundo son
+indistinguibles y el archivo se saltea. Ver `bugs.md`.
 
-Un archivo que desaparece entre el listado y el `d.Info()` se saltea en silencio (`vault.go:122-125`):
-no es un error, no aparece en la lista. `ingest` lo va a tratar como eliminado en el prune.
+Un archivo que desaparece entre el listado y el `d.Info()` se saltea en silencio (`vault.go:131-134`):
+no es un error, no aparece en la lista. `ingest` lo va a tratar como eliminado en el prune. El
+mismo camino se usa cuando el `stat` falla por permisos, así que "no lo pude leer" y "no existe"
+son indistinguibles para el caller. Ver `bugs.md`.
 
 ## `Hash` — el contrato con el indexador
 
@@ -143,19 +147,24 @@ Un PDF de 200 MB no se carga entero en RAM.
 |---|---|
 | La raíz no existe | `vault: <error de os.Stat>` (`vault.go:84-86`) |
 | La raíz no es un directorio | `vault: root is not a directory` (`vault.go:87-89`) |
-| Sin permiso para leer un subdirectorio | Se saltea ese subdirectorio, el resto del recorrido sigue |
-| Sin permiso para leer un archivo | Se saltea el archivo |
+| Sin permiso para leer un subdirectorio | Se saltea ese subdirectorio, el resto del recorrido sigue, **sin aviso** |
+| Sin permiso para leer un archivo | Se saltea el archivo, sin aviso |
 | Un archivo desaparece durante el recorrido | Se saltea en silencio |
+| Cualquier error a mitad del recorrido | La entrada se saltea y **el error solo se devuelve si la corrida terminó sin archivos** (`vault.go:156-158`) |
 
-El wrap `"vault: %w"` solo existe en el `os.Stat` inicial. Los errores del recorrido se devuelven
-crudos. Ver `bugs.md`.
+El wrap `"vault: %w"` existe en el `os.Stat` inicial y en el error que se devuelve cuando la
+corrida termina sin archivos (`vault.go:157`). Los errores del recorrido que no terminan la
+corrida se descartan: el caller no puede saber que falta algo. Ver `bugs.md`.
 
 ## Invariantes
 
-1. `Walk` nunca sigue symlinks: un symlink no es un archivo regular y no se entra a un directorio
-   enlazado. Sin loops posibles.
+1. `Walk` no sigue symlinks **dentro** del árbol: un symlink no es un archivo regular y no se
+   entra a un directorio enlazado. Sin loops posibles. La raíz **sí** se resuelve
+   (`vault.go:93-95`), con las consecuencias en `bugs.md`.
 2. `Exclude` gana sobre `Include`.
 3. `Include` vacío = todas las extensiones. `DefaultOptions()` es el único default seguro.
 4. `ExcludeDirs` matchea por nombre base, a cualquier profundidad.
 5. `Hash` es sha256 hex del contenido puro. Cambiarlo reindexa todo.
-6. Un error de permisos en una rama no aborta el recorrido.
+6. Un error en una rama no aborta el recorrido, pero **tampoco se reporta** si la corrida
+   terminó con archivos: el caller no puede distinguir "el vault tiene N" de "el vault tiene N y
+   algunos más que no vi". Ver `bugs.md`.
