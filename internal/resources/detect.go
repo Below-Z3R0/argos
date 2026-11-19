@@ -102,10 +102,36 @@ func readTrim(path string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// AvailableRAMMB returns MemAvailable in megabytes. It returns 0 when the
-// platform does not expose it, which callers treat as "unknown, do not block".
+// AvailableRAMMB returns the memory this process can still use.
+//
+// In a container /proc/meminfo still reports the host: a 7 GB laptop with a
+// 2 GB cgroup limit would look like 7 GB and the loader would approve a model
+// that the kernel then OOM-kills. The cgroup limit wins whenever it is lower.
 func AvailableRAMMB() int {
-	data, err := os.ReadFile("/proc/meminfo")
+	return availableRAMMB(
+		"/proc/meminfo",
+		"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current",
+		"/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+	)
+}
+
+// availableRAMMB is the testable core: every source is a path.
+func availableRAMMB(meminfo, cg2Max, cg2Current, cg1Limit, cg1Usage string) int {
+	host := memAvailableMB(meminfo)
+	if limit, used, ok := cgroupMemoryMB(cg2Max, cg2Current, cg1Limit, cg1Usage); ok {
+		free := limit - used
+		if free < 0 {
+			free = 0
+		}
+		if host == 0 || free < host {
+			return free
+		}
+	}
+	return host
+}
+
+func memAvailableMB(path string) int {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0
 	}
@@ -114,13 +140,50 @@ func AvailableRAMMB() int {
 		if len(fields) < 2 || fields[0] != "MemAvailable:" {
 			continue
 		}
-		kb, err := strconv.Atoi(fields[1])
+		kb, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
 			return 0
 		}
-		return kb / 1024
+		return int(kb / 1024)
 	}
 	return 0
+}
+
+// cgroupMemoryMB returns the cgroup memory limit and usage in megabytes.
+// cgroup v2 is tried first (memory.max), then v1. A limit of "max" or a v1
+// value that is effectively infinite means "no limit".
+func cgroupMemoryMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, int, bool) {
+	if limit, ok := readBytes(cg2Max); ok {
+		used, useOK := readBytes(cg2Current)
+		if !useOK {
+			used = 0
+		}
+		return int(limit / (1 << 20)), int(used / (1 << 20)), true
+	}
+	if limit, ok := readBytes(cg1Limit); ok && limit < 1<<60 {
+		used, useOK := readBytes(cg1Usage)
+		if !useOK {
+			used = 0
+		}
+		return int(limit / (1 << 20)), int(used / (1 << 20)), true
+	}
+	return 0, 0, false
+}
+
+func readBytes(path string) (int64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "max" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // Best picks the device for `auto`: a discrete GPU first, then the integrated

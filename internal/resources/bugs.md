@@ -64,6 +64,7 @@ paquetes** y solo uno de los dos sabe por qué falló.
 
 ## BUG-02 — El guard lee la RAM del host, no la del contenedor
 
+**Estado:** ✅ **arreglado** — `AvailableRAMMB` lee el límite de cgroup (v2 `memory.max`/`memory.current`, v1 `limit_in_bytes`/`usage_in_bytes`) y lo usa cuando es menor que `MemAvailable` del host. En un contenedor, el host ya no puede aprobar una carga que el kernel va a matar. 5 tests con archivos falsos en `detect_cgroup_test.go`.
 **Severidad:** HIGH
 **Archivo:** `internal/resources/detect.go:107-124`
 
