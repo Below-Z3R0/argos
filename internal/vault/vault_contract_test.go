@@ -134,23 +134,24 @@ func TestWalkSkipsSymlinksAndDoesNotLoop(t *testing.T) {
 	}
 }
 
-func TestWalkWithSymlinkRootReturnsNothing(t *testing.T) {
+func TestWalkFollowsASymlinkedRoot(t *testing.T) {
 	real := t.TempDir()
 	writeFile(t, real, "a.md", "x")
 	root := filepath.Join(t.TempDir(), "vault-link")
 	link(t, real, root)
 
-	files, err := Walk(root, DefaultOptions())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	// WalkDir does not follow symlinks, so the root itself has to be resolved.
+	// Before that, a vault mounted through a link yielded zero documents and no
+	// error: the index came out empty and nobody knew why.
+	for _, r := range []string{root, root + string(filepath.Separator)} {
+		files, err := Walk(r, DefaultOptions())
+		if err != nil {
+			t.Fatalf("Walk(%q): %v", r, err)
+		}
+		if len(files) != 1 || files[0].Rel != "a.md" {
+			t.Fatalf("Walk(%q) = %v, want a.md", r, rels(files))
+		}
 	}
-	t.Logf("root symlink (no trailing slash): %d files %v", len(files), rels(files))
-
-	// A trailing slash makes the kernel resolve the link, so the same root
-	// behaves differently. Logged, not asserted: the point of the test is to
-	// record the inconsistency.
-	files2, err2 := Walk(root+string(filepath.Separator), DefaultOptions())
-	t.Logf("root symlink (trailing slash): %d files %v err=%v", len(files2), rels(files2), err2)
 }
 
 // --- hidden files, hidden dirs, .gitignore ---------------------------------
@@ -386,7 +387,7 @@ func TestWalkSkipsSubtreeWithoutPermissions(t *testing.T) {
 	}
 }
 
-func TestWalkWithUnreadableRootReturnsNothingWithoutError(t *testing.T) {
+func TestWalkWithUnreadableRootIsAnError(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: a 0000 directory is still readable")
 	}
@@ -400,11 +401,12 @@ func TestWalkWithUnreadableRootReturnsNothingWithoutError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
 
+	// Zero files with no error is the shape of a silent failure: the caller
+	// cannot tell "empty vault" from "could not read it".
 	files, err := Walk(root, DefaultOptions())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatalf("an unreadable root must report an error, got %d files", len(files))
 	}
-	t.Logf("unreadable root: %d files, err=%v", len(files), err)
 	if len(files) != 0 {
 		t.Fatalf("an unreadable root yields no files: %v", rels(files))
 	}
