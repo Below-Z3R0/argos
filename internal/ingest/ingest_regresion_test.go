@@ -13,6 +13,34 @@ import (
 	"github.com/Below-Z3R0/argos/internal/vault"
 )
 
+// Esta pasada documenta bugs **abiertos**: cada test afirma el comportamiento
+// actual y falla cuando el bug se corrige, con el mensaje que dice qué
+// invertir. Los que afirman el comportamiento correcto están en
+// ingest_pipeline_test.go e ingest_prune_test.go.
+
+var testOpts = Options{Collection: "c", Model: "m"}
+
+// index corre el pipeline con los dobles de siempre y falla si hay error.
+func index(t *testing.T, files []vault.File, store Store, man *manifest.Manifest) Stats {
+	t.Helper()
+	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, testOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stats
+}
+
+// touch escribe el archivo y le adelanta el mtime, para que la puerta rápida
+// no lo saltee: el caso interesante es el reuso por id, no la puerta rápida.
+func touch(t *testing.T, path, body string) {
+	t.Helper()
+	writeTempFile(t, path, body)
+	future := time.Now().Add(2 * time.Hour)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // --- BUG-12: el prune borra lo que no está en la lista que recibió Run ------
 //
 // El prune compara el manifiesto contra `present`, y `present` es la lista que
@@ -26,11 +54,8 @@ import (
 func TestPruneDeletesFilesMissingFromTheList(t *testing.T) {
 	_, files, man := fixture(t)
 	store := newFakeStore()
-	opts := Options{Collection: "c", Model: "m"}
 
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
-		t.Fatal(err)
-	}
+	index(t, files, store, man)
 	if len(store.points) == 0 {
 		t.Fatal("the first run stored no points")
 	}
@@ -39,12 +64,7 @@ func TestPruneDeletesFilesMissingFromTheList(t *testing.T) {
 	if files[0].Rel != "a.md" {
 		t.Fatalf("unexpected first file %q", files[0].Rel)
 	}
-	subset := []vault.File{files[0]}
-
-	stats, err := Run(context.Background(), subset, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stats := index(t, []vault.File{files[0]}, store, man)
 	if stats.Removed != 1 {
 		t.Fatalf("the prune did not notice the file left out of the list: %+v", stats)
 	}
@@ -54,6 +74,39 @@ func TestPruneDeletesFilesMissingFromTheList(t *testing.T) {
 	}
 	if got["a.md"] == 0 {
 		t.Fatalf("a.md lost its points too: %v", got)
+	}
+}
+
+// --- BUG-12b: una lista vacía borra el índice entero ------------------------
+//
+// El prune compara el manifiesto contra la lista recibida. Si la lista viene
+// vacía -- un vault sin archivos, o un filtro que no deja pasar nada -- el
+// prune borra todo lo que el manifiesto tenga.
+//
+// Cuando el prune aprenda a distinguir "no está en la lista" de "no está en
+// el disco", hay que invertir la aserción.
+func TestPruneWipesEverythingWhenTheListIsEmpty(t *testing.T) {
+	_, files, man := fixture(t)
+	store := newFakeStore()
+
+	index(t, files, store, man)
+	if len(store.points) == 0 {
+		t.Fatal("the first run stored no points")
+	}
+
+	stats := index(t, nil, store, man)
+	if stats.Removed != 2 {
+		t.Fatalf("the prune did not remove both files: %+v", stats)
+	}
+	if len(store.points) != 0 {
+		t.Fatal("BUG-12b was fixed: update this test to assert the index survives an empty list")
+	}
+	all, err := man.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 0 {
+		t.Fatal("BUG-12b was fixed: update this test to assert the manifest survives an empty list")
 	}
 }
 
@@ -73,65 +126,87 @@ func TestReusedChunksKeepTheOldPayload(t *testing.T) {
 
 	man := manFor(t)
 	store := newFakeStore()
-	opts := Options{Collection: "c", Model: "m"}
 
 	files := walkOne(t, root, ".md")
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
-		t.Fatal(err)
-	}
+	index(t, files, store, man)
 	if len(store.points) == 0 {
 		t.Fatal("the first run stored no points")
 	}
 
 	// Sólo cambia el frontmatter: el cuerpo -- y por lo tanto el texto de los
 	// chunks -- es idéntico, así que los ids de los chunks no cambian.
-	changed := strings.Replace(body, "[viejo]", "[nuevo]", 1)
-	writeTempFile(t, path, changed)
+	touch(t, path, strings.Replace(body, "[viejo]", "[nuevo]", 1))
 
-	// El mtime se adelanta para que la puerta rápida no lo saltee: el caso
-	// interesante es el reuso por id, no la puerta rápida.
-	future := time.Now().Add(2 * time.Hour)
-	if err := os.Chtimes(path, future, future); err != nil {
-		t.Fatal(err)
-	}
-	files = walkOne(t, root, ".md")
-
-	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stats := index(t, walkOne(t, root, ".md"), store, man)
 	if stats.Embed != 0 || stats.Reused == 0 {
 		t.Fatalf("expected the chunks to be reused, not re-embedded: %+v", stats)
 	}
 
-	newHash := ""
-	if st, ok, _ := man.Get("a.md"); ok {
-		newHash = st.Hash
+	st, ok, err := man.Get("a.md")
+	if err != nil || !ok {
+		t.Fatalf("manifest %v %v", ok, err)
 	}
-	// El punto reusado conserva el payload viejo.
-	stale := 0
+	staleTags, staleHash := 0, 0
 	for _, p := range store.points {
 		tags, _ := p.Payload["tags"].([]string)
 		if len(tags) == 1 && tags[0] == "viejo" {
-			stale++
+			staleTags++
+		}
+		if p.Payload["file_hash"] != st.Hash {
+			staleHash++
 		}
 	}
-	if stale != len(store.points) {
+	if staleTags != len(store.points) {
 		t.Fatal("BUG-13 was fixed: update this test to assert the payload keeps the old tag")
 	}
-	if newHash == "" {
-		t.Fatal("the manifest has no hash for a.md")
+	if staleHash != len(store.points) {
+		t.Fatal("BUG-13 was fixed: update this test to assert the payload keeps the old file_hash")
 	}
-	// Y el file_hash del payload tampoco se actualizó: el manifiesto dice
-	// hash nuevo, el store dice hash viejo.
-	oldPayload := 0
+}
+
+// --- BUG-13b: el chunk_index del payload tampoco se actualiza --------------
+//
+// El reuso por id no reescribe el punto, así que el `chunk_index` que el
+// servicio devuelve en cada resultado de búsqueda queda desfasado cuando se
+// inserta una sección antes.
+//
+// Cuando el reuso reescriba el payload, hay que invertir la aserción: el
+// chunk_index tiene que ser el nuevo.
+func TestReusedChunksKeepTheOldChunkIndex(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.md")
+	seccion := strings.Repeat("Seccion uno. ", 20) + "\n"
+	writeTempFile(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 20)+"\n\n## Una\n\n"+seccion)
+
+	man := manFor(t)
+	store := newFakeStore()
+
+	files := walkOne(t, root, ".md")
+	index(t, files, store, man)
+	before := len(store.points)
+	if before < 2 {
+		t.Fatalf("the fixture needs at least two chunks: %d", before)
+	}
+
+	// Se inserta una sección al principio: los textos de las secciones viejas
+	// no cambian, así que sus ids tampoco.
+	touch(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 20)+"\n\n## Cero\n\n"+
+		strings.Repeat("Seccion cero. ", 20)+"\n\n## Una\n\n"+seccion)
+
+	stats := index(t, walkOne(t, root, ".md"), store, man)
+	if stats.Embed != 1 || stats.Reused == 0 {
+		t.Fatalf("expected one new chunk and the rest reused: %+v", stats)
+	}
+
+	// El chunk reusado conserva su chunk_index viejo, que ya no corresponde.
+	maxIndex := 0
 	for _, p := range store.points {
-		if p.Payload["file_hash"] != newHash {
-			oldPayload++
+		if idx, _ := p.Payload["chunk_index"].(int); idx > maxIndex {
+			maxIndex = idx
 		}
 	}
-	if oldPayload != len(store.points) {
-		t.Fatal("BUG-13 was fixed: update this test to assert the payload keeps the old file_hash")
+	if maxIndex != before-1 {
+		t.Fatalf("BUG-13b was fixed: the chunk indexes were refreshed (max=%d, want %d)", maxIndex, before)
 	}
 }
 
@@ -156,21 +231,16 @@ func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
 	t.Cleanup(func() { _ = man.Close() })
 
 	store := newFakeStore()
-	opts := Options{Collection: "c", Model: "m"}
-
-	files := walkOne(t, root, ".md")
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
-		t.Fatal(err)
-	}
+	index(t, walkOne(t, root, ".md"), store, man)
 
 	// El archivo queda vacío: la ruta nueva borra los puntos viejos.
 	writeTempFile(t, path, "")
-	files = walkOne(t, root, ".md")
 
 	// El store cierra el manifiesto en el momento del borrado: el Put que
 	// viene después falla.
 	stub := &stubStore{fakeStore: store, onDeleteByIDs: func() { _ = man.Close() }}
-	stats, runErr := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, stub, man, opts)
+	stats, runErr := Run(context.Background(), walkOne(t, root, ".md"), parse.DefaultRegistry(),
+		splitter(), &fakeEmbedder{dim: 4}, stub, man, testOpts)
 	if runErr == nil {
 		t.Fatal("expected the run to report the broken manifest")
 	}
@@ -200,109 +270,6 @@ func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
 	}
 }
 
-// --- BUG-13b: el chunk_index del payload tampoco se actualiza --------------
-//
-// El reuso por id no reescribe el punto, así que el `chunk_index` que el
-// servicio devuelve en cada resultado de búsqueda queda desfasado cuando se
-// inserta una sección antes.
-//
-// Cuando el reuso reescriba el payload, hay que invertir la aserción: el
-// chunk_index tiene que ser el nuevo.
-func TestReusedChunksKeepTheOldChunkIndex(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "a.md")
-	body := "# A\n\n" + strings.Repeat("Texto de la nota. ", 20) + "\n\n## Una\n\n" +
-		strings.Repeat("Seccion uno. ", 20) + "\n"
-	writeTempFile(t, path, body)
-
-	man := manFor(t)
-	store := newFakeStore()
-	opts := Options{Collection: "c", Model: "m"}
-
-	files := walkOne(t, root, ".md")
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
-		t.Fatal(err)
-	}
-	before := 0
-	for range store.points {
-		before++
-	}
-	if before < 2 {
-		t.Fatalf("the fixture needs at least two chunks: %d", before)
-	}
-
-	// Se inserta una sección al principio: los textos de las secciones viejas
-	// no cambian, así que sus ids tampoco.
-	updated := "# A\n\n" + strings.Repeat("Texto de la nota. ", 20) + "\n\n## Cero\n\n" +
-		strings.Repeat("Seccion cero. ", 20) + "\n\n## Una\n\n" +
-		strings.Repeat("Seccion uno. ", 20) + "\n"
-	writeTempFile(t, path, updated)
-
-	future := time.Now().Add(2 * time.Hour)
-	if err := os.Chtimes(path, future, future); err != nil {
-		t.Fatal(err)
-	}
-	files = walkOne(t, root, ".md")
-
-	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stats.Embed != 1 || stats.Reused == 0 {
-		t.Fatalf("expected one new chunk and the rest reused: %+v", stats)
-	}
-	// El chunk reusado conserva su chunk_index viejo, que ya no corresponde.
-	maxIndex := 0
-	for _, p := range store.points {
-		idx, _ := p.Payload["chunk_index"].(int)
-		if idx > maxIndex {
-			maxIndex = idx
-		}
-	}
-	if maxIndex != before-1 {
-		t.Fatalf("BUG-13b was fixed: the chunk indexes were refreshed (max=%d, want %d)", maxIndex, before)
-	}
-}
-
-// --- BUG-12b: una lista vacía borra el índice entero ------------------------
-//
-// El prune compara el manifiesto contra la lista recibida. Si la lista viene
-// vacía -- un vault sin archivos, o un filtro que no deja pasar nada -- el
-// prune borra todo lo que el manifiesto tenga.
-//
-// Cuando el prune aprenda a distinguir "no está en la lista" de "no está en
-// el disco", hay que invertir la aserción.
-func TestPruneWipesEverythingWhenTheListIsEmpty(t *testing.T) {
-	_, files, man := fixture(t)
-	store := newFakeStore()
-	opts := Options{Collection: "c", Model: "m"}
-
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
-		t.Fatal(err)
-	}
-	if len(store.points) == 0 {
-		t.Fatal("the first run stored no points")
-	}
-
-	stats, err := Run(context.Background(), nil, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stats.Removed != 2 {
-		t.Fatalf("the prune did not remove both files: %+v", stats)
-	}
-	if len(store.points) != 0 {
-		t.Fatal("BUG-12b was fixed: update this test to assert the index survives an empty list")
-	}
-	all, err := man.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(all) != 0 {
-		t.Fatal("BUG-12b was fixed: update this test to assert the manifest survives an empty list")
-	}
-}
-
 // --- BUG-15: vaciar un archivo se reporta como "sin cambios" -----------------
 //
 // La ruta de "documento sin chunks" devuelve "skipped", así que un archivo
@@ -317,24 +284,15 @@ func TestEmptiedFileIsReportedAsSkipped(t *testing.T) {
 
 	man := manFor(t)
 	store := newFakeStore()
-	opts := Options{Collection: "c", Model: "m"}
 
-	files := walkOne(t, root, ".md")
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
-		t.Fatal(err)
-	}
-	before := len(store.points)
-	if before == 0 {
+	index(t, walkOne(t, root, ".md"), store, man)
+	if len(store.points) == 0 {
 		t.Fatal("the first run stored no points")
 	}
 
 	writeTempFile(t, path, "")
-	files = walkOne(t, root, ".md")
 
-	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stats := index(t, walkOne(t, root, ".md"), store, man)
 	if stats.Skipped != 1 || stats.Updated != 0 {
 		t.Fatalf("BUG-15 was fixed: update this test to assert the emptied file is reported as updated (%+v)", stats)
 	}
@@ -363,12 +321,8 @@ func TestFastPathSkipsAFileWhoseContentChanged(t *testing.T) {
 
 	man := manFor(t)
 	store := newFakeStore()
-	opts := Options{Collection: "c", Model: "m"}
 
-	files := walkOne(t, root, ".md")
-	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
-		t.Fatal(err)
-	}
+	index(t, walkOne(t, root, ".md"), store, man)
 	if len(store.points) == 0 {
 		t.Fatal("the first run stored no points")
 	}
@@ -384,12 +338,8 @@ func TestFastPathSkipsAFileWhoseContentChanged(t *testing.T) {
 	if err := os.Chtimes(path, stamp, stamp); err != nil {
 		t.Fatal(err)
 	}
-	files = walkOne(t, root, ".md")
 
-	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stats := index(t, walkOne(t, root, ".md"), store, man)
 	if stats.Skipped != 1 || stats.Embed != 0 {
 		t.Fatalf("BUG-16 was fixed: update this test to assert the changed file is re-indexed (%+v)", stats)
 	}

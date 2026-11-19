@@ -16,7 +16,7 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 | `ingest_test.go` | 273 líneas | 273 líneas (sin tocar) |
 | `ingest_pipeline_test.go` | — | 929 líneas (nuevo) |
 | `ingest_prune_test.go` | — | 165 líneas (nuevo) |
-| `ingest_regresion_test.go` | — | 401 líneas (nuevo, 2026-11-19) |
+| `ingest_regresion_test.go` | — | 351 líneas (nuevo, 2026-11-19) |
 
 ---
 
