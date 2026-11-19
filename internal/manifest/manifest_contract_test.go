@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,21 +183,79 @@ func TestGetFailsOnCorruptValue(t *testing.T) {
 	}
 }
 
-func TestAllFailsOnCorruptValue(t *testing.T) {
+// BUG-2: un solo valor ilegible tumbaba el All completo, y con él el prune
+// entero: los archivos que ya no estaban en disco no se borraban de Qdrant.
+//
+// Este test documentaba el bug. Ahora la aserción está invertida: la entrada
+// ilegible se saltea y el resto se devuelve.
+func TestAllSkipsCorruptValue(t *testing.T) {
 	m, _ := openTemp(t)
 	if err := m.Put(FileState{Rel: "good.md", Hash: "h"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	injectCorruptValue(t, m, "bad.md")
 	all, err := m.All()
+	if err != nil {
+		t.Fatalf("a corrupt value must not fail the whole All: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("expected the healthy record, got %+v", all)
+	}
+	if all[0].Rel != "good.md" {
+		t.Fatalf("expected good.md, got %+v", all[0])
+	}
+}
+
+// La entrada saltada tiene que ser visible: sin saber qué rel es el ilegible,
+// el operador no puede repairing el manifiesto.
+func TestAllWithCorruptReportsTheUnreadableEntries(t *testing.T) {
+	m, _ := openTemp(t)
+	if err := m.Put(FileState{Rel: "good.md", Hash: "h"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	injectCorruptValue(t, m, "bad.md")
+	all, corrupt, err := m.AllWithCorrupt()
+	if err != nil {
+		t.Fatalf("AllWithCorrupt: %v", err)
+	}
+	if len(all) != 1 || all[0].Rel != "good.md" {
+		t.Fatalf("expected the healthy record, got %+v", all)
+	}
+	if len(corrupt) != 1 || corrupt[0] != "bad.md" {
+		t.Fatalf("expected the corrupt rel to be reported, got %+v", corrupt)
+	}
+}
+
+// Un error de la base es otra cosa que un registro ilegible: la base está
+// rota, no el dato.
+func TestAllFailsOnDatabaseError(t *testing.T) {
+	m, _ := openTemp(t)
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	all, err := m.All()
 	if err == nil {
-		t.Fatal("All must fail when one value is not valid JSON")
+		t.Fatal("All must fail when the database is closed")
 	}
 	if !strings.Contains(err.Error(), "manifest: all") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if all != nil {
 		t.Fatalf("expected no records, got %+v", all)
+	}
+}
+
+// Get distingue "registro corrupto" de "error de la base": el primero se
+// puede reparar, el segundo no.
+func TestGetMarksCorruptValues(t *testing.T) {
+	m, _ := openTemp(t)
+	injectCorruptValue(t, m, "bad.md")
+	_, _, err := m.Get("bad.md")
+	if err == nil {
+		t.Fatal("Get must fail on a corrupt value")
+	}
+	if !errors.Is(err, ErrCorruptValue) {
+		t.Fatalf("the error must mark the value as corrupt: %v", err)
 	}
 }
 
@@ -453,4 +512,33 @@ func TestSecondOpenOfTheSameFileTimesOut(t *testing.T) {
 		t.Fatalf("expected the open to wait about 5s, waited %v", elapsed)
 	}
 	_ = m
+}
+
+// BUG-5: los errores de escritura tienen que llevar el prefijo del módulo, como
+// los de lectura.
+func TestPutAndDeleteCarryTheManifestPrefix(t *testing.T) {
+	m, _ := openTemp(t)
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := m.Put(FileState{Rel: "x.md"}); err == nil || !strings.Contains(err.Error(), "manifest: put") {
+		t.Fatalf("Put on a closed db: %v", err)
+	}
+	if err := m.Delete("x.md"); err == nil || !strings.Contains(err.Error(), "manifest: delete") {
+		t.Fatalf("Delete on a closed db: %v", err)
+	}
+}
+
+// BUG-6: bbolt devuelve "timeout" pelado. La causa habitual es otro proceso con
+// el manifiesto abierto, y el mensaje tiene que decirlo.
+func TestOpenSaysWhenAnotherProcessHoldsTheManifest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.db")
+	first, err := Open(path)
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	defer first.Close()
+	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "otro proceso") {
+		t.Fatalf("second Open: %v", err)
+	}
 }

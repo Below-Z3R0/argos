@@ -17,7 +17,7 @@ bugs de esta lista están en `internal/ingest`.
 **Severidad:** HIGH
 **Archivos:** `internal/manifest/manifest.go:83-91` (`Put`), disparado por
 `internal/ingest/ingest.go:188-195`
-**Estado:** abierto, sin test end-to-end (fuera del alcance de este módulo)
+**Estado:** ⚠️ **degradado a contrato del llamador** — `ingest` ya borra los ids antes del `Put` (`0a5cbfb`). El manifiesto no puede rechazar un `Chunks` vacío sin romper ese camino: la entrada vieja se conservaría y volvería BUG-7. Queda documentado como obligación del llamador.
 
 `Put` **reemplaza** el registro entero. No fusiona:
 
@@ -77,7 +77,7 @@ mergearlo, pero eso esconde el bug en vez de arreglarlo: el default seguro es
 **Severidad:** HIGH
 **Archivo:** `internal/manifest/manifest.go:101-116` (`All`), `manifest.go:65-80` (`Get`),
 consecuencia en `internal/ingest/ingest.go:137` y `internal/ingest/ingest.go:323`
-**Estado:** abierto, verificado por test
+**Estado:** ✅ **arreglado** — `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas, con `ErrCorruptValue` para distinguirlas).
 
 `All` aborta en el primer valor que no sea JSON válido:
 
@@ -126,7 +126,7 @@ operador sepa **qué** borrar.
 **Archivos:** `internal/ingest/ingest.go:333` (`DeleteByPayload` en `prune`),
 `internal/ingest/ingest.go:245` (payload `file_hash`),
 `internal/chunk/chunk.go:110` (el id depende del `rel`)
-**Estado:** abierto, verificado por lectura del código
+**Estado:** ✅ **cerrado en `ingest`** — `f602c2a`: el prune borra por id de chunk, no por `file_hash`.
 
 El payload de cada punto lleva el **hash del contenido** del archivo:
 
@@ -177,7 +177,7 @@ cambió de nombre" y "el contenido se borró".
 **Severidad:** MEDIUM
 **Archivo:** `internal/manifest/manifest.go:46` (el `bolt.Open`), que es donde
 se decide en qué se confía
-**Estado:** abierto, verificado por sonda
+**Estado:** ⚠️ **limitación aceptada** — bbolt solo hashea las páginas `meta`. Cerrarlo exige otro motor; queda documentado con la sonda que lo demuestra.
 
 La garantía de atomicidad de bbolt es real, pero es **más angosta** de lo que
 parece: bbolt **no** hashea las páginas de datos. Solo las dos páginas `meta`
@@ -223,7 +223,7 @@ que el `rel` del registro coincide con la clave con la que se leyó.
 
 **Severidad:** LOW
 **Archivo:** `internal/manifest/manifest.go:88-90` (`Put`), `manifest.go:95-97` (`Delete`)
-**Estado:** abierto, verificado por test
+**Estado:** ✅ **arreglado** — `Put`, `Delete` y `Open` envuelven con `manifest:`.
 
 `Get` y `All` envuelven sus errores:
 
@@ -258,7 +258,7 @@ y `fmt.Errorf("manifest: delete %s: %w", …)`.
 
 **Severidad:** LOW
 **Archivo:** `internal/manifest/manifest.go:46`
-**Estado:** abierto, verificado por test
+**Estado:** ✅ **arreglado** — el error de `Open` dice que otro proceso puede tener el manifiesto.
 
 ```go
 db, err := bolt.Open(path, 0o644, &bolt.Options{Timeout: 5 * time.Second})
