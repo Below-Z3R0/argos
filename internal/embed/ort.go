@@ -17,6 +17,7 @@ import (
 
 	"github.com/Below-Z3R0/argos/internal/registry"
 	"github.com/Below-Z3R0/argos/internal/resources"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 // ORTOptions configures a model session.
@@ -57,23 +58,11 @@ type ORT struct {
 	mu        sync.Mutex
 }
 
-var (
-	ortOnce sync.Once
-	ortErr  error
-)
-
+// initORT delegates to the process-wide initializer: the ONNX Runtime
+// environment accepts one initialization, so embed and rerank have to share it
+// instead of racing with one sync.Once each.
 func initORT(library string) error {
-	ortOnce.Do(func() {
-		if library == "" {
-			library = os.Getenv("ARGOS_ORT_LIB")
-		}
-		if library == "" {
-			library = discoverRuntime()
-		}
-		ort.SetSharedLibraryPath(library)
-		ortErr = ort.InitializeEnvironment()
-	})
-	return ortErr
+	return runtime.InitORT(library)
 }
 
 // discoverRuntime finds the ONNX Runtime to use. The system package may be

@@ -20,6 +20,7 @@ import (
 	ort "github.com/yalue/onnxruntime_go"
 
 	"github.com/Below-Z3R0/argos/internal/resources"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 // Options configures the model session.
@@ -75,15 +76,10 @@ func New(opts Options) (*Reranker, error) {
 		return nil, fmt.Errorf("rerank: tokenizer: %w", err)
 	}
 
-	lib := opts.LibraryPath
-	if lib == "" {
-		lib = os.Getenv("ARGOS_ORT_LIB")
-	}
-	if lib == "" {
-		lib = "/usr/lib/libonnxruntime.so"
-	}
-	ort.SetSharedLibraryPath(lib)
-	if err := ort.InitializeEnvironment(); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already") {
+	// One environment per process, shared with embed. Passing an empty path
+	// lets the shared initializer discover the bundled runtime, which is newer
+	// than the distro package.
+	if err := runtime.InitORT(opts.LibraryPath); err != nil {
 		return nil, fmt.Errorf("rerank: onnxruntime: %w", err)
 	}
 	so, err := ort.NewSessionOptions()
