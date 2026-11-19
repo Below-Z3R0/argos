@@ -5,7 +5,9 @@ package manifest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -14,6 +16,12 @@ import (
 )
 
 var bucket = []byte("files")
+
+// ErrCorruptValue marks a record whose stored value cannot be decoded. It is
+// not a database failure: the database is fine, that one value is damaged.
+// The distinction matters because the first is repairable (delete that entry)
+// and the second is not.
+var ErrCorruptValue = errors.New("corrupt value")
 
 // ChunkRef is the identity and content hash of one indexed chunk.
 type ChunkRef struct {
@@ -45,7 +53,9 @@ func Open(path string) (*Manifest, error) {
 	}
 	db, err := bolt.Open(path, 0o644, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
-		return nil, fmt.Errorf("manifest: open %s: %w", path, err)
+		// bbolt devuelve "timeout" pelado: un manifiesto abierto en otro proceso
+		// es la causa habitual y el mensaje tiene que decirlo.
+		return nil, fmt.Errorf("manifest: open %s: %w (otro proceso puede tenerlo abierto)", path, err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
 		_, e := tx.CreateBucketIfNotExists(bucket)
@@ -62,6 +72,10 @@ func Open(path string) (*Manifest, error) {
 func (m *Manifest) Close() error { return m.db.Close() }
 
 // Get returns the state of a file.
+//
+// A stored value that cannot be decoded fails with an error wrapping
+// ErrCorruptValue: that record is damaged, but the database is fine. The
+// caller can tell the two apart with errors.Is.
 func (m *Manifest) Get(rel string) (FileState, bool, error) {
 	var st FileState
 	found := false
@@ -74,7 +88,7 @@ func (m *Manifest) Get(rel string) (FileState, bool, error) {
 		return json.Unmarshal(raw, &st)
 	})
 	if err != nil {
-		return FileState{}, false, fmt.Errorf("manifest: get %s: %w", rel, err)
+		return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
 	}
 	return st, found, nil
 }
@@ -83,35 +97,57 @@ func (m *Manifest) Get(rel string) (FileState, bool, error) {
 func (m *Manifest) Put(st FileState) error {
 	raw, err := json.Marshal(st)
 	if err != nil {
-		return err
+		return fmt.Errorf("manifest: put %s: %w", st.Rel, err)
 	}
-	return m.db.Update(func(tx *bolt.Tx) error {
+	if err := m.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucket).Put([]byte(st.Rel), raw)
-	})
+	}); err != nil {
+		return fmt.Errorf("manifest: put %s: %w", st.Rel, err)
+	}
+	return nil
 }
 
 // Delete removes a file from the manifest.
 func (m *Manifest) Delete(rel string) error {
-	return m.db.Update(func(tx *bolt.Tx) error {
+	if err := m.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucket).Delete([]byte(rel))
-	})
+	}); err != nil {
+		return fmt.Errorf("manifest: delete %s: %w", rel, err)
+	}
+	return nil
 }
 
 // All returns every recorded file, used to detect removals.
 func (m *Manifest) All() ([]FileState, error) {
+	all, corrupt, err := m.AllWithCorrupt()
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range corrupt {
+		slog.Warn("manifest: skipped a corrupt record", "rel", rel)
+	}
+	return all, nil
+}
+
+// AllWithCorrupt also returns the keys of the records it could not decode. One
+// damaged value must not block the prune of every other file: the record is
+// skipped and reported, and the database keeps working.
+func (m *Manifest) AllWithCorrupt() ([]FileState, []string, error) {
 	var out []FileState
+	var corrupt []string
 	err := m.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucket).ForEach(func(_, v []byte) error {
+		return tx.Bucket(bucket).ForEach(func(k, v []byte) error {
 			var st FileState
 			if err := json.Unmarshal(v, &st); err != nil {
-				return err
+				corrupt = append(corrupt, string(k))
+				return nil
 			}
 			out = append(out, st)
 			return nil
 		})
 	})
 	if err != nil {
-		return nil, fmt.Errorf("manifest: all: %w", err)
+		return nil, nil, fmt.Errorf("manifest: all: %w", err)
 	}
-	return out, nil
+	return out, corrupt, nil
 }
