@@ -49,6 +49,11 @@ type Options struct {
 	LayoutURL    string // docling-serve, empty disables it
 	LayoutMode   string // auto | always | never
 	Progress     func(Event)
+
+	// Partial marks a list that is not the whole corpus (--path, --limit or
+	// custom filters). The prune is skipped: anything absent from a partial
+	// list is still on disk.
+	Partial bool
 }
 
 // Event is one progress notification.
@@ -134,11 +139,17 @@ func Run(
 		}
 	}
 
-	removed, err := prune(ctx, present, store, man, opts)
-	if err != nil {
-		return stats, err
+	// The prune compares the manifest against the list it received, so it is
+	// only valid when that list is the whole corpus. A partial run (--path,
+	// --limit, custom filters) gets a subset: everything missing from it is
+	// still on disk and must stay in the index.
+	if !opts.Partial {
+		removed, err := prune(ctx, present, store, man, opts)
+		if err != nil {
+			return stats, err
+		}
+		stats.Removed = removed
 	}
-	stats.Removed = removed
 	return stats, nil
 }
 

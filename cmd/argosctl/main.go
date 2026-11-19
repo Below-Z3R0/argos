@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1339,18 +1340,32 @@ func cmdIndex(args []string) error {
 		opts.ExcludeDirs = splitList(*excludeDirs)
 	}
 
+	// A list that is not the whole corpus cannot be compared against the
+	// manifest: everything missing from it is still on disk. The prune would
+	// delete it from the index for good (BUG-12).
+	partial := false
+
 	files, err := vault.Walk(cfg.Paths.Vault, opts)
 	if err != nil {
 		return err
 	}
 	if *pathFilter != "" {
 		files = filterByPath(files, *pathFilter)
+		partial = true
 		if len(files) == 0 {
 			return fmt.Errorf("no hay archivos que coincidan con %s", *pathFilter)
 		}
 	}
 	if *limit > 0 && *limit < len(files) {
 		files = files[:*limit]
+		partial = true
+	}
+	// A filter that differs from the config's changes which files the corpus
+	// holds: the ones it leaves out are still on disk.
+	if !sameList(opts.Include, cfg.Filters.Include) ||
+		!sameList(opts.Exclude, cfg.Filters.Exclude) ||
+		!sameList(opts.ExcludeDirs, cfg.Filters.ExcludeDirs) {
+		partial = true
 	}
 	summary := vault.Summarize(files)
 
@@ -1405,11 +1420,11 @@ func cmdIndex(args []string) error {
 	if *dry {
 		return nil
 	}
-	return runIndex(cfg, files, chunkCfg, *full, manifestPath)
+	return runIndex(cfg, files, chunkCfg, *full, manifestPath, partial)
 }
 
 // runIndex wires the real pipeline: model, Qdrant, manifest and ingest.
-func runIndex(cfg config.Config, files []vault.File, chunkCfg config.Chunking, full bool, manifestPath string) error {
+func runIndex(cfg config.Config, files []vault.File, chunkCfg config.Chunking, full bool, manifestPath string, partial bool) error {
 	cat, err := openCatalog()
 	if err != nil {
 		return err
@@ -1497,9 +1512,12 @@ func runIndex(cfg config.Config, files []vault.File, chunkCfg config.Chunking, f
 			Model:        m.ID,
 			Quantization: cfg.Index.Quantization,
 			Full:         full,
-			LayoutURL:    cfg.Layout.URL,
-			LayoutMode:   cfg.Layout.Mode,
-			BatchSize:    64,
+			// A partial list is not the corpus: the prune would delete
+			// everything it does not contain (BUG-12).
+			Partial:    partial,
+			LayoutURL:  cfg.Layout.URL,
+			LayoutMode: cfg.Layout.Mode,
+			BatchSize:  64,
 			Progress: func(ev ingest.Event) {
 				if time.Since(last) < 2*time.Second && ev.Current != ev.Total {
 					return
@@ -1692,6 +1710,20 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// sameList compares two filter lists as sets: the order does not matter,
+// they are sets of extensions or directories.
+func sameList(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			return false
+		}
+	}
+	return true
 }
 
 func joinOr(values []string, fallback string) string {

@@ -41,74 +41,19 @@ func touch(t *testing.T, path, body string) {
 	}
 }
 
-// --- BUG-12: el prune borra lo que no está en la lista que recibió Run ------
+// --- BUG-12 (arreglado): el prune ya no borra lo que no está en la lista ---
 //
-// El prune compara el manifiesto contra `present`, y `present` es la lista que
-// le pasó el llamador, no el disco. El CLI tiene flags que filtran esa lista
-// (--path, --limit, --include, --exclude, --exclude-dir), así que una
-// indexación parcial borra del índice todo lo demás.
+// El prune comparaba el manifiesto contra `present`, y `present` era la lista
+// que le pasó el llamador, no el disco. El CLI tiene flags que filtran esa
+// lista (--path, --limit, --include, --exclude, --exclude-dir), así que una
+// indexación parcial borraba del índice todo lo demás.
 //
-// Cuando el prune aprenda a comparar contra el disco (o el CLI deje de pasar
-// un subconjunto), hay que invertir la aserción: b.md tiene que conservar sus
-// puntos.
-func TestPruneDeletesFilesMissingFromTheList(t *testing.T) {
-	_, files, man := fixture(t)
-	store := newFakeStore()
-
-	index(t, files, store, man)
-	if len(store.points) == 0 {
-		t.Fatal("the first run stored no points")
-	}
-
-	// `argosctl index --path a.md` (y --limit N) le pasan a Run un subconjunto.
-	if files[0].Rel != "a.md" {
-		t.Fatalf("unexpected first file %q", files[0].Rel)
-	}
-	stats := index(t, []vault.File{files[0]}, store, man)
-	if stats.Removed != 1 {
-		t.Fatalf("the prune did not notice the file left out of the list: %+v", stats)
-	}
-	got := pathsIn(store)
-	if got["sub/b.md"] > 0 {
-		t.Fatal("BUG-12 was fixed: update this test to assert the file left out of the list keeps its points")
-	}
-	if got["a.md"] == 0 {
-		t.Fatalf("a.md lost its points too: %v", got)
-	}
-}
-
-// --- BUG-12b: una lista vacía borra el índice entero ------------------------
+// El arreglo es explícito: `Options.Partial` dice que la lista no es el
+// corpus entero, y entonces el prune no corre. Los tests que documentaban el
+// bug se invirtieron y viven ahora en `ingest_partial_test.go`:
 //
-// El prune compara el manifiesto contra la lista recibida. Si la lista viene
-// vacía -- un vault sin archivos, o un filtro que no deja pasar nada -- el
-// prune borra todo lo que el manifiesto tenga.
-//
-// Cuando el prune aprenda a distinguir "no está en la lista" de "no está en
-// el disco", hay que invertir la aserción.
-func TestPruneWipesEverythingWhenTheListIsEmpty(t *testing.T) {
-	_, files, man := fixture(t)
-	store := newFakeStore()
-
-	index(t, files, store, man)
-	if len(store.points) == 0 {
-		t.Fatal("the first run stored no points")
-	}
-
-	stats := index(t, nil, store, man)
-	if stats.Removed != 2 {
-		t.Fatalf("the prune did not remove both files: %+v", stats)
-	}
-	if len(store.points) != 0 {
-		t.Fatal("BUG-12b was fixed: update this test to assert the index survives an empty list")
-	}
-	all, err := man.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(all) != 0 {
-		t.Fatal("BUG-12b was fixed: update this test to assert the manifest survives an empty list")
-	}
-}
+//	PruneDeletesFilesMissingFromTheList  →  PruneKeepsTheFilesMissingFromTheList
+//	PruneWipesEverythingWhenTheListIsEmpty →  PruneKeepsTheIndexWhenTheListIsEmpty
 
 // --- BUG-13: un chunk reusado conserva el payload viejo ---------------------
 //

@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **46 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **47 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -11,12 +11,13 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 
 | | antes | después |
 |---|---|---|
-| tests | 8 | **46** |
+| tests | 8 | **47** |
 | cobertura | 78.4% | **100.0%** |
 | `ingest_test.go` | 273 líneas | 273 líneas (sin tocar) |
 | `ingest_pipeline_test.go` | — | 929 líneas (nuevo) |
 | `ingest_prune_test.go` | — | 165 líneas (nuevo) |
-| `ingest_regresion_test.go` | — | 351 líneas (nuevo, 2026-11-19) |
+| `ingest_regresion_test.go` | — | 296 líneas (nuevo, 2026-11-19) |
+| `ingest_partial_test.go` | — | 124 líneas (nuevo, 2026-11-19) |
 
 ---
 
@@ -168,13 +169,23 @@ afirman el comportamiento correcto.
 
 | test | qué fija |
 |---|---|
-| `TestPruneDeletesFilesMissingFromTheList` | **BUG-12 (HIGH)**: el prune borra del store y del manifiesto todo archivo que **no vino en la lista** que recibió `Run` (lo que hace `argosctl index --path` / `--limit`). El hermano que sigue en disco pierde sus puntos. |
-| `TestPruneWipesEverythingWhenTheListIsEmpty` | **BUG-12 (HIGH)**: el caso extremo — con la lista vacía, el prune borra **todos** los puntos y **todas** las entradas del manifiesto. |
 | `TestReusedChunksKeepTheOldPayload` | **BUG-13 (MEDIUM)**: un chunk reusado no se re-escribe, así que su payload conserva los `tags` y el `file_hash` viejos. Un cambio de frontmatter no llega al índice. |
 | `TestReusedChunksKeepTheOldChunkIndex` | **BUG-13 (MEDIUM)**: el `chunk_index` del payload de un chunk reusado queda desfasado al insertar una sección antes. |
 | `TestEmptyFileIgnoresTheManifestPutError` | **BUG-14 (MEDIUM)**: la ruta de archivo vacío descarta el error del `manifest.Put` (`_ =`): `Stats.Errors` queda vacío y el manifiesto sigue con los chunks que ya no existen. |
 | `TestEmptiedFileIsReportedAsSkipped` | **BUG-15 (LOW)**: vaciar un archivo se reporta como `skipped` ("sin cambios") aunque sus puntos se acabaron de borrar. |
 | `TestFastPathSkipsAFileWhoseContentChanged` | **BUG-16 (MEDIUM)**: la puerta rápida (`mtime` + tamaño) saltea un archivo cuyo contenido cambió pero conserva el mtime y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo). |
+
+## 2 ter. El indexado parcial (`ingest_partial_test.go`)
+
+Estos tests **afirman el comportamiento correcto** de `Options.Partial`: cuando la lista que
+recibe `Run` no es el corpus entero, el prune no corre. Los dos primeros **documentaban el
+BUG-12** y estaban en `ingest_regresion_test.go`; se invirtieron y se movieron acá.
+
+| test | qué fija |
+|---|---|
+| `TestPruneKeepsTheFilesMissingFromTheList` | **BUG-12 (HIGH, arreglado)**: con `Partial: true` y una lista recortada (lo que hace `--path a.md`), el archivo que quedó fuera de la lista **conserva sus puntos y su entrada del manifiesto**; `stats.Removed == 0`. |
+| `TestPruneKeepsTheIndexWhenTheListIsEmpty` | **BUG-12b (HIGH, arreglado)**: el extremo — una lista parcial vacía deja el store y el manifiesto como estaban. |
+| `TestCompleteIndexStillPrunesFilesThatLeftTheDisk` | el prune completo **no se perdió**: `Partial: false` con la lista completa sí borra del índice y del manifiesto el archivo que ya no está en disco. |
 
 ---
 
