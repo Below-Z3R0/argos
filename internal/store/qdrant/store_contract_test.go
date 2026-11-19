@@ -2,6 +2,7 @@ package qdrant
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -537,6 +538,57 @@ func TestCollectionDim(t *testing.T) {
 	}
 	if dim != 768 {
 		t.Errorf("dim = %d, want 768", dim)
+	}
+}
+
+// TestCollectionDimMissingCollectionIsAnError covers the case that leaked a
+// silent zero: a collection that does not exist has no dimension, and
+// returning 0 would let the caller treat it as a valid dimension.
+func TestCollectionDimMissingCollectionIsAnError(t *testing.T) {
+	s, _ := startFake(t)
+	ctx := context.Background()
+
+	dim, err := s.CollectionDim(ctx, "does_not_exist")
+	if err == nil {
+		t.Fatal("CollectionDim returned no error for a missing collection, want an error")
+	}
+	if dim != 0 {
+		t.Errorf("dim = %d, want 0 alongside the error", dim)
+	}
+	if !errors.Is(err, ErrCollectionNotFound) {
+		t.Errorf("error does not report a missing collection: %v", err)
+	}
+}
+
+// TestCollectionDimRejectsUnnamedSchema covers the old schema: the collection
+// exists but has no named "dense" vector, so its size cannot be read. A
+// silent 0 here is indistinguishable from a collection with no points.
+func TestCollectionDimRejectsUnnamedSchema(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seedUnnamed("argos_old", 512)
+
+	dim, err := s.CollectionDim(ctx, "argos_old")
+	if err == nil {
+		t.Fatal("CollectionDim accepted the old unnamed schema, want an error")
+	}
+	if dim != 0 {
+		t.Errorf("dim = %d, want 0 alongside the error", dim)
+	}
+	if !strings.Contains(err.Error(), "unnamed") {
+		t.Errorf("error does not mention the unnamed schema: %v", err)
+	}
+}
+
+// TestCollectionDimZeroDimensionIsAnError covers a collection that reports a
+// size of 0: that is not a usable dimension either.
+func TestCollectionDimZeroDimensionIsAnError(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_zero", 0, true)
+
+	if _, err := s.CollectionDim(ctx, "argos_zero"); err == nil {
+		t.Fatal("CollectionDim accepted a dimension of 0, want an error")
 	}
 }
 

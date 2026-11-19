@@ -10,6 +10,9 @@ Severidad: **CRITICAL** (rompe el uso normal) · **HIGH** (puede fallar en produ
 
 ## HIGH — El prune puede borrar más de lo que debería si el payload `file_hash` se repite
 
+**Estado:** ✅ **cerrado en `ingest`** — `f602c2a`: el prune borra por id de chunk y ya no usa
+`DeleteByPayload` sobre `file_hash`.
+
 **Archivo:** `store.go:252-262` (`DeleteByPayload`)
 
 `DeleteByPayload` borra **todos** los puntos cuyo `file_hash` coincida. El indexer la usa en el
@@ -32,6 +35,11 @@ debería llevar un id derivado del path.
 ---
 
 ## HIGH — `CollectionDim` devuelve 0 en vez de fallar cuando la colección no existe
+
+**Estado:** ✅ **arreglado** — devuelve `ErrCollectionNotFound` para una colección ausente, error
+para el esquema sin nombre y para una dimensión 0. Cubierto por
+`TestCollectionDimMissingCollectionIsAnError`, `TestCollectionDimRejectsUnnamedSchema` y
+`TestCollectionDimZeroDimensionIsAnError`.
 
 **Archivo:** `store.go:121-129`
 
