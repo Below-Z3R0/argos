@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,5 +107,59 @@ func TestDeletingADuplicateKeepsTheOtherCopy(t *testing.T) {
 	}
 	if got["a-copy.md"] == 0 {
 		t.Fatalf("the duplicate was deleted together with its twin: %d points left, paths %v", len(store.points), got)
+	}
+}
+
+// If the delete of the old chunks fails, the run has to fail too: the manifest
+// must not forget the ids while the points are still there.
+func TestEmptyingAFileFailsWhenTheDeleteFails(t *testing.T) {
+	root, files, man := fixture(t)
+	store := &stubStore{fakeStore: newFakeStore()}
+	opts := Options{Collection: "c", Model: "m"}
+
+	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store.deleteByIDsErr = errors.New("delete caido")
+	stats, err := Run(context.Background(), walk(t, root), parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Los errores por archivo se acumulan y la corrida sigue.
+	if len(stats.Errors) == 0 {
+		t.Fatal("expected the delete error to be recorded")
+	}
+}
+
+// Entries written before the chunk ids were kept have no other handle: the
+// prune falls back to the content hash, the only thing they carry.
+func TestPruneFallsBackToFileHashForEntriesWithoutIDs(t *testing.T) {
+	root, files, man := fixture(t)
+	store := newFakeStore()
+	opts := Options{Collection: "c", Model: "m"}
+
+	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
+		t.Fatal(err)
+	}
+	st, known, err := man.Get("a.md")
+	if err != nil || !known {
+		t.Fatalf("manifest %v %v", st, known)
+	}
+	st.Chunks = nil // entrada vieja: sin ids
+	if err := man.Put(st); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(filepath.Join(root, "a.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(context.Background(), walk(t, root), parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts); err != nil {
+		t.Fatal(err)
+	}
+	if n := pathsIn(store)["a.md"]; n > 0 {
+		t.Fatalf("the legacy entry left %d points behind", n)
 	}
 }

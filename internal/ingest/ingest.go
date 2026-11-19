@@ -189,6 +189,17 @@ func indexFile(
 	if len(chunksList) == 0 {
 		// Record the file so the next run skips it instead of parsing it again.
 		if !opts.DryRun {
+			// The file used to have chunks: their ids are the only handle to the
+			// points, so delete them before the Put forgets the list.
+			if len(prev.Chunks) > 0 {
+				ids := make([]string, 0, len(prev.Chunks))
+				for _, c := range prev.Chunks {
+					ids = append(ids, c.ID)
+				}
+				if err := store.DeleteByIDs(ctx, opts.Collection, ids); err != nil {
+					return "", 0, 0, 0, err
+				}
+			}
 			_ = man.Put(manifest.FileState{Rel: file.Rel, Hash: hash, MTime: file.MTime, Size: file.Size, Model: opts.Model, Indexed: time.Now().UTC()})
 		}
 		return "skipped", 0, 0, 0, nil

@@ -523,14 +523,13 @@ func TestDeleteStaleErrorIsRecordedPerFile(t *testing.T) {
 
 // BUG-7: vaciar un archivo deja sus chunks viejos huérfanos en el índice.
 //
-// El camino de "documento sin chunks" (ingest.go:189-195) graba el estado en
-// el manifiesto y vuelve, sin llegar al cálculo de chunks stale. Los puntos
-// viejos siguen en Qdrant y el manifiesto ya no los conoce, así que el prune
-// tampoco los puede borrar.
+// El camino de "documento sin chunks" (ingest.go:189-201) graba el estado en
+// el manifiesto y vuelve, sin llegar al cálculo de chunks stale. Los ids viejos
+// estaban solo en esa entrada, así que el Put los borraba y los puntos quedaban
+// huérfanos para siempre: aparecían en las búsquedas con texto que ya no existe.
 //
-// Este test documenta el comportamiento actual. Cuando se corrija, hay que
-// invertir la aserción: el store no debe conservar puntos del archivo vacío.
-func TestEmptyingAFileLeavesOrphanPoints(t *testing.T) {
+// Ahora se borran antes de grabar.
+func TestEmptyingAFileDeletesItsPoints(t *testing.T) {
 	root, files, man := fixture(t)
 	store := newFakeStore()
 	opts := Options{Collection: "c", Model: "m"}
@@ -553,8 +552,13 @@ func TestEmptyingAFileLeavesOrphanPoints(t *testing.T) {
 	if stats.Skipped != 2 {
 		t.Fatalf("stats %+v", stats)
 	}
-	if len(store.points) != before {
-		t.Fatalf("BUG-7 was fixed: update this test to assert the orphan points are deleted (%d points left)", len(store.points))
+	if len(store.points) >= before {
+		t.Fatalf("an emptied file kept its points: %d before, %d after", before, len(store.points))
+	}
+	for _, p := range store.points {
+		if p.Payload["path"] == "a.md" {
+			t.Fatal("a point of the emptied file survived")
+		}
 	}
 	// El manifiesto ya no lista ningún chunk del archivo vacío.
 	st, known, err := man.Get("a.md")
