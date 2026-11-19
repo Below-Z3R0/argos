@@ -9,11 +9,12 @@ go test ./internal/manifest/ -cover -count=1
 
 | | |
 |---|---|
-| Cobertura antes | **81.0%** (2 tests) |
-| Cobertura después | **100.0%** |
-| Tests | 2 preexistentes + **20 nuevos** |
-| Pasan | los 22 |
+| Cobertura | **100.0%** |
+| Tests | 2 preexistentes + 25 de contrato + **6 de regresión** |
+| Pasan | los 33 |
 | Skipean | 0 (`TestSecondOpenOfTheSameFileTimesOut` se skipea solo con `-short`, porque espera 5 s) |
+
+Última verificación: 2026-11-19 (revisión de regresión con contexto cero).
 
 Todo corre con `t.TempDir()`. **No hay test que dependa de Qdrant, de un modelo ni de un
 archivo fuera del temp dir.** El módulo no habla con nada externo: es un archivo bbolt en
@@ -52,7 +53,9 @@ manifiesto dañado en disco.
 |---|---|
 | `TestGetMissingFileReturnsZeroState` | Un archivo ausente devuelve `(FileState{}, false, nil)`: estado cero, `found` en false, **sin error**. El zero value de `FileState` tiene `Chunks == nil`. |
 | `TestGetFailsOnCorruptValue` | Un valor que no es JSON válido hace fallar `Get` con `manifest: get bad.md: …` y devuelve `found == false`. Un registro corrupto **no** se reporta como encontrado. |
-| `TestAllFailsOnCorruptValue` | Un solo valor corrupto hace fallar `All` completo, incluso con un registro sano en el mismo manifiesto. Esto es lo que bloquea el `prune` entero (ver `bugs.md`, BUG-2). |
+| `TestAllSkipsCorruptValue` | Un valor ilegible **no** hace fallar `All`: se saltea y se loguea, y el resto de los registros se devuelve. Es el arreglo de BUG-2 (`7767617`). |
+| `TestAllWithCorruptReportsTheUnreadableEntries` | `AllWithCorrupt` devuelve, aparte de los registros sanos, **las claves** que no pudo leer. |
+| `TestAllFailsOnDatabaseError` | Un error de la **base** (no del valor) sí hace fallar `All`: la distinción entre "registro roto" y "base rota" se mantiene. |
 | `TestPutFailsOnUnmarshalableTime` | `Put` falla antes de tocar la base si el estado no se puede serializar (año fuera de `[0,9999]` en `Indexed`), y **no** escribe nada. |
 | `TestPutRejectsEmptyRel` | `Put` con `Rel` vacío falla con `key required`: el `rel` es la clave. |
 | `TestPutReplacesTheWholeRecord` | Un segundo `Put` del mismo `rel` **reemplaza** el registro: no fusiona. Fija el comportamiento que hace peligroso forgetting de `Chunks` (ver `bugs.md`, BUG-1). |
@@ -74,12 +77,28 @@ manifiesto dañado en disco.
 |---|---|
 | `TestConcurrentPutsAreSerialized` | 8 goroutines × 20 `Put` sobre la misma instancia: bbolt serializa las transacciones de escritura, no se pierde ni se corrompe ningún registro, y `All` ve los 160. La API es segura para uso concurrente desde un mismo proceso. |
 
+### `manifest_regresion_test.go` (revisión de regresión del 2026-11-19)
+
+Estos tests **documentan el comportamiento actual**, incluidos los bugs. No
+assertan lo que el módulo *debería* hacer: assertan lo que *hace*, para que un
+arreglo futuro los haga fallar y no pase inadvertido. Cada uno dice a qué bug
+pertenece.
+
+| Test | Qué prueba |
+|---|---|
+| `TestGetMarksDatabaseErrorsAsCorruptValue` | **BUG-8.** Sobre una base **cerrada**, `Get` devuelve un error que `errors.Is(err, ErrCorruptValue)` dice verdadero: el error de la base se marca como "el valor está corrupto". En cambio `All` devuelve el mismo error de base **sin** esa marca. Los dos verbos del módulo dan veredictos distintos sobre la misma taxonomía. |
+| `TestCorruptRecordIsInvisibleToAllButFatalToGet` | **BUG-7.** Un valor ilegible es invisible para `All()` (el prune no lo ve, así que sus puntos no se pueden borrar) pero `Get()` sigue fallando (el archivo no se reindexa nunca más). El mismo registro, dos veredictos opuestos. |
+| `TestDeleteRepairsACorruptRecord` | **BUG-7.** `Delete(rel)` **sí** borra un registro corrupto, porque borra por clave y no mira el valor. Es el primitivo de reparación que existe en la API pero que ningún comando del producto usa. |
+| `TestEmptyJSONValueIsReportedAsAHealthyRecord` | **BUG-10.** Un valor `null` (JSON válido) decodifica sin error a un `FileState` vacío y se reporta como **registro sano** con `rel` vacío, no como corrupto. Y `Delete("")` no lo borra: bbolt hace `seek` de la clave vacía y el `bytes.Equal` falla, así que sale `nil` sin borrar nada. |
+| `TestAllReturnsTheRelFromTheValueNotTheKey` | **BUG-9.** `All()` devuelve el `rel` que viene **dentro del valor**, no la clave del bucket. Con los dos distintos, `Delete(st.Rel)` borra la clave equivocada y la real sobrevive. La clave es la identidad; el valor la duplica. |
+| `TestOpenBlamesAnotherProcessOnEveryError` | **BUG-11.** `Open` sobre un archivo que no es una base bbolt devuelve `invalid database` **y** el sufijo "(otro proceso puede tenerlo abierto)". El sufijo se agrega a cualquier error, no solo al del lock. |
+
 ## Cómo se reproducen los escenarios que el encargo pedía
 
 | Escenario del encargo | Test |
 |---|---|
 | Manifiesto vacío | `TestAllOnEmptyManifestReturnsNoRecords`, `TestGetMissingFileReturnsZeroState` |
-| Manifiesto corrupto (JSON inválido) | `TestGetFailsOnCorruptValue`, `TestAllFailsOnCorruptValue` |
+| Manifiesto corrupto (JSON inválido) | `TestGetFailsOnCorruptValue`, `TestAllSkipsCorruptValue`, `TestAllWithCorruptReportsTheUnreadableEntries` |
 | `Put` / `Get` | `TestPutGetAllDelete` (preexistente) + toda la sección de contrato |
 | Varios archivos | `TestSeveralFilesRoundTrip`, `TestAllReturnsRecordsSortedByKey` |
 | Archivo con lista de ids vacía | `TestFileWithEmptyChunkListRoundTrips` |

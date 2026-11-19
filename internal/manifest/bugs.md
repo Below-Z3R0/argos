@@ -12,6 +12,102 @@ bugs de esta lista están en `internal/ingest`.
 
 ---
 
+## Revisión 2026-11-19 (contexto cero)
+
+Pasada de regresión sobre `internal/manifest` partiendo de cero: se leyó el
+README, el `bugs.md` y el código, y se revisaron los commits que tocaron el
+módulo (`37d7d26` el original, `665fbaf` la documentación y `7767617` el arreglo
+de BUG-2). Los hallazgos de abajo son **nuevos**: no están en la lista previa.
+
+Contexto del módulo al momento de la revisión: `manifest.go` tiene 153 líneas
+(era 117 antes de `7767617`). Ese commit cambió el contrato de `All()`: pasó de
+"todo o error" a "saltea lo ilegible y lo reporta aparte". La revisión se
+concentró en **ese cambio**, porque un contrato nuevo es donde se cuelan los
+bugs nuevos.
+
+Los ids de chunks son la única forma de borrar puntos de Qdrant, así que la
+pregunta que se hizo de cada hallazgo es siempre la misma: **¿qué pasa con los
+ids de ese archivo?**
+
+| # | Severidad | Dónde | Qué pasa |
+|---|---|---|---|
+| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo **muerto para siempre**: no se reindexa ni se puede prunear |
+| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue`: la distinción que promete el tipo se pierde |
+| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343-370` | `All` devuelve el `rel` del **valor**, no la clave: el prune borra el archivo equivocado y deja al real vivo |
+| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON válido pero vacío (`null`, `{}`) pasa como **registro sano** con `rel` vacío, y no se puede borrar |
+| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" incluso cuando el archivo no es una base válida |
+| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert a Qdrant y el `Put`: puntos que el manifiesto nunca nombra |
+| BUG-13 | LOW | `README.md` | El README describe el contrato anterior a `7767617` |
+
+**Los cinco HIGH/MEDIUM nuevos tienen la misma raíz que los viejos:** el
+manifiesto es la única fuente de los ids de chunks, y todo lo que degrade esa
+fuente —un valor ilegible, un `rel` que no es la clave, un valor sin `rel`, un
+`Put` que no llegó— produce puntos huérfanos en Qdrant que **nadie puede borrar
+después**, porque los ids que los nombraban ya no están en ningún lado.
+
+BUG-13 es de otra clase: no ejecuta nada, pero es el que más engaña, porque el
+README es donde un lector va a buscar el contrato.
+
+### Lo que se revisó y **no** está roto
+
+Para que quede constancia, y porque el encargo pedía mirar:
+
+- **Atomicidad de bbolt.** Confirmado: un `Put` es una sola clave/valor en una
+  transacción, y bbolt commitea con copia sobre escritura y una sola página
+  `meta`. Si el proceso muere, la base queda en el último commit completo. El
+  README dice exactamente esto y es cierto.
+- **Corte a mitad de una escritura por lotes.** Verificado con una sonda que
+  reproduce la muerte del proceso entre el upsert a Qdrant y el `Put` del
+  manifiesto: la base queda consistente, pero los puntos nuevos de Qdrant no
+  están en el manifiesto (ver BUG-12, abajo, que es un problema de **orden**,
+  no de atomicidad).
+- **`Put`/`Delete` son consistentes entre sí.** `Put` escribe bajo la clave
+  `st.Rel` y `Delete(rel)` borra esa misma clave. La asimetría real no está
+  entre `Put` y `Delete`, sino entre la **clave** y el `rel` del valor (BUG-9).
+- **Concurrencia.** `TestConcurrentPutsAreSerialized` pasa: bbolt serializa las
+  transacciones de escritura y varias goroutines pueden hacer `Put` en paralelo
+  sobre la misma `*Manifest` sin corromper nada.
+- **`Open` con un bucket que ya existe pero de otro tipo.** Verificado:
+  `CreateBucketIfNotExists` (`manifest.go:61`) falla con `incompatible value`
+  y `Open` devuelve el error **sin pisar el archivo**. Hay un test que lo cubre
+  (`TestOpenFailsWhenBucketNameIsTaken`). Este camino está bien.
+
+---
+
+## Resumen de esta revisión
+
+| # | Severidad | Dónde | Qué pasa |
+|---|---|---|---|
+| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo muerto para siempre: no se reindexa ni se puede prunear |
+| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue` |
+| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343` | `All` devuelve el `rel` del valor, no la clave: el prune borra el archivo equivocado |
+| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON vacío (`null`, `{}`) pasa como registro sano y no se puede borrar |
+| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" en errores que no son del lock |
+| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert y el `Put`: puntos en Qdrant que el manifiesto nunca nombra |
+
+**Los cinco de severidad alta/media (BUG-7 a BUG-12) tienen la misma raíz:** el
+manifiesto es la única fuente de los ids de chunks, y todo lo que degrade esa
+fuente —un valor ilegible, un `rel` que no es la clave, un valor sin `rel`, un
+`Put` que no llegó— produce puntos huérfanos en Qdrant que nadie puede borrar
+después.
+
+BUG-13 es de otra clase: no ejecuta nada, pero es el que más engaña, porque el
+README es donde un lector va a buscar el contrato.
+
+**BUG-9 y BUG-10 son el mismo defecto de fondo:** `All` confía en el `rel` del
+valor sin compararlo con la clave y sin verificar que el registro describa
+algún archivo. Arreglando esas dos verificaciones de una vez, los dos bugs
+caen.
+
+**Nota sobre el estado de BUG-2:** el arreglo `7767617` está bien hecho en lo
+que dice hacer —`All()` ya no tumba el prune— pero la entrada de BUG-2 lo marca
+como "✅ arreglado" y no lo está: BUG-7 es el mismo problema de fondo (un valor
+ilegible deja puntos huérfanos) que sobrevivió al arreglo, ahora acotado a un
+archivo en vez de a todo el índice. El estado de BUG-2 debería ser "⚠️
+parcialmente arreglado", con BUG-7 como el resto que queda.
+
+---
+
 ## BUG-1 — Un `Put` sin `Chunks` borra la única lista que permite prunear
 
 **Severidad:** HIGH
@@ -77,7 +173,7 @@ mergearlo, pero eso esconde el bug en vez de arreglarlo: el default seguro es
 **Severidad:** HIGH
 **Archivo:** `internal/manifest/manifest.go:101-116` (`All`), `manifest.go:65-80` (`Get`),
 consecuencia en `internal/ingest/ingest.go:137` y `internal/ingest/ingest.go:323`
-**Estado:** ✅ **arreglado** — `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas, con `ErrCorruptValue` para distinguirlas).
+**Estado:** ⚠️ **parcialmente arreglado** — `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas). **Lo que queda:** el archivo cuyo registro está corrupto quedó **muerto** — `Get()` sigue fallando en él, así que no se reindexa nunca más, y `All()` lo saltea, así que el prune tampoco lo puede borrar. Ver **BUG-7**. Y la distinción de errores que `ErrCorruptValue` promete no se cumple en `Get`: ver **BUG-8**.
 
 `All` aborta en el primer valor que no sea JSON válido:
 
@@ -107,8 +203,9 @@ Y no hay camino de reparación: `Open` sobre el archivo corrupto falla con
 borrarlo tira por la borda **todos** los ids de chunks de todos los archivos, no
 solo el del registro dañado.
 
-**Verificado:** `TestAllFailsOnCorruptValue` (un valor corrupto tumba el `All`
-completo aunque haya un registro sano al lado) y
+**Verificado:** `TestAllSkipsCorruptValue` (un valor corrupto ya **no** tumba el
+`All` completo: se saltea y el resto se devuelve — el test original
+`TestAllFailsOnCorruptValue` fue invertido por el arreglo `7767617`) y
 `TestOpenFailsOnGarbageFileAndKeepsIt` (el archivo no se pisa: un manifiesto
 corrupto no se convierte en uno vacío en silencio).
 
@@ -287,6 +384,584 @@ para fallar de inmediato y que el llamador decida.
 
 ---
 
+## BUG-7 — Un registro ilegible deja al archivo muerto para siempre
+
+**Severidad:** HIGH
+**Archivos:** `internal/manifest/manifest.go:135-153` (`AllWithCorrupt`),
+`internal/manifest/manifest.go:79-94` (`Get`),
+`internal/ingest/ingest.go:155-158` (`indexFile`), `internal/ingest/ingest.go:338` (`prune`)
+**Estado:** ❌ **abierto** — el arreglo de BUG-2 (`7767617`) evitó que un valor
+corrupto tumbara el prune entero, pero creó un archivo **zombi**.
+
+`7767617` arregló BUG-2 haciendo que `All()` salte los valores ilegibles en vez
+de abortar. La mitad del problema estaba resuelta: el prune ya no se cae. Pero
+**la otra mitad no**, y es la que importa: el archivo cuyo registro está
+corrupto queda atascado en las dos puntas.
+
+### La punta 1: el archivo nunca más se indexa
+
+`ingest.indexFile` arranca con el manifiesto:
+
+```go
+prev, known, err := man.Get(file.Rel)
+if err != nil {
+    return "", 0, 0, 0, err
+}
+```
+
+Y `Get` sigue fallando en un valor ilegible (esto **no** cambió en `7767617`):
+
+```go
+err := m.db.View(func(tx *bolt.Tx) error {
+    raw := tx.Bucket(bucket).Get([]byte(rel))
+    if raw == nil {
+        return nil
+    }
+    found = true
+    return json.Unmarshal(raw, &st)
+})
+if err != nil {
+    return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
+}
+```
+
+O sea: `All()` dice "este registro no lo puedo leer, lo salto" y `Get()` dice
+"este registro no lo puedo leer, error". El mismo dato, dos veredictos
+opuestos. Como `indexFile` aborta en el error de `Get`, **el archivo no se
+indexa ni se reindexa nunca más**. El error se acumula en `stats.Errors` y
+`argosctl index` termina con `"%d archivos fallaron"` — cada corrida, para
+siempre, sin que nada cambie.
+
+Y no es un error que se Ignore: `Run` lo acumula y sigue con los demás
+archivos. El archivo queda con su contenido viejo en Qdrant (o sin contenido,
+si era la primera indexación) y el manifiesto insiste en que está roto.
+
+### La punta 2: sus puntos no se pueden borrar nunca
+
+El prune recorre `man.All()`, y `All()` **omite** el registro corrupto. O sea:
+el prune nunca ve ese archivo, nunca llama a `DeleteByIDs` con sus ids, y
+nunca lo da de baja. Los ids de los chunks de ese archivo están en el valor
+corrupto: **no se pueden leer en ningún lado**.
+
+El resultado, reproducido end-to-end contra `ingest` (con un `fakeStore` que
+registra los puntos):
+
+```
+puntos antes: map[a.md:1]
+errores por archivo: [a.md: manifest: get a.md: corrupt value: invalid character 'n' ...]
+2a corrida: removed=0 errores=[]
+puntos tras borrar a.md del disco: map[a.md:1]
+```
+
+Nótese la última línea: **borré `a.md` del disco y sus puntos siguen en
+Qdrant.** El prune corrió (`removed=0` porque `All()` no devolvió el registro),
+no encontró nada que borrar, y el archivo se fue de disco con su contenido
+indexado todavía adentro. Es el BUG-2 original, pero ahora **por archivo** en
+vez de para todo el índice.
+
+### Por qué importa
+
+El módulo se define a sí mismo como el plano de control del prune: *"Sin
+manifiesto no hay prune"*. Con un registro corrupto pasa lo contrario: hay
+manifiesto, y el archivo **no se puede ni reindexar ni borrar**. Queda
+colgado en Qdrant y el operador no tiene forma de limpiarlo salvo borrar el
+manifiesto entero — lo que tira por la borda los ids de **todos** los demás
+archivos (el problema que BUG-2 quería evitar).
+
+`AllWithCorrupt` reporta las claves ilegibles, y eso está bien como diagnóstico.
+Pero **no hay camino de reparación**: `Delete(rel)` sobre un registro corrupto
+**sí** funciona (borra por clave, sin mirar el valor) — verificado con
+`TestDeleteRepairsACorruptRecord` — pero ningún comando del producto lo llama.
+`argosctl` no tiene `manifest repair`; `db rm` borra la base entera.
+
+**Verificado:** con un valor inyectado crudo (`{not json`) bajo la clave
+`a.md`, la corrida de `ingest` acumula el error de `Get`, no reindexa el
+archivo, y tras borrarlo del disco sus puntos quedan en el store. La
+reparación por `Delete` está verificada por test.
+
+**Arreglo:** `Get` y `All` tienen que dar el **mismo** veredicto sobre un
+valor ilegible. Dos opciones, y la segunda es la que cierra el agujero:
+
+1. `Get` deja de fallar y devuelve `(FileState{}, false, nil)` — el archivo se
+   reindexa como si fuera nuevo y el `Put` pisa el registro corrupto. Se
+   arregla solo, sin intervención del operador. El precio: se pierde la
+   señalización de "esto estaba roto", que se puede recuperar con `slog.Warn`,
+   como ya hace `All()`.
+2. `Get` sigue fallando, pero `ingest` trata `ErrCorruptValue` como
+   "reindexá desde cero": borra el registro con `man.Delete(rel)` y sigue. Es
+   explícito y no pierde el aviso.
+
+Además, `All()` debería **contar** los registros saltados en el `Stats` de la
+corrida, para que `argosctl index` diga "1 registro ilegible" y no solo
+"1 archivo falló".
+
+---
+
+## BUG-8 — `Get` marca los errores de base como `ErrCorruptValue`
+
+**Severidad:** MEDIUM
+**Archivo:** `internal/manifest/manifest.go:91` (`Get`), el tipo en `manifest.go:20-24`
+**Estado:** ❌ **abierto** — introducido por `7767617`, el mismo commit que
+quiso hacer la distinción explícita.
+
+`7767617` agregó `ErrCorruptValue` con esta promesa escrita en el propio tipo:
+
+> ErrCorruptValue marks a record whose stored value cannot be decoded. It is
+> not a database failure: the database is fine, that one value is damaged.
+> The distinction matters because the first is repairable (delete that entry)
+> and the second is not.
+
+Y el comentario de `Get` promete lo mismo: *"that record is damaged, but the
+database is fine. The caller can tell the two apart with errors.Is."*
+
+El problema: `Get` envuelve **toda** falla del `View` con `ErrCorruptValue`,
+no solo la falla de `json.Unmarshal`:
+
+```go
+err := m.db.View(func(tx *bolt.Tx) error { ... })
+if err != nil {
+    return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
+}
+```
+
+El `err` de arriba puede ser un error de la base (base cerrada, disco lleno,
+archivo corrupto a nivel de página) y no un JSON inválido. En ese caso el
+error queda marcado como "el valor está corrupto, borrá la entrada", que es
+**justo la acción equivocada**: si la base está caída, la entrada está sanísima.
+
+Verificado sobre una base cerrada:
+
+```
+Get: err=manifest: get a.md: corrupt value: database not open | Is(ErrCorruptValue)=true
+All: err=manifest: all: database not open                   | Is(ErrCorruptValue)=false
+```
+
+`All` (que delega en `AllWithCorrupt`) **no** marca el error de base, solo el
+de valor. Los dos verbos del módulo dan respuestas distintas sobre la misma
+taxonomía, y el que tiene el comentario más fuerte es el que miente.
+
+**Por qué importa:** un llamador que use `errors.Is(err, ErrCorruptValue)`
+para decidir "esta entrada se puede borrar y seguir" — que es
+exactamente el uso que el tipo anuncia — va a **borrar una entrada sana** si
+lo que falló fue la base. Un `delete` de esa clase, con la base caída, es
+precisamente la operación que no se debería poder hacer.
+
+**Verificado:** `TestGetMarksDatabaseErrorsAsCorruptValue` (nuevo, en
+`manifest_regresion_test.go`): sobre una base cerrada, `Get` devuelve un error
+con `ErrCorruptValue`, mientras `All` devuelve el mismo error de base **sin**
+esa marca.
+
+**Arreglo:** separar los dos errores en `Get`. El `json.Unmarshal` va
+envuelto con `ErrCorruptValue`; el error del `View` sube pelado (o con otra
+marca propia, tipo `ErrDatabase`). Algo así:
+
+```go
+var st FileState
+var corrupt bool
+err := m.db.View(func(tx *bolt.Tx) error {
+    raw := tx.Bucket(bucket).Get([]byte(rel))
+    if raw == nil {
+        return nil
+    }
+    if err := json.Unmarshal(raw, &st); err != nil {
+        corrupt = true
+    }
+    return nil
+})
+if err != nil {
+    return FileState{}, false, fmt.Errorf("manifest: get %s: %w", rel, err)
+}
+if corrupt {
+    return FileState{}, false, fmt.Errorf("manifest: get %s: %w", rel, ErrCorruptValue)
+}
+```
+
+Ojo con un detalle: hoy `Get` devuelve `found=false` cuando el valor está
+corrupto, y el test `TestGetFailsOnCorruptValue` lo exige. Un valor ilegible
+**existe**, así que `found` debería ser `true`: "está, pero no lo puedo leer".
+`ingest` no usa `found` cuando hay error, así que no rompe nada cambiarlo, pero
+el contrato escrito dice `(FileState{}, false, nil)` si no existe y
+`(estado, true, nil)` si existe — el caso "existe pero está roto" no está
+documentado en ningún lado.
+
+---
+
+## BUG-9 — `All` devuelve el `rel` del valor, no la clave: el prune borra el archivo equivocado
+
+**Severidad:** HIGH
+**Archivos:** `internal/manifest/manifest.go:145` (`AllWithCorrupt`),
+`internal/ingest/ingest.go:343-370` (`prune`)
+**Estado:** ❌ **abierto**
+
+El manifiesto guarda el `rel` **dos veces**: en la clave del bucket y dentro
+del valor JSON. `Get` y `Delete` usan la **clave** (correcto: la clave es la
+identidad). Pero `AllWithCorrupt` devuelve el `rel` del **valor**:
+
+```go
+return tx.Bucket(bucket).ForEach(func(k, v []byte) error {
+    var st FileState
+    if err := json.Unmarshal(v, &st); err != nil {
+        corrupt = append(corrupt, string(k))
+        return nil
+    }
+    out = append(out, st)   // <- st.Rel viene del VALOR, k se descarta
+    return nil
+})
+```
+
+La clave `k` se usa solo para el camino de error. En el camino sano, la clave
+**se tira**. Y el `prune` de `ingest` usa ese `rel` devuelto para las dos
+decisiones que importan:
+
+```go
+for _, st := range all {
+    if present[st.Rel] {      // ¿está el archivo en disco?
+        continue
+    }
+    ids := ...st.Chunks...    // ids a borrar de Qdrant
+    store.DeleteByIDs(ctx, opts.Collection, ids)
+    man.Delete(st.Rel)        // clave a borrar del manifiesto
+}
+```
+
+Si el `rel` del **valor** no coincide con la **clave**, el prune razona sobre
+el archivo equivocado en las dos operaciones.
+
+### Escenario verificado
+
+Con `a.md` en disco y su registro sano (key `a.md`, valor `rel: "a.md"`), se
+corrompe **solo el `rel` dentro del valor**, dejando intactos el hash, el
+mtime, el size, el modelo y los ids. Es exactamente lo que hace un bit rot
+dentro de una página de datos — el escenario de BUG-4.
+
+```
+registro sano: rel="a.md" mtime=1795120844 size=25 model="m" ids=1
+2a corrida: removed=1 errors=[]
+puntos despues: map[]
+=> a.md sigue en disco; sus puntos en el indice: 0
+3a corrida: removed=1 errors=[] puntos=map[]
+la entrada de a.md sigue viva con rel="z.md" known=true
+```
+
+Qué pasó, corrida por corrida:
+
+1. `indexFile` hace `man.Get("a.md")` → lo encuentra (la clave está bien) →
+   mtime, size y modelo coinciden → **lo salta**. No lo reindexa.
+2. `prune` recibe `st.Rel == "z.md"`. `present["z.md"]` es falso (ese archivo
+   no existe) → cree que `z.md` fue borrado → llama a `DeleteByIDs` con los
+   ids de **`a.md`** → **borra del índice el contenido de un archivo que sigue
+   en disco**.
+3. `man.Delete("z.md")` no borra nada: la clave real es `a.md`. La entrada
+   sobrevive con el `rel` equivocado.
+
+Y la corrida 3 repite exactamente lo mismo: `removed=1`, puntos `map[]`. El
+contenido de `a.md` está **irrecuperablemente fuera del índice** y el
+manifiesto sigue diciendo que `a.md` está indexado y sano.
+
+### Por qué importa
+
+Es la misma clase de daño que BUG-3 (renombrar un archivo borra su contenido
+del índice), pero **no lo detecta nadie**: BUG-3 lo arregló `ingest` borrando
+por id de chunk en vez de por `file_hash`. Este lo reintroduce por otro lado,
+y el síntoma es peor — en BUG-3 el archivo renombrado se reindexaba con ids
+nuevos; acá el archivo **no se reindexa nunca más**, porque el `Get` por clave
+sigue devolviendo el registro sano y el `skip` por mtime/size/modelo lo deja
+fuera para siempre.
+
+Y es silencioso: `stats.Errors` está vacío, `removed` dice 1 (un archivo
+"borrado" que en realidad sigue ahí), y la corrida termina con código 0.
+
+**Verificado:** end-to-end contra `ingest` con `fakeStore`, inyectando el `rel`
+corrupto por la vía cruda (el mismo mecanismo que el BUG-4 documenta). El
+contenido de `a.md` desaparece del índice y no vuelve.
+
+**Arreglo:** `All` tiene que devolver la **clave**, que es la identidad, no el
+`rel` duplicado del valor. La opción mínima y de menor riesgo: en
+`AllWithCorrupt`, sobreescribir `st.Rel = string(k)` antes de agregarla a
+`out`. Con eso, el `rel` que ve el prune es siempre el que dice la clave, y la
+divergencia entre los dos se vuelve detectable en vez de silenciosa.
+
+Si además se quiere que la corrupción sea **visible** en vez de solo
+inofensiva: `AllWithCorrupt` podría reportar como "corrupt" (o como una
+categoría nueva, "divergente") los registros cuyo `st.Rel` del valor no
+coincide con la clave. Eso convierte un bug de datos en una advertencia.
+
+---
+
+## BUG-10 — Un valor JSON válido pero vacío pasa como registro sano
+
+**Severidad:** MEDIUM
+**Archivo:** `internal/manifest/manifest.go:141` (`AllWithCorrupt`),
+`internal/manifest/manifest.go:97-108` (`Put`)
+**Estado:** ❌ **abierto**
+
+`AllWithCorrupt` considera corrupto a un valor que **no decodifica**. Pero hay
+valores que decodifican sin error y **no describen ningún archivo**:
+
+- `null` → `json.Unmarshal` lo acepta y deja el `FileState` en su valor cero.
+- `{}` → lo acepta, y deja todo en cero.
+- `{"rel":"a.md"}` → decodifica, pero sin `hash` ni `chunks`.
+
+El caso `null` es el más interesante: es **JSON válido**, así que cualquier
+validador de JSON lo acepta, y `json.Unmarshal([]byte("null"), &st)` no da
+error. El resultado es un `FileState` completamente vacío con `Rel == ""`.
+
+Verificado:
+
+```
+AllWithCorrupt -> n=1 corrupt=[] err=<nil>
+  entrada sana con Rel="" Chunks=0 Hash=""
+```
+
+### Por qué importa
+
+Un registro sano con `rel` vacío es un **fantasma**: no corresponde a ningún
+archivo, pero el prune lo trata como un archivo que fue borrado.
+
+Lo que hace el prune con él (`ingest.go:343-370`):
+
+- `present[""]` es falso → lo toma como "este archivo ya no está".
+- `st.Chunks` está vacío → cae al fallback `DeleteByPayload(collection, "file_hash", st.Hash)` con `st.Hash == ""` → **un filtro de Qdrant por `file_hash == ""`**. No borra nada útil y es una consulta con un valor vacío que no debería mandarse nunca.
+- `man.Delete("")` → **no borra nada**. En bbolt, `Delete` con clave vacía hace un `seek` y el `bytes.Equal(key, k)` falla → sale `nil` sin borrar. Verificado: el registro fantasma sigue vivo después de `Delete("")`.
+
+O sea: el fantasma **no se puede borrar con la API**, porque la API borra por
+clave y la clave no la conoce nadie — `All` devolvió un `Rel` vacío, y el
+`ForEach` de `AllWithCorrupt` no lo expone.
+
+Y el `removed` del prune lo cuenta como borrado **en cada corrida**, para
+siempre. Reproducido:
+
+```
+corrida 1: removed=1 (phantom incluidos) puntos=1
+corrida 2: removed=1 (phantom incluidos) puntos=1
+corrida 3: removed=1 (phantom incluidos) puntos=1
+=> la entrada fantasma sigue viva: true
+```
+
+Un `removed=1` fantasma en cada corrida: el operador ve "1 borrado" en cada
+`argosctl index` y no hay forma de saber qué es ni de hacerlo desaparecer.
+
+**Verificado:** `TestEmptyJSONValueIsReportedAsAHealthyRecord` (nuevo, en
+`manifest_regresion_test.go`) para la parte del manifiesto; la del prune
+(`removed` inflado en cada corrida) con una sonda end-to-end contra `ingest`.
+
+**Arreglo:** `AllWithCorrupt` tiene que validar la **forma** del registro, no
+solo que decodifique. Un `FileState` con `Rel == ""` no es un archivo: es un
+registro roto, y debería ir a la lista de corruptos (que ya existe, con la
+clave — que sí se conoce). Con eso, el `prune` lo ignora, el operador lo ve en
+`AllWithCorrupt`, y `Delete(clave)` sí lo puede borrar.
+
+Como defensa de fondo, `Put` podría rechazar un `FileState` con `Rel` vacío
+— pero hoy `Put` ya falla con `key required` de bbolt por eso, así que el
+fantasma solo puede entrar por la vía cruda.
+
+---
+
+## BUG-11 — El mensaje de `Open` culpa a "otro proceso" cuando el archivo no es una base
+
+**Severidad:** LOW
+**Archivo:** `internal/manifest/manifest.go:58`
+**Estado:** ❌ **abierto** — introducido por `7767617` (el arreglo de BUG-6)
+
+`7767617` cambió el mensaje de `Open`:
+
+```go
+return nil, fmt.Errorf("manifest: open %s: %w (otro proceso puede tenerlo abierto)", path, err)
+```
+
+El sufijo se agrega **a cualquier error**, no solo al `timeout` del lock. Con
+un archivo que no es una base bbolt:
+
+```
+manifest: open /…/manifest.db: invalid database (otro proceso puede tenerlo abierto)
+```
+
+El mensaje dice dos cosas y las dos son falsas: el archivo no lo tiene ningún
+proceso abierto —está corrupto— y "otro proceso puede tenerlo abierto"
+invita al operador a buscar un proceso fantasma que no existe. Lo mismo con un
+archivo de solo lectura:
+
+```
+manifest: open /…/manifest.db: open /…: permission denied (otro proceso puede tenerlo abierto)
+```
+
+Ahí el sufijo es directamente engañoso: el problema es el permiso, no el lock.
+
+**Verificado:** `TestOpenBlamesAnotherProcessOnEveryError` (nuevo, en
+`manifest_regresion_test.go`): un archivo basura produce un error que contiene
+"invalid database" **y** "otro proceso".
+
+**Por qué importa:** es LOW, pero el mensaje de error es la primera pantalla
+que ve el operador cuando algo no arranca. Un sufijo que culpa al proceso
+ equivocado manda a la persona a buscar en el lugar equivocado. El test de
+`7767617` (`TestOpenSaysWhenAnotherProcessHoldsTheManifest`) sigue pasando:
+el caso del lock sí dice lo que tiene que decir.
+
+**Arreglo:** agregar el sufijo solo cuando el error es el del lock. bbolt
+devuelve `ErrTimeout` para eso:
+
+```go
+if errors.Is(err, bolt.ErrTimeout) {
+    return nil, fmt.Errorf("manifest: open %s: %w (otro proceso puede tenerlo abierto)", path, err)
+}
+return nil, fmt.Errorf("manifest: open %s: %w", path, err)
+```
+
+---
+
+## BUG-12 — Puntos en Qdrant que el manifiesto nunca nombra (orden, no atomicidad)
+
+**Severidad:** MEDIUM
+**Archivos:** `internal/ingest/ingest.go:272` (upsert), `internal/ingest/ingest.go:299` (`man.Put`),
+`internal/manifest/manifest.go:97-108` (`Put`)
+**Estado:** ❌ **abierto** — es un problema de **orden**, no de atomicidad. El
+manifiesto en sí es atómico; lo que no es atómico es la pareja Qdrant+manifiesto.
+
+Este no es un bug de `internal/manifest` propiamente dicho, pero es el
+contrato que el módulo tiene con `ingest`, así que va acá.
+
+El pipeline indexa en este orden:
+
+1. `upsertBatches` → los puntos nuevos están en Qdrant.
+2. `DeleteByIDs(stale)` → los viejos se borran.
+3. `man.Put(state)` → el manifiesto registra los ids nuevos.
+
+Si el proceso muere entre el 1 y el 3, Qdrant tiene los puntos nuevos y el
+manifiesto tiene los ids viejos. El `Put` es atómico (una transacción de
+bbolt), pero **el par de operaciones no lo es**, y no puede serlo: son dos
+sistemas distintos.
+
+Verificado con una sonda que reproduce la muerte:
+
+```
+v1: puntos=1 ids en manifiesto=1
+v2: puntos=3 ids en manifiesto=3
+manifiesto restaurado a v1 (1 ids); Qdrant tiene 3 puntos de v2
+corrida posterior: removed=1 errors=[]
+puntos que quedan: 3 (los de v2, que el manifiesto nunca nombro)
+```
+
+Los 3 puntos de v2 quedan en Qdrant y **el manifiesto no los nombra**: el
+prune solo puede borrar por id, y el id de v2 no está en ninguna parte. Si el
+archivo se borra del disco después, no hay handle para ellos.
+
+**Por qué importa:** es la misma categoría que los otros: puntos huérfanos
+permanentes. La diferencia es que acá la ventana es de milisegundos y no
+requiere corrupción — solo un `SIGKILL` en el momento justo.
+
+**Verificado:** con sonda end-to-end (upsert de v2, manifiesto restaurado a v1,
+archivo borrado del disco): los 3 puntos de v2 sobreviven al prune.
+
+**Arreglo:** el `Put` del manifiesto debería ir **antes** del `DeleteByIDs`, y
+el `DeleteByIDs` debería ser el último paso. Así, en cualquier corte, el
+manifiesto conoce al menos tantos ids como hay en Qdrant, y el prune puede
+limpiar. El riesgo de este orden es el que el propio README ya menciona (perder
+el contenido si falla el upsert), pero ese riesgo es del lado de Qdrant y se
+puede cubrir con el `Full`/`reindex` explícito, mientras que el de este lado es
+irrecuperable.
+
+Alternativa más robusta: un **journal** en el manifiesto (una entrada
+`pending` con los ids nuevos antes del upsert) que `ingest` consulte al
+arrancar para reconciliar. Es más trabajo; el reordenamiento simple cubre el
+caso común.
+
+---
+## BUG-13 — El README describe un contrato que el código ya no tiene
+
+**Severidad:** LOW (documentación, no ejecución)
+**Archivo:** `internal/manifest/README.md`
+**Estado:** ❌ **abierto** — introducido por `7767617`
+
+El README del módulo es la documentación de su contrato. Después de `7767617`
+ese contrato **cambió** y el README quedó describiendo el anterior. Son tres
+afirmaciones que hoy son falsas y una lista de referencias que ya no apuntan
+donde dicen.
+
+### Afirmaciones falsas
+
+1. **Línea 68** — la tabla de la API dice:
+
+   > `All()` | Todos los registros, **ordenados por clave** (byte a byte)
+
+   Hoy `All()` devuelve **todos los registros legibles**: los ilegibles se
+   saltean y se loguean. "Todos" ya no es cierto, y es justo el cambio que
+   unsettle todo lo demás de esta revisión.
+
+2. **Líneas 76-77** — la lista de "Cuatro detalles que no son obvios" dice:
+
+   > 3. **`Get` y `All` devuelven error** si el valor guardado no es JSON
+   >    válido, envuelto como `manifest: get <rel>: …` y `manifest: all: …`.
+
+   Hoy **`All` no devuelve ese error**: lo saltea y lo reporta en
+   `AllWithCorrupt`. Y `Get` sí falla, pero con un error **distinto**: el de
+   la base y el del valor no se distinguen (BUG-8). El README describe el
+   contrato viejo en las dos puntas.
+
+3. **Líneas 166-167** — dice:
+
+   > `ingest.Run` **falla entero** si `man.Get` o `man.All` devuelven error.
+   > Un solo valor corrupto en el bucket hace que el indexado entero no pueda
+   > arrancar: ver BUG-2.
+
+   Ninguna de las dos partes es cierta hoy. `All` no falla (se saltea). Y un
+   error de `Get` **no** hace fallar la corrida entera: `ingest.Run` lo acumula
+   en `stats.Errors` y sigue con los demás archivos; lo que sale con código
+   ≠ 0 es el `argosctl index`, al final, con `"%d archivos fallaron"`. La
+   consecuencia real de un valor corrupto es la de BUG-7: **un** archivo
+   muerto, no el indexado entero.
+
+### Referencias de línea desfasadas
+
+`7767617` agregó 36 líneas a `manifest.go` (117 → 153). Todas las referencias
+`manifest.go:N` del README quedaron corridas:
+
+| README dice | Real | Qué es |
+|---|---|---|
+| `manifest.go:43` (línea 56) | `manifest.go:51` | `os.MkdirAll` en `Open` |
+| `manifest.go:41` (línea 63) | `manifest.go:49` | `Open` |
+| `manifest.go:62` (línea 64) | `manifest.go:72` | `Close` |
+| `manifest.go:65` (línea 65) | `manifest.go:79` | `Get` |
+| `manifest.go:83` (línea 66) | `manifest.go:97` | `Put` |
+| `manifest.go:94` (línea 67) | `manifest.go:111` | `Delete` |
+| `manifest.go:101` (línea 68) | `manifest.go:121` | `All` |
+| `manifest.go:46` (línea 113) | `manifest.go:54` | `bolt.Open` |
+
+Además, la línea 7 dice que `manifest.go` tiene **117 líneas**: tiene 153.
+
+### La lista de "Bugs conocidos" numera distinto que el `bugs.md`
+
+Las líneas 179-183 del README dicen:
+
+> Los relevantes: BUG-1 (renombrar un archivo borra su contenido del índice),
+> BUG-2 (un valor corrupto rompe todo el indexado), BUG-3 (un `Put` sin
+> `Chunks` borra la lista de ids y deja puntos huérfanos).
+
+En el `bugs.md`, el **BUG-1** es el `Put` sin `Chunks`, el **BUG-2** es el valor
+corrupto y el **BUG-3** es el rename. El README y el `bugs.md` numeran los
+bugs distinto, así que "BUG-1" significa dos cosas diferentes según el archivo
+donde se lea.
+
+**Verificado:** por lectura del código y contraste con los números de línea
+reales de `manifest.go` (153 líneas) y con el comportamiento medido en los
+tests de esta revisión.
+
+**Arreglo:** actualizar el README con el contrato actual. En concreto:
+
+- La fila de `All()` en la tabla de la API: "Todos los registros **legibles**,
+  ordenados por clave (byte a byte). Los ilegibles se saltean, se loguean y
+  `AllWithCorrupt()` los devuelve aparte".
+- El punto 3 de los "cuatro detalles": separar `Get` (falla, y con qué error)
+  de `All` (no falla) — y mientras BUG-8 esté abierto, no prometer que la
+  distinción sea posible.
+- El párrafo de la relación con `ingest`: decir qué pasa de verdad con un
+  valor ilegible (un archivo muerto, ver BUG-7), no que el indexado entero no
+  puede arrancar.
+- Las referencias `manifest.go:N` y el conteo de líneas.
+- La lista de "Bugs conocidos", para que use la misma numeración que el
+  `bugs.md`.
+
+---
+
 ## Resumen
 
 | # | Severidad | Dónde | Qué pasa |
@@ -297,10 +972,21 @@ para fallar de inmediato y que el llamador decida.
 | BUG-4 | MEDIUM | `manifest.go:46` | Las páginas de datos no tienen checksum: la corrupción es silenciosa |
 | BUG-5 | LOW | `manifest.go:88` | `Put`/`Delete` devuelven errores sin el prefijo `manifest:` |
 | BUG-6 | LOW | `manifest.go:46` | El lock de 5 s falla con `timeout`, sin decir que hay otro proceso |
+| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo muerto: no se reindexa ni se puede prunear |
+| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue` |
+| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343` | `All` devuelve el `rel` del valor, no la clave: el prune borra el equivocado |
+| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON vacío (`null`, `{}`) pasa como registro sano y no se puede borrar |
+| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" en errores que no son del lock |
+| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert y el `Put`: puntos que el manifiesto nunca nombra |
+| BUG-13 | LOW | `README.md` | El README describe el contrato anterior a `7767617`: tres afirmaciones falsas y las referencias de línea corridas |
 
-**Los tres HIGH tienen la misma raíz:** el manifiesto es la única fuente de los
+**Los HIGH tienen la misma raíz:** el manifiesto es la única fuente de los
 ids de chunks, y todo lo que lo degrade —un `Put` incompleto, un byte corrupto,
-un rename— produce puntos huérfanos en Qdrant que nadie puede borrar después.
+un rename, un registro ilegible, un `rel` que no es la clave— produce puntos
+huérfanos en Qdrant que nadie puede borrar después.
+
+BUG-1 a BUG-6 son de la revisión del 2026-11-18. BUG-7 a BUG-13 son de la
+**revisión de regresión del 2026-11-19**, más arriba.
 
 ## Refactors que no se hicieron
 
