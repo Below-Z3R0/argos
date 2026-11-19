@@ -4,7 +4,8 @@
 
 | Archivo | Qué es | Cuándo corre | Resultado |
 |---|---|---|---|
-| `store_contract_test.go` | Contrato contra un Qdrant falso en proceso | Siempre | 22 tests, todos pasan |
+| `store_contract_test.go` | Contrato contra un Qdrant falso en proceso | Siempre | 29 tests, todos pasan |
+| `store_regresion_test.go` | Comportamiento actual de los hallazgos de `bugs.md` | Siempre | 5 tests, todos pasan |
 | `store_test.go` | Integración contra Qdrant real | Solo con `QDRANT_HOST` | 4 tests, skipean sin la env |
 
 ```
@@ -79,6 +80,21 @@ probar que los errores del servidor llegan al caller envueltos.
 | `TestHealthDoesNotNeedACollection` | Health funciona sin ninguna colección |
 | `TestErrorsPropagate` | Un error del servidor llega al caller y conserva la causa |
 
+### `store_regresion_test.go`
+
+Tests que documentan el **comportamiento actual** de los hallazgos de la revisión de regresión del
+2026-11-19. Cada uno afirma el bug, no el comportamiento deseado: cuando el bug se arregle, el
+test tiene que cambiar. Los que necesitan un servidor con otro esquema de vectores levantan su
+propio `grpc.Server` en el test.
+
+| Test | Qué fija |
+|---|---|
+| `TestCollectionDimExistingCollectionWithOtherVectorNameIsNotFound` | Una colección que existe con el vector `text` se reporta como `ErrCollectionNotFound`. El sentinel dice "no existe" y el mensaje dice "no tiene dense vector" |
+| `TestEnsureCollectionWithOtherVectorNameNamesTheRealVector` | `EnsureCollection` llama "old unnamed schema" a una colección que sí usa vectores con nombre |
+| `TestUpsertPanicsOnUnsupportedPayloadType` | `Upsert` hace panic con un tipo de payload que Qdrant no codifica, en vez de devolver error |
+| `TestFilterForCannotExpressIntegerFields` | `filterFor` solo arma matches de keyword, así que `mtime` (índice entero) nunca matchea |
+| `TestPayloadOfDropsNonStringListItems` | `payloadOf` devuelve vacía una lista de números |
+
 ### `store_test.go` (integración, requiere `QDRANT_HOST`)
 
 | Test | Qué fija |
@@ -101,7 +117,8 @@ Cada test crea una colección con nombre único (`test_<timestamp>`) y la borra 
 | Hueco | Por qué importa | Prioridad |
 |---|---|---|
 | Snapshots (`snapshots.go`) | Sin cobertura. Es el camino de backup y restore | MEDIA |
-| `payloadOf` con tipos mixtos | El comentario dice que conserva los tipos; no hay test que lo fije | MEDIA |
+| `payloadOf` con tipos mixtos | Cubierto parcialmente por `store_regresion_test.go`; falta el caso datetime/bytes | MEDIA |
+| Ids de punto contra el servidor real | El falso acepta los ids que el servidor rechaza (`Unable to parse UUID`). Ningún test del Store usa un id no-UUID contra Qdrant real | MEDIA |
 | `DeleteCollection` con `NotFound` real | El caso está cubierto contra el falso, no contra el servidor | BAJA |
 | Filtros con listas | `matchesFilter` soporta `ListValue`, pero ningún test del Store lo ejercita | BAJA |
 | `SearchHybrid` con RRF real | El falso devuelve los hits predefinidos; la fusión RRF nunca se verifica de verdad | ALTA |
