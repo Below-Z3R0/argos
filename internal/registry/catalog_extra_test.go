@@ -133,13 +133,19 @@ func TestLoadFileMissing(t *testing.T) {
 }
 
 func TestLoadFileInvalidYAML(t *testing.T) {
+	// BUG-1: invalid YAML in the user file is not fatal. The embedded
+	// catalogue is served and the file is ignored with a warning.
 	path := writeUserCatalog(t, "models: [unterminated\n")
-	_, err := LoadFile(path)
-	if err == nil {
-		t.Fatal("expected an error for invalid YAML")
+	base, err := Load()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "parse "+path) {
-		t.Fatalf("the error should name the file, got %v", err)
+	got, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("invalid YAML must not fail the load: %v", err)
+	}
+	if len(got.Models) != len(base.Models) {
+		t.Fatalf("expected the embedded catalogue (%d models), got %d", len(base.Models), len(got.Models))
 	}
 }
 
@@ -370,9 +376,9 @@ models:
 	}
 }
 
-func TestLoadFileInvalidEntryFailsTheWholeLoad(t *testing.T) {
-	// A user entry without a name is invalid; the load must fail rather than
-	// silently drop the entry.
+func TestLoadFileInvalidEntryFallsBackToEmbedded(t *testing.T) {
+	// BUG-1: a user entry without a name is invalid, so the whole user file
+	// is ignored (all or nothing) and the embedded catalogue is served.
 	path := writeUserCatalog(t, `
 models:
   - id: nameless
@@ -382,16 +388,22 @@ models:
       - url: https://example.com/a.onnx
         dest: model.onnx
 `)
-	_, err := LoadFile(path)
-	if err == nil {
-		t.Fatal("expected a validation error for an entry without a name")
+	base, err := Load()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "nameless") {
-		t.Fatalf("the error should name the offending model, got %v", err)
+	got, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("an invalid user entry must not fail the load: %v", err)
+	}
+	if len(got.Models) != len(base.Models) {
+		t.Fatalf("expected the embedded catalogue (%d models), got %d", len(base.Models), len(got.Models))
 	}
 }
 
-func TestLoadFileUnknownTaskIsRejected(t *testing.T) {
+func TestLoadFileUnknownTaskFallsBackToEmbedded(t *testing.T) {
+	// BUG-1: an unknown task is invalid, so the user file is ignored and the
+	// embedded catalogue is served.
 	path := writeUserCatalog(t, `
 models:
   - id: weird
@@ -402,12 +414,16 @@ models:
       - url: https://example.com/a.onnx
         dest: model.onnx
 `)
-	_, err := LoadFile(path)
-	if err == nil {
-		t.Fatal("expected an error for an unknown task")
+	base, err := Load()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "unknown task") {
-		t.Fatalf("unexpected error: %v", err)
+	got, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("an unknown task must not fail the load: %v", err)
+	}
+	if len(got.Models) != len(base.Models) {
+		t.Fatalf("expected the embedded catalogue (%d models), got %d", len(base.Models), len(got.Models))
 	}
 }
 
