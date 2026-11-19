@@ -706,14 +706,25 @@ func TestVerifyDetectsMissingArtifact(t *testing.T) {
 	}
 }
 
-func TestVerifySkipsFilesWithoutPin(t *testing.T) {
+// TestVerifyReportsFilesWithoutPin pins BUG-4: a file without a pin in the
+// catalogue cannot be verified. Verify used to skip it in silence and report
+// the model as intact.
+func TestVerifyReportsFilesWithoutPin(t *testing.T) {
 	s := New(t.TempDir())
 	m := installModel(t, s, "weights")
+	dir, _ := s.Dir(m.Task, m.ID)
+	if err := os.WriteFile(filepath.Join(dir, "tokenizer.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	files := append([]registry.File{}, m.Files...)
 	files = append(files, registry.File{Dest: "tokenizer.json", SHA256: ""})
 
-	if err := s.Verify(m.Task, m.ID, files); err != nil {
-		t.Fatalf("a file without a pin must be skipped, got %v", err)
+	err := s.Verify(m.Task, m.ID, files)
+	if err == nil {
+		t.Fatal("a file without a pin must not be skipped silently")
+	}
+	if !strings.Contains(err.Error(), "tokenizer.json") {
+		t.Fatalf("error = %v, want it to name tokenizer.json", err)
 	}
 }
 
