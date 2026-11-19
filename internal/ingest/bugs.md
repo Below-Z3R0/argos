@@ -387,7 +387,9 @@ dejar el manifiesto de esos archivos marcado para reindexar.
 ## BUG-12 — El prune borra los archivos que no están en la lista que recibió `Run`
 
 **Severidad:** HIGH
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Estado:** ✅ **arreglado** — commit `fix(ingest): no podar cuando la lista de entrada es
+parcial` (el hash exacto va en el mensaje del commit). `Options.Partial` + prune salteado
+cuando la lista no es el corpus entero.
 **Dónde:** `internal/ingest/ingest.go:110-112` (`present`) y `internal/ingest/ingest.go:343-346`
 (`prune`)
 
@@ -439,7 +441,7 @@ Es la misma clase de bug que BUG-5 (arreglado): el prune usaba la identidad equi
 archivo. BUG-5 usaba el **hash del contenido**; BUG-12 usa la **lista de entrada** en vez del
 **disco**. Los dos hacen que el prune borre lo que no debe.
 
-### Cómo se verifica
+### Cómo se reproducía
 
 `TestPruneDeletesFilesMissingFromTheList` (`ingest_regresion_test.go`):
 
@@ -462,6 +464,44 @@ posibles:
 - **El prune consulta el disco**: en vez de confiar en la lista, el indexador averigua si el
   archivo sigue existiendo (basta con un `os.Stat` por entrada del manifiesto). Es lo correcto,
   pero cuesta una syscall por archivo eliminado — que son pocos.
+
+### El arreglo
+
+Se eligió la primera salida, con el nombre `Partial`:
+
+```go
+// Partial marks a list that is not the whole corpus (--path, --limit or
+// custom filters). The prune is skipped: anything absent from a partial
+// list is still on disk.
+Partial bool
+```
+
+- **Default `false`**: el prune completo no cambia de comportamiento. Quien no pide una corrida
+  parcial obtiene la poda de siempre.
+- En `Run`, el prune corre sólo cuando `!opts.Partial`.
+- En `cmd/argosctl`, `Partial: true` cuando se usó `--path`, `--limit`, o cuando los filtros
+  (`--include`, `--exclude`, `--exclude-dir`) difieren de los de la config. Un `--db` **no** es
+  parcial: el manifiesto es por base, y la base entera es el corpus.
+
+Lo que queda como contrato del llamador: `Run` no puede saber si la lista que recibió es el
+corpus entero. `Partial` lo dice. Un llamador que recorta la lista y no pone `Partial` sigue
+borrando del índice lo que le falta — por eso el flag es explícito y no se deduce.
+
+### Cómo se verifica
+
+`internal/ingest/ingest_partial_test.go`:
+
+- `TestPruneKeepsTheFilesMissingFromTheList` — indexa `a.md` y `sub/b.md`, después corre con
+  **sólo** `a.md` en la lista y `Partial: true` (lo que hace `--path a.md`). `sub/b.md`
+  conserva sus puntos y su entrada del manifiesto, y `stats.Removed == 0`.
+- `TestPruneKeepsTheIndexWhenTheListIsEmpty` — el extremo: una lista parcial vacía deja el
+  store y el manifiesto como estaban.
+- `TestCompleteIndexStillPrunesFilesThatLeftTheDisk` — `Partial: false` con la lista completa
+  **sí** borra el archivo que ya no está en disco. El prune completo no se perdió.
+
+Los dos tests que documentaban el bug (`TestPruneDeletesFilesMissingFromTheList` y
+`TestPruneWipesEverythingWhenTheListIsEmpty`, en `ingest_regresion_test.go`) se invirtieron y
+se movieron al archivo nuevo.
 
 ---
 

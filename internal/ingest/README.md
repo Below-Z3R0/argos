@@ -4,11 +4,11 @@
 > `store/qdrant`, `manifest`, `vault`) son piezas independientes con contratos angostos, y eso es
 > lo que permite probar la lógica de diff **sin modelo y sin base vectorial**.
 
-- **Archivos:** `ingest.go` (401 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (929),
-  `ingest_prune_test.go` (165), `ingest_regresion_test.go`.
+- **Archivos:** `ingest.go` (412 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (929),
+  `ingest_prune_test.go` (165), `ingest_regresion_test.go` (296), `ingest_partial_test.go` (124).
 - **Cobertura:** ver `tests.md`.
-- **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-8 a BUG-16 (BUG-12 a BUG-16 son de la
-  revisión de regresión del 2026-11-19).
+- **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-8 a BUG-11 y BUG-13 a BUG-16 (BUG-13 a
+  BUG-16 son de la revisión de regresión del 2026-11-19). BUG-12 está arreglado.
 
 ---
 
@@ -38,7 +38,8 @@ vault.Walk ──▶ Run
                     12. manifest.Put               → guarda el estado nuevo
                 │
                 └─ prune: borra del store los archivos del manifiesto que no vinieron
-                    en la lista (BUG-12: la lista, no el disco)
+                    en la lista — sólo si la lista es el corpus entero
+                    (Options.Partial lo saltea)
 ```
 
 Dos invariantes de orden, ambas en comentarios del código y **fijadas por tests**:
@@ -178,9 +179,10 @@ El prune borra en dos pasos, y el orden importa: primero el store, después `man
 estado local). Si el primero falla, el archivo sigue en el manifiesto y se reintenta en la
 próxima corrida.
 
-**Ojo:** `present` es la lista que recibió `Run`, no el disco. El CLI recorta esa lista con
-`--path` y `--limit`, así que una indexación parcial **borra del índice todo lo demás** — es
-**BUG-12 (HIGH)**, ver `bugs.md`.
+**Ojo:** `present` es la lista que recibió `Run`, no el disco. Por eso el prune sólo es válido
+cuando esa lista es el corpus entero. `Options.Partial` lo dice: cuando está en `true`, el prune
+**no corre** (lo que hace `argosctl index --path` / `--limit` / con filtros). El default es
+`false`: el prune completo no cambia — **BUG-12 (HIGH)**, arreglado, ver `bugs.md`.
 
 Con `--dry-run` el prune **cuenta** pero no borra: `removed++` sin tocar el store ni el manifiesto.
 
