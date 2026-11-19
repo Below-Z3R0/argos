@@ -1,7 +1,6 @@
 package parse
 
 import (
-	"archive/zip"
 	"context"
 	"os"
 	"os/exec"
@@ -60,29 +59,9 @@ func TestHTMLHeadings(t *testing.T) {
 
 func writeDOCX(t *testing.T, body string) string {
 	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "doc.docx")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zw := zip.NewWriter(f)
-	for name, content := range map[string]string{
+	return writeDOCXFiles(t, map[string]string{
 		"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` + body + `</w:body></w:document>`,
-	} {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(content)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	return path
+	})
 }
 
 func TestDOCXHeadings(t *testing.T) {
@@ -107,23 +86,9 @@ func TestDOCXHeadings(t *testing.T) {
 
 func writeEPUB(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "libro.epub")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zw := zip.NewWriter(f)
-	w, err := zw.Create("OEBPS/chap1.xhtml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Write([]byte(`<html><body><h1>Capítulo</h1><p>Texto.</p></body></html>`))
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	return path
+	return writeEPUBFiles(t, map[string]string{
+		"OEBPS/chap1.xhtml": `<html><body><h1>Capítulo</h1><p>Texto.</p></body></html>`,
+	})
 }
 
 func TestEPUBChapter(t *testing.T) {
