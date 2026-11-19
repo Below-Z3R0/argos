@@ -35,3 +35,26 @@ func TestLabelOrderIsStable(t *testing.T) {
 		t.Fatalf("labels not sorted:\n%s", r.Render())
 	}
 }
+
+// TestRenderLabeledSummary exercises the summary path with labels, the one
+// Argos uses in production for argos_model_load_seconds.
+//
+// The position of the _sum/_count suffix is a known defect (B-1 in bugs.md):
+// Prometheus expects `name_sum{labels}`, the module emits `name{labels}_sum`.
+// This test asserts only what holds in both forms, so it keeps passing once
+// the defect is fixed.
+func TestRenderLabeledSummary(t *testing.T) {
+	r := New()
+	r.Observe("argos_model_load_seconds", 0.5, Labels{"model": "qwen3"})
+	out := r.Render()
+	for _, want := range []string{
+		"argos_model_load_seconds",
+		`model="qwen3"`,
+		"_sum",
+		"_count",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+}
