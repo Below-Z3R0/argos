@@ -1,0 +1,331 @@
+# `internal/ingest` — el indexador
+
+> El único paquete que conoce **el orden** del pipeline. Los demás (`parse`, `chunk`, `embed`,
+> `store/qdrant`, `manifest`, `vault`) son piezas independientes con contratos angostos, y eso es
+> lo que permite probar la lógica de diff **sin modelo y sin base vectorial**.
+
+- **Archivos:** `ingest.go` (372 líneas), `ingest_test.go` (273 líneas).
+- **Cobertura:** ver `tests.md`.
+- **Errores conocidos:** ver `bugs.md` (BUG-5: el prune borra por `file_hash`).
+
+---
+
+## 1. Qué hace
+
+`Run` recibe **la lista de archivos ya filtrada** (la produce `vault.Walk`) y deja cada archivo
+del vault representado como *puntos* dentro de una colección de Qdrant. El orden importa y es
+fijo:
+
+```
+vault.Walk ──▶ Run
+                │
+                ├─ EnsureCollection (+ EnsurePayloadIndexes si la colección es nueva)
+                │
+                └─ por cada archivo (secuencial):
+                     1. manifest.Get(rel)          → estado previo
+                     2. ¿skip rápido?              → mtime + size + modelo
+                     3. vault.Hash(path)          → hash del contenido
+                     4. ¿skip real?                → hash + modelo
+                     5. parse.Registry.Parse       → parse.Document
+                     6. layout (docling) opcional  → reemplaza el documento
+                     7. chunk.Splitter.Split        → []chunk.Chunk
+                     8. diff de chunks             → toEmbed / reused / stale
+                     9. embedder.EmbedPassages     → vectores
+                    10. upsertBatches              → upsert a Qdrant
+                    11. DeleteByIDs(stale)         → borra los chunks que ya no existen
+                    12. manifest.Put               → guarda el estado nuevo
+                │
+                └─ prune: borra del store los archivos que ya no están en disco
+```
+
+Dos invariantes de orden, ambas en comentarios del código y **fijadas por tests**:
+
+- **El upsert va antes que el delete.** Si el embed falla, el archivo conserva sus puntos viejos
+  en vez de perderlos. `ingest.go:257` (upsert) → `ingest.go:266` (delete).
+- **El prune corre al final**, después de todos los archivos, no en paralelo ni por archivo.
+
+### Contratos con el resto
+
+El paquete define las interfaces mínimas que necesita (`ingest.go:26-39`). Nada de Qdrant ni de
+ORTONNX aparece en las firmas: por eso los tests usan un store en memoria y un embedder falso.
+
+```go
+type Embedder interface {
+    Name() string
+    Dim() int
+    EmbedPassages(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+type Store interface {
+    EnsureCollection(ctx context.Context, name string, dim int, quantization string) (created bool, err error)
+    EnsurePayloadIndexes(ctx context.Context, name string) error
+    UpsertWithWait(ctx context.Context, collection string, points []runtime.Point, wait bool) error
+    DeleteByIDs(ctx context.Context, collection string, ids []string) error
+    DeleteByPayload(ctx context.Context, collection, field, value string) error
+}
+```
+
+- `parse.Registry` → `parse.Document` (`Meta`, `Tags`, `Lang`, secciones). El registro decide por
+  extensión; `reg.Lookup` devuelve `false` para una extensión no soportada y el archivo se cuenta
+  como *skipped*, sin error.
+- `chunk.Splitter` → `[]chunk.Chunk` con `ID` determinista (UUID v5 sobre `rel` + heading +
+  posición), `Hash`, `Heading`, `Index`, `Tokens`, `Text`.
+- `manifest.Manifest` (bbolt) → estado por `rel`: `Hash`, `MTime`, `Size`, `Model`, `Chunks[]`,
+  `Indexed`. Es la memoria del indexador entre corridas.
+- `runtime.Point` → el punto que se escribe: vector denso, vector sparse y payload.
+
+---
+
+## 2. La regla de skip: `mtime+size` es la puerta, `hash+model` es la decisión
+
+Es la parte más sutil del módulo y está repartida en dos chequeos dentro de `indexFile`.
+
+**Chequeo 1 — puerta rápida (`ingest.go:162-165`).** Si el archivo ya estaba en el manifiesto y
+`model` coincide **y** `MTime` coincide **y** `Size` coincide, se saltea sin leer el archivo:
+
+```go
+if !opts.Full && known && prev.Model == opts.Model &&
+    prev.MTime == file.MTime && prev.Size == file.Size {
+    return "skipped", 0, 0, 0, nil
+}
+```
+
+Es una optimización: un archivo intacto no se vuelve a leer ni a hashear en cada indexada. Un
+archivo *tocado* (mtime nuevo) pero con el mismo contenido **cae** al chequeo 2.
+
+**Chequeo 2 — la decisión real (`ingest.go:170-172`).** Se hashea el contenido y se compara:
+
+```go
+if !opts.Full && prev.Hash == hash && prev.Model == opts.Model {
+    return "skipped", 0, 0, 0, nil
+}
+```
+
+De ahí se sigue la regla que hay que tener clara:
+
+| cambió el contenido | cambió el modelo | resultado |
+|---|---|---|
+| no | no | **skipped** (por la puerta rápida, sin hashear) |
+| no | **sí** | el archivo se reprocesa y **se re-embebe** con el modelo nuevo (BUG-6, arreglado) |
+| **sí** | no | reindexa solo los chunks que cambian (los demás se reusan) |
+| **sí** | **sí** | reindexa solo los chunks que cambian |
+
+`Options.Full` (`--full`) desactiva **los dos** chequeos: ignora el manifiesto y re-embebe todo.
+Ojo: `Full` no borra el manifiesto previo — se lo conserva a propósito, porque sus `ChunkRef.ID`
+son la única forma de saber qué puntos hay que borrar después del upsert
+(`ingest.go:210-212`).
+
+**El modelo entra en la comparación, el hash no.** El `file_hash` del payload es el hash del
+*contenido* (`vault.Hash(file.Path)`), no del par contenido+modelo. Si el modelo cambia, el
+archivo se reprocesa pero su `file_hash` sigue siendo el mismo → es exactamente la causa de BUG-5.
+
+### El detalle: cambiar de modelo re-embebe (BUG-6, arreglado)
+
+El chequeo por archivo detecta el cambio de modelo, pero el **reuso por chunk** tiene que
+tenerlo en cuenta también: el id de un chunk es `rel#hash#occurrence`
+(`internal/chunk/chunk.go:109`) y **no lleva el modelo**, así que con el mismo contenido y un
+modelo distinto todos los ids "previos" coinciden y el chunk se reusaría con el vector del
+modelo viejo. Por eso el reuso exige que el modelo coincida:
+
+```go
+// ingest.go:213-220
+sameModel := prev.Model == opts.Model
+...
+if previous[c.ID] && !opts.Full && sameModel {
+```
+
+Con eso, un cambio de modelo re-embebe los chunks cuyo id coincide (que es el caso normal: el
+contenido no cambió) y el manifiesto deja de mentir. Los ids no cambian (dependen del
+contenido), así que el upsert sobrescribe los vectores viejos y no quedan puntos huérfanos.
+Ver `bugs.md` (BUG-6).
+
+**Reuso de chunks.** Los IDs de chunk son deterministas (UUID v5), así que un chunk que no cambió
+conserva su ID. En una edición, `toEmbed` contiene solo los chunks nuevos y `stale` los que
+desaparecieron (`ingest.go:197-220`). Ojo: el ID del chunk se deriva de su **hash de texto**, así
+que un chunk cuyo texto cambió tiene un ID nuevo y el viejo queda en `stale` → se borra. Lo que
+no cambia es el texto del chunk: si el contenido es idéntico, el ID es idéntico y el vector
+antiguo se conserva.
+
+---
+
+## 3. El prune y su bug (BUG-5)
+
+Al final de la corrida, `prune` (`ingest.go:322-343`) recorre el manifiesto y borra del store los
+archivos que ya no están en la lista de `present`:
+
+```go
+if err := store.DeleteByPayload(ctx, opts.Collection, "file_hash", st.Hash); err != nil {
+```
+
+El borrado es **por `file_hash`**, no por path. Como el `file_hash` es el hash del contenido, dos
+archivos distintos con contenido idéntico comparten valor → **el prune de uno borra los puntos del
+otro**. Un archivo desaparece del índice sin haber sido tocado. Es **BUG-5 (HIGH)**; el detalle y
+el impacto están en `bugs.md`.
+
+El prune borra en dos pasos, y el orden importa: primero `DeleteByPayload` (el store), después
+`manifest.Delete` (el estado local). Si el primero falla, el archivo sigue en el manifiesto y se
+reintenta en la próxima corrida.
+
+Con `--dry-run` el prune **cuenta** pero no borra: `removed++` sin tocar el store ni el manifiesto.
+
+---
+
+## 4. El payload: `dirs` y por qué existe `--path-prefix`
+
+Cada punto lleva este payload (`ingest.go:242-254`):
+
+| clave | tipo | para qué |
+|---|---|---|
+| `path` | string | ruta relativa del archivo |
+| `dirs` | []string | **todos los ancestros** de la carpeta del archivo |
+| `heading` | string | título de la sección del chunk |
+| `chunk_index` | int | posición del chunk dentro del archivo |
+| `content_hash` | string | hash del texto del chunk |
+| `file_hash` | string | hash del archivo completo (el que usa el prune) |
+| `mtime` | int64 | mtime del archivo |
+| `tokens` | int | tokens del chunk |
+| `text` | string | el texto del chunk |
+| `tags` | []string | tags del frontmatter |
+| `lang` | string | idioma detectado |
+
+`dirs` lo calcula `parentDirs` (`ingest.go:308-319`): para `learning/projects/argos/README.md`
+devuelve `["learning", "learning/projects", "learning/projects/argos"]`. Un archivo en la raíz no
+tiene ancestros → `dirs` es `nil` (no una lista vacía).
+
+Esto es lo que hace posible el filtro por carpeta: `argosctl search --path-prefix learning/projects`
+mete `filters["dirs"] = "learning/projects"` en el filtro de Qdrant, y como el payload trae
+**todos** los ancestros, un match exacto alcanza a todo lo que está debajo de esa carpeta. El
+índice keyword sobre `dirs` lo crea `store/qdrant.EnsurePayloadIndexes`
+(`internal/store/qdrant/store.go:137`) — y solo si la colección es nueva (`ingest.go:99-107`):
+en una colección existente Qdrant ya lo tiene, y recrearlo en cada indexada serían cinco llamadas
+que vuelven con "already exists".
+
+El campo `path` (keyword) permite el filtro exacto por archivo; `file_hash` (keyword) es el que
+usa el prune.
+
+---
+
+## 5. `--dry-run`
+
+`Options.DryRun` recorre y cuenta **sin escribir nada**:
+
+- no llama a `EnsureCollection` ni a `EnsurePayloadIndexes` (`ingest.go:95`);
+- no embebe: devuelve `len(toEmbed)` como número de vectores *que se embeberían* (`ingest.go:222-224`);
+- no hace upsert, ni delete de chunks stale, ni `manifest.Put`;
+- el prune cuenta lo que se borraría pero no borra (`ingest.go:332`).
+
+Sobre el vault real, `--dry-run` ve **6737 archivos**. Es el número de archivos que *entran* con
+los filtros de la config (`filters.include`, `filters.exclude_dirs`), no el total de archivos en
+disco: el filtro vive en `vault.Walk`, no en el indexador.
+
+En `argosctl index`, `--dry-run` es aún más barato: sin `--chunks` solo lista los archivos que
+entrarían; con `--chunks` parsea y chunkea para contar, y ahí sí necesita el tokenizer del modelo.
+
+---
+
+## 6. Lotes, RAM y concurrencia
+
+**Lotes.** `upsertBatches` (`ingest.go:290-302`) parte los puntos de un archivo en lotes de
+`Options.BatchSize` y espera **una sola vez, al final**:
+
+```go
+wait := end == len(points) // wait once, at the end
+```
+
+El `wait=true` de Qdrant bloquea hasta que el índice aplica el cambio; hacerlo por lote es 3–5x
+más lento que esperar una vez.
+
+**Sobre `resources.batch`.** El comando de indexación **no** usa `cfg.Resources.Batch`: pasa
+`BatchSize: 64` hardcodeado (`cmd/argosctl/main.go`). El default de `resources.batch` en la config
+es `1`, que es el tamaño de lote *del embedder*, no del upsert. El default interno de
+`Options.BatchSize` cuando es `<= 0` es `128` (`ingest.go:89-91`). Los tres números son
+distintos y sólo uno está en la config: ver `bugs.md` (BUG-7).
+
+**RAM.** El pico de memoria es el lote: los vectores de todos los chunks del archivo se materializan
+juntos en `vecs` antes de convertirse en puntos (`ingest.go:227-255`), y `toEmbed` son **todos** los
+chunks del archivo cuando hay que reindexarlo. Un lote grande pide del orden de **~1600 MB**: con
+1024 dims en float32 son 4 KB por vector, y el pico real es vec + puntos + texto + sparse. Con el
+lote de 64 y archivos de ~50 chunks el pico es mucho menor, pero un archivo con 800 chunks pega.
+
+**Concurrencia.** El recorrido es **secuencial**: `for i, file := range files` (`ingest.go:111`).
+No hay goroutines en el paquete. Las consecuencias:
+
+- el **orden importa** y es el de `vault.Walk` (ordenado por path, `vault.go:82`): el progreso y los
+  errores salen en ese orden;
+- un error en un archivo **no detiene** la corrida: se acumula en `stats.Errors` y se sigue con el
+  siguiente (`ingest.go:117-120`);
+- el `ctx.Err()` se comprueba **por archivo** (`ingest.go:113`): cancelar el contexto aborta entre
+  archivos, no en medio de uno;
+- la concurrencia real está en el embedder y en el store, no acá.
+
+---
+
+## 7. Opciones y salidas
+
+```go
+type Options struct {
+    Collection   string   // colección de Qdrant (argos_<base>)
+    Model        string   // id del modelo de embeddings; entra en la regla de skip
+    Quantization string   // "int8" o vacío
+    BatchSize    int      // puntos por upsert; <= 0 → 128
+    DryRun       bool
+    Full         bool
+    LayoutURL    string   // docling-serve; vacío lo desactiva
+    LayoutMode   string   // auto | always | never
+    Progress     func(Event)
+}
+```
+
+`Stats` (`ingest.go:66-76`) cuenta `Scanned`, `Skipped`, `Added`, `Updated`, `Removed`, `Chunks`,
+`Embed`, `Reused` y una lista `Errors` con `rel: error`.
+
+`Event` (`ingest.go:55-63`) se emite por archivo con `Rel`, `Action`
+(`added`/`updated`/`skipped`), `Chunks`, `Embed`, `Reused`, `Current`, `Total`.
+
+`actionFor` decide entre `added` y `updated` por si el archivo **ya estaba** en el manifiesto
+(`ingest.go:359-364`): un archivo reindexado porque cambió el modelo cuenta como `updated`, no
+como `added`.
+
+**Docling / layout.** `activeLayout` (`ingest.go:348-357`): `never` → nunca; `always` → siempre;
+`auto` (default) → sólo si `doc.Meta["needs_ocr"] == "true"`, o sea un PDF sin capa de texto.
+Indexar un chunk vacío es peor que pagar los segundos extra. Si la conversión falla, se sigue con
+el documento original: el error de Docling **no** es fatal.
+
+---
+
+## 8. Errores: qué aborta la corrida y qué no
+
+| error | efecto |
+|---|---|
+| `EnsureCollection` falla | **aborta** `Run` (no se indexa nada) |
+| `EnsurePayloadIndexes` falla (colección nueva) | **aborta** `Run` |
+| `manifest.Get` falla | error **por archivo**, se registra y se sigue |
+| `vault.Hash` falla (archivo borrado entre el walk y el hash) | error por archivo, se sigue |
+| `parse` falla | error por archivo, se sigue |
+| `embedder` falla | error por archivo, se sigue |
+| el embedder devuelve otra cantidad de vectores | error por archivo, se sigue |
+| `UpsertWithWait` falla | error por archivo, se sigue |
+| `DeleteByIDs` (stale) falla | error por archivo, se sigue |
+| `manifest.Put` falla | error por archivo, se sigue |
+| `ctx` cancelado | **aborta** `Run` en el próximo archivo |
+| `manifest.All` falla (prune) | **aborta** `Run` |
+| `DeleteByPayload` falla (prune) | **aborta** `Run` |
+
+El patrón es consistente: los errores de archivo van a `Stats.Errors` con el prefijo `rel:`, y
+`Run` devuelve `error` sólo por lo que impide seguir (colección, contexto, prune).
+
+---
+
+## 9. Cómo se prueba
+
+Todo con dobles: **sin Qdrant, sin modelo, sin red**. Ver `tests.md` para el detalle por test.
+
+- **store falso en memoria**: `fakeStore` guarda `map[string]runtime.Point` e implementa
+  `DeleteByPayload` recorriendo el mapa, que es la semántica real de Qdrant para un filtro de
+  payload.
+- **embedder falso**: `fakeEmbedder` con dims fijas, vectores deterministas
+  (`v[0] = len(text) % 100`, `v[1] = i`) y un flag `fail` para simular la caída.
+- **archivos reales** en `t.TempDir()`, escritos a disco y recorridos con `vault.Walk` — el
+  `mtime` y el `size` reales son parte de la regla de skip, así que un `vault.File` inventado no
+  serviría.
+- **manifiesto real**: `manifest.Open` sobre un bbolt en `t.TempDir()`. No hace falta fingirlo.

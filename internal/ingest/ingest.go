@@ -210,9 +210,13 @@ func indexFile(
 	// A full reindex re-embeds everything but keeps the previous manifest for
 	// one reason: its ids are the only way to delete old chunks safely. The
 	// delete happens after the upsert (see below), never before.
+	// A chunk can only be reused if the model did not change: the chunk id
+	// depends on the content, not on the model, so the same id with a new
+	// model means the stored vector belongs to the old model (BUG-6).
+	sameModel := prev.Model == opts.Model
 	var toEmbed []chunk.Chunk
 	for _, c := range chunksList {
-		if previous[c.ID] && !opts.Full {
+		if previous[c.ID] && !opts.Full && sameModel {
 			reused++
 			continue
 		}
