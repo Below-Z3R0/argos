@@ -19,7 +19,7 @@ import (
 	"github.com/Below-Z3R0/argos/internal/mcp/daemon"
 	"github.com/Below-Z3R0/argos/internal/mcp/jobs"
 	"github.com/Below-Z3R0/argos/internal/mcp/runner"
-	"github.com/Below-Z3R0/argos/internal/metrics"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 func fakeArgosctl(t *testing.T) string {
@@ -847,7 +847,7 @@ func TestJobStatusReturnsTheJob(t *testing.T) {
 // --- metrics ---------------------------------------------------------------
 
 func TestMetricsCountCalls(t *testing.T) {
-	reg := metrics.New()
+	reg := runtime.New()
 	bin, _ := recordingArgosctl(t)
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Metrics: reg})
@@ -865,7 +865,7 @@ func TestMetricsCountCalls(t *testing.T) {
 }
 
 func TestMetricsCountDaemonSearch(t *testing.T) {
-	reg := metrics.New()
+	reg := runtime.New()
 	dsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"hits":[]}`))
 	}))
