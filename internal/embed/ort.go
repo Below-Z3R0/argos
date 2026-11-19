@@ -320,9 +320,9 @@ func (o *ORT) CountTokens(text string) int {
 	return len(enc.IDs)
 }
 
-// EmbedPassages embeds documents. With BatchSize > 1 it pads a batch to the
-// longest row and runs one forward pass, which amortizes runtime overhead but
-// pays a padding tax; the spike decides whether it wins on this hardware.
+// EmbedPassages embeds documents. With BatchSize > 1 it runs one forward
+// pass per group of rows that share a token length, so no tensor is ever
+// padded; the spike decides whether the batching wins on this hardware.
 func (o *ORT) EmbedPassages(ctx context.Context, texts []string) ([][]float32, error) {
 	if o.opts.BatchSize <= 1 {
 		return o.embedSequential(ctx, texts)
@@ -357,7 +357,17 @@ func (o *ORT) embedSequential(ctx context.Context, texts []string) ([][]float32,
 	return out, nil
 }
 
-// embedBatch runs one padded batch and returns one vector per input.
+// embedBatch embeds a batch of passages without padding.
+//
+// The rows are grouped by token length before the forward pass. The export
+// quantizes dynamically, so the quantization scales are computed over the
+// whole tensor: a padded row changes the vector of the real tokens next to
+// it. Grouping by length means every tensor is exact, so a passage's
+// vector no longer depends on the width of the other passages.
+//
+// It still depends on who shares the forward pass: the scale is computed
+// over the whole pass, so two rows of the same length change each other.
+// See bugs.md.
 func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -365,7 +375,6 @@ func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, erro
 		return nil, err
 	}
 	encoded := make([][]int64, len(texts))
-	maxLen := 0
 	for i, text := range texts {
 		enc, err := o.tok.EncodeWithOptionsErr(o.opts.Prefixes.Passage+text, true)
 		if err != nil {
@@ -383,37 +392,89 @@ func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, erro
 			row[j] = int64(id)
 		}
 		encoded[i] = row
-		if len(row) > maxLen {
-			maxLen = len(row)
+	}
+	return embedGrouped(encoded, o.runGroup)
+}
+
+// groupByLength groups the row indexes by token length. The groups come out
+// sorted by length and, inside a group, in the order of the input.
+func groupByLength(rows [][]int64) [][]int {
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return len(rows[order[a]]) < len(rows[order[b]])
+	})
+	var groups [][]int
+	for _, idx := range order {
+		if len(groups) > 0 && len(rows[groups[len(groups)-1][0]]) == len(rows[idx]) {
+			groups[len(groups)-1] = append(groups[len(groups)-1], idx)
+			continue
+		}
+		groups = append(groups, []int{idx})
+	}
+	return groups
+}
+
+// embedGrouped runs the rows in groups of equal length and puts the vectors
+// back in the order of the input.
+//
+// The grouping is what keeps the batch free of padding: every forward pass
+// sees rows of the same length, so the tensor is exact and a passage's
+// vector no longer depends on the width of the other passages.
+func embedGrouped(rows [][]int64, run func(group [][]int64) ([][]float32, error)) ([][]float32, error) {
+	out := make([][]float32, len(rows))
+	for _, group := range groupByLength(rows) {
+		chunk := make([][]int64, len(group))
+		for i, idx := range group {
+			chunk[i] = rows[idx]
+		}
+		vecs, err := run(chunk)
+		if err != nil {
+			return nil, err
+		}
+		if len(vecs) != len(group) {
+			return nil, fmt.Errorf("embed: group of %d rows returned %d vectors", len(group), len(vecs))
+		}
+		for i, idx := range group {
+			out[idx] = vecs[i]
+		}
+	}
+	return out, nil
+}
+
+// runGroup runs one forward pass over rows that all have the same length.
+//
+// Every row fills the whole tensor: there is no padding, so the
+// attention_mask is all ones and the position_ids restart at zero on each
+// row.
+func (o *ORT) runGroup(rows [][]int64) ([][]float32, error) {
+	batch := len(rows)
+	width := len(rows[0])
+	inputIDs := make([]int64, batch*width)
+	attention := make([]int64, batch*width)
+	positions := make([]int64, batch*width)
+	for i, row := range rows {
+		for j := 0; j < width; j++ {
+			idx := i*width + j
+			inputIDs[idx] = row[j]
+			attention[idx] = 1
+			positions[idx] = int64(j)
 		}
 	}
 
-	batch := len(texts)
-	inputIDs := make([]int64, batch*maxLen)
-	attention := make([]int64, batch*maxLen)
-	positions := make([]int64, batch*maxLen)
-	for i, row := range encoded {
-		for j := 0; j < maxLen; j++ {
-			idx := i*maxLen + j
-			if j < len(row) {
-				inputIDs[idx] = row[j]
-				attention[idx] = 1
-				positions[idx] = int64(j)
-			}
-		}
-	}
-
-	idsTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(maxLen)), inputIDs)
+	idsTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(width)), inputIDs)
 	if err != nil {
 		return nil, err
 	}
 	defer idsTensor.Destroy()
-	maskTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(maxLen)), attention)
+	maskTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(width)), attention)
 	if err != nil {
 		return nil, err
 	}
 	defer maskTensor.Destroy()
-	posTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(maxLen)), positions)
+	posTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(width)), positions)
 	if err != nil {
 		return nil, err
 	}
@@ -441,15 +502,14 @@ func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, erro
 	}
 	defer hidden.Destroy()
 	data := hidden.GetData()
-	if len(data) < batch*maxLen*o.modelDims {
+	if len(data) < batch*width*o.modelDims {
 		return nil, fmt.Errorf("embed: batch output has %d values", len(data))
 	}
 
 	out := make([][]float32, batch)
-	for i := range encoded {
-		n := len(encoded[i]) // right padding: the last real token is at n-1
-		row := data[i*maxLen*o.modelDims : i*maxLen*o.modelDims+n*o.modelDims]
-		out[i] = o.pool(row, n)
+	for i := range rows {
+		row := data[i*width*o.modelDims : (i+1)*width*o.modelDims]
+		out[i] = o.pool(row, width)
 	}
 	return out, nil
 }
