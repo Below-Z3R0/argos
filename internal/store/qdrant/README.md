@@ -22,7 +22,7 @@ necesita saber qué emite Qdrant.
 | `NewWithREST(host, port, restURL, snapshotsPath)` | Conecta con endpoints custom | Para Qdrant remoto o re-mapeado |
 | `EnsureCollection(ctx, name, dim, quantization)` | Crea si falta, **verifica** si existe | Devuelve `created bool` |
 | `Health(ctx)` | El servidor responde | No necesita colecciones |
-| `CollectionDim(ctx, name)` | Dimensión del vector | 0 si no está |
+| `CollectionDim(ctx, name)` | Dimensión del vector | Error si no está (`ErrCollectionNotFound`) |
 | `EnsurePayloadIndexes(ctx, collection)` | Crea los índices de payload | Idempotente |
 | `Upsert(ctx, collection, points)` | Escribe y espera | `wait=true` |
 | `UpsertWithWait(ctx, collection, points, wait)` | Escribe, controlando el wait | Ingesta masiva usa `false` |
@@ -33,7 +33,7 @@ necesita saber qué emite Qdrant.
 | `Count(ctx, collection, filter)` | Cuenta con filtro exacto | |
 | `DeleteCollection(ctx, name)` | Borra la colección | Idempotente |
 
-`Point` y `Hit` son alias de `internal/types` — no hay structs duplicados.
+`Point` y `Hit` son alias de `internal/runtime` — no hay structs duplicados.
 
 ## Esquema de colección
 
@@ -45,7 +45,10 @@ sparse:  IDF modifier
 ```
 
 `EnsureCollection` falla con un mensaje explícito si encuentra una colección con el esquema viejo
-(unnamed) o sin vector sparse (`store.go:75-86`). No migra: el error dice qué hacer.
+(unnamed) o sin vector sparse (`store.go:74-84`). No migra: el error dice qué hacer.
+
+Lo que **no** verifica: la métrica de distancia del vector dense ni el modifier del sparse.
+Ver `bugs.md` (MEDIUM).
 
 La razón es que mezclar dimensiones en una colección no es recuperable en Qdrant. Por eso el
 `EnsureCollection` **verifica** en vez de asumir:
@@ -70,7 +73,7 @@ otro valor (incluido vacío) deja la colección sin cuantizar.
 
 ## Índices de payload
 
-`EnsurePayloadIndexes` crea seis campos (`store.go:131-156`):
+`EnsurePayloadIndexes` crea seis campos (`store.go:153-177`):
 
 | Campo | Tipo | Para qué |
 |---|---|---|
@@ -88,7 +91,7 @@ idempotente.
 
 ## Filtros
 
-`filterFor` (`store.go:322-329`) arma una conjunción de matches exactos por keyword. No hay rango,
+`filterFor` (`store.go:343-349`) arma una conjunción de matches exactos por **keyword**. No hay rango,
 no hay negación, no hay `should`. Es a propósito: los filtros de Argos son Equality (`lang: es`,
 `dirs: learning/projects`).
 
@@ -111,12 +114,12 @@ deliberada: el sparse es una mejora, no un requisito.
 ## Ingesta masiva
 
 `UpsertWithWait` con `wait=false` no bloquea por batch. La indexación manda lotes grandes y espera
-una sola vez al final. El comentario en `store.go:154-156` lo cuantifica: `wait=true` es 3-5x más
+una sola vez al final. El comentario en `store.go:184-186` lo cuantifica: `wait=true` es 3-5x más
 lento por lote.
 
 ## Límite de mensajes gRPC
 
-`DeleteByIDs` parte en lotes de 256 ids (`store.go:270-281`). gRPC rechaza mensajes grandes; 256
+`DeleteByIDs` parte en lotes de 256 ids (`store.go:287-302`). gRPC rechaza mensajes grandes; 256
 ids están muy por debajo del límite. El error de "message too large" salta si ese número sube.
 
 ## Snapshots
@@ -155,5 +158,5 @@ alta en vez de pasar en silencio contra un stub.
 1. `EnsureCollection` nunca dropea. Crear es explícito; cambiar dims es error.
 2. `DeleteCollection` es el único camino destructivo, y solo lo llama `db rm`.
 3. Los ids de punto son UUID: `qdrant.NewID(p.ID)`.
-4. El payload conserva tipos: `payloadOf` (`store.go:332+`) mantiene el entero como entero, no
+4. El payload conserva tipos: `payloadOf` (`store.go:353+`) mantiene el entero como entero, no
    como string. Perder eso obliga al caller a reparsear todo.
