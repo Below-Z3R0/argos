@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -42,7 +43,12 @@ func DiscoverRuntime(home string) string {
 	if home != "" {
 		matches, _ := filepath.Glob(filepath.Join(home, "runtime", "onnxruntime-*", "lib", "libonnxruntime.so"))
 		if len(matches) > 0 {
-			sort.Strings(matches)
+			// Compare the versions as numbers, not as text: with a string sort
+			// "1.9" beats "1.10" and the bundled runtime silently goes back to
+			// an older one.
+			sort.Slice(matches, func(i, j int) bool {
+				return compareVersions(versionOf(matches[i]), versionOf(matches[j])) < 0
+			})
 			return matches[len(matches)-1]
 		}
 	}
@@ -77,4 +83,43 @@ func InitORT(library string) error {
 	}
 	ortInitialized = true
 	return nil
+}
+
+// versionOf extracts the trailing numeric version from a runtime path:
+// ".../onnxruntime-linux-x64-1.31.0/lib/libonnxruntime.so" gives [1 31 0].
+// A path without a numeric tail gives nil, which sorts first.
+func versionOf(path string) []int {
+	dir := filepath.Base(filepath.Dir(filepath.Dir(path)))
+	parts := strings.Split(dir, "-")
+	tail := parts[len(parts)-1]
+	segs := strings.Split(tail, ".")
+	out := make([]int, 0, len(segs))
+	for _, s := range segs {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return nil
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// compareVersions orders two numeric versions segment by segment. A shorter
+// version compares by its segments and then sorts first.
+func compareVersions(a, b []int) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(a) < len(b):
+		return -1
+	case len(a) > len(b):
+		return 1
+	}
+	return 0
 }

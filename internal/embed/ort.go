@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,17 +73,7 @@ func discoverRuntime() string {
 // DiscoverRuntime resolves the runtime library: explicit env first, then the
 // copy bundled under <home>/runtime, then the system one.
 func DiscoverRuntime(home string) string {
-	if lib := os.Getenv("ARGOS_ORT_LIB"); lib != "" {
-		return lib
-	}
-	if home != "" {
-		matches, _ := filepath.Glob(filepath.Join(home, "runtime", "onnxruntime-*", "lib", "libonnxruntime.so"))
-		if len(matches) > 0 {
-			sort.Strings(matches)
-			return matches[len(matches)-1]
-		}
-	}
-	return "/usr/lib/libonnxruntime.so"
+	return runtime.DiscoverRuntime(home)
 }
 
 // NewORT opens the model and prepares the session.
