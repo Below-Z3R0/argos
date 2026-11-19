@@ -148,6 +148,16 @@ func (m *Manager) Remove(name string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("db %s: not a directory", name)
 	}
+	// Existence of meta.json is what makes a directory a base. Its content is
+	// not checked on purpose: a corrupt base is exactly the one that has to be
+	// removable. But a random directory under the data root is not a base and
+	// does not get deleted.
+	if _, err := os.Stat(filepath.Join(dir, "meta.json")); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("db %s: not a base (no meta.json)", name)
+		}
+		return fmt.Errorf("db %s: %w", name, err)
+	}
 	return os.RemoveAll(dir)
 }
 

@@ -41,3 +41,23 @@ func TestRemoveMissingBaseIsAnError(t *testing.T) {
 		t.Fatal("Remove on a missing base returned no error")
 	}
 }
+
+// Un directorio cualquiera bajo la raíz no es una base: sin meta.json, no se
+// borra. La contracara del arreglo: no confundir "meta corrupto" con "no es
+// una base".
+func TestRemoveRefusesADirectoryWithoutMetadata(t *testing.T) {
+	m := New(t.TempDir())
+	dir := m.Dir("no-es-una-base")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "otra-cosa.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove("no-es-una-base"); err == nil {
+		t.Fatal("Remove deleted a directory that is not a base")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the directory was deleted anyway: %v", err)
+	}
+}
