@@ -297,9 +297,11 @@ func TestCharacterization_LongHeaderCanPushTheChunkOverMaxTokens(t *testing.T) {
 	}
 }
 
-func TestCharacterization_ChunkCanExceedMaxTokensWithARealisticCounter(t *testing.T) {
-	// Con un contador que no es aditivo (runes) la pieza de palabras puede
-	// pasarse del presupuesto y el chunk del tope duro (bugs.md B-3).
+func TestChunkNeverExceedsMaxTokensWithARealisticCounter(t *testing.T) {
+	// Con un contador que no es aditivo (runes) la pieza de palabras podía
+	// pasarse del presupuesto y con ella el tope duro (bugs.md B-3). Ahora el
+	// chequeo va antes de agregar la palabra y un token suelto demasiado largo
+	// se corta por runas.
 	runes := func(t string) int { return len([]rune(t)) }
 	body := strings.Repeat("palabra ", 100)
 	d := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
@@ -310,8 +312,26 @@ func TestCharacterization_ChunkCanExceedMaxTokensWithARealisticCounter(t *testin
 	if len(chunks) < 2 {
 		t.Fatalf("expected the body to be split, got %d chunks", len(chunks))
 	}
-	if chunks[0].Tokens <= 60 {
-		t.Fatalf("expected the chunk to exceed MaxTokens, got %d tokens", chunks[0].Tokens)
+	for i, c := range chunks {
+		if c.Tokens > 60 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 60", i, c.Tokens)
+		}
+	}
+}
+
+// Un solo token más largo que el presupuesto (una URL enorme, un base64) no se
+// puede acomodar con palabras: se corta por runas para no romper el tope.
+func TestSingleHugeTokenIsCutToFit(t *testing.T) {
+	runes := func(t string) int { return len([]rune(t)) }
+	huge := strings.Repeat("x", 500)
+	d := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
+		{Level: 1, Heading: "A", Path: "A", Lines: []string{huge}},
+	}}
+	s := Splitter{Counter: runes, MaxTokens: 60, Namespace: uuid.NameSpaceURL}
+	for i, c := range s.Split(d) {
+		if c.Tokens > 60 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 60", i, c.Tokens)
+		}
 	}
 }
 

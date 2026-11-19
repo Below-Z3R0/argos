@@ -96,6 +96,9 @@ los chunks cuyo `Tokens` no viene de un tokenizer real.
 
 ## B-3 — Un chunk puede superar el tope duro `MaxTokens`
 
+**Estado:** ✅ **arreglado en el empaquetado del cuerpo** — `splitWords` chequeaba el presupuesto **después** de agregar la palabra (`>=`), así que cada pieza salía con una palabra de más; y un token suelto más largo que el presupuesto (una URL, un base64) pasaba entero. Ahora el chequeo va antes de agregar y el token desmedido se corta por runas (`cutRunes`). Tests: `TestChunkNeverExceedsMaxTokensWithARealisticCounter` y `TestSingleHugeTokenIsCutToFit`.
+
+⚠️ **Limitación que queda:** si el *heading path* (el prefijo) solo ya supera `MaxTokens`, el chunk lo supera igual: el presupuesto se calcula como `MaxTokens - prefijo` y se pisoña a 20. Cerrarlo exige truncar el contexto del heading, que es peor que el desborde. Documentado, no arreglado.
 **Severidad:** alta · **Archivo:** `chunk.go:131-139` (piso del presupuesto),
 `chunk.go:154` (chequeo), `chunk.go:247` (corte por palabras)
 

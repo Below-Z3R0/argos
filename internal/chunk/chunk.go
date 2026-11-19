@@ -242,15 +242,54 @@ func splitSentences(para string) []string {
 func splitWords(text string, budget int, count Counter) []string {
 	var out []string
 	var words []string
-	for _, w := range strings.Fields(text) {
-		words = append(words, w)
-		if count(strings.Join(words, " ")) >= budget {
-			out = append(out, strings.Join(words, " "))
-			words = nil
+	flush := func() {
+		if len(words) == 0 {
+			return
 		}
-	}
-	if len(words) > 0 {
 		out = append(out, strings.Join(words, " "))
+		words = nil
+	}
+	for _, w := range strings.Fields(text) {
+		if budget <= 0 {
+			budget = 1
+		}
+		// Un solo token más largo que el presupuesto (una URL, un base64) no se
+		// puede acomodar con palabras: se parte por runas para no superar el
+		// tope duro del modelo.
+		if count(w) > budget {
+			flush()
+			for _, part := range cutRunes(w, budget, count) {
+				out = append(out, part)
+			}
+			continue
+		}
+		// El chequeo va ANTES de agregar: con el >= de antes, la pieza salía
+		// con una palabra de más y superaba el tope.
+		if len(words) > 0 && count(strings.Join(append(words, w), " ")) > budget {
+			flush()
+		}
+		words = append(words, w)
+	}
+	flush()
+	return out
+}
+
+// cutRunes splits s into pieces of at most budget tokens according to count,
+// cutting on rune boundaries. It is the last resort for a single unstoppable
+// token: the alternative is a chunk the model will truncate in silence.
+func cutRunes(s string, budget int, count Counter) []string {
+	runes := []rune(s)
+	var out []string
+	for len(runes) > 0 {
+		n := len(runes)
+		if budget < n {
+			n = budget
+		}
+		for n > 1 && count(string(runes[:n])) > budget {
+			n--
+		}
+		out = append(out, string(runes[:n]))
+		runes = runes[n:]
 	}
 	return out
 }
