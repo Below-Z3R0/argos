@@ -4,87 +4,45 @@ Todos verificados contra el modelo real (`qwen3-embed-0.6b`, export ONNX de
 ONNX Runtime 1.31) el 2026-11-17. Lo que no está verificado, está marcado
 como tal.
 
-## CRÍTICO — El padding cambia el vector del pasaje
+## CRÍTICO — La convivencia en el lote también cambia el vector (sin padding)
 
-**Dónde:** `internal/embed/ort.go:390-403` (`embedBatch`, armado de
-`input_ids`, `attention_mask` y `position_ids`).
+**Dónde:** `internal/embed/ort.go` (`embedBatch` → `runGroup`, el forward
+pass por grupo de largos iguales).
 
-**Qué se rompe:** el mismo pasaje embebido con `BatchSize=1` y con
-`BatchSize=N` produce vectores distintos. Con el modelo real, el coseno
-entre ambos es **0.88 a 0.97**, no 1.0.
+**Qué se rompe:** aunque el lote **no** rellene, el vector de una fila
+depende de las otras filas del mismo forward pass. El export calcula **una
+sola escala de cuantización por forward pass** sobre el tensor completo,
+así que agregar filas cambia la escala y cambia los tokens reales de
+todas. Agrupar por largo evita el relleno, pero no la convivencia.
 
-**Cómo se reproduce:**
+**Medido el 2026-11-19** contra `qwen3-embed-0.6b`, con filas del **mismo**
+largo (cero padding en todo el lote):
 
-```bash
-cd /home/b3low-z3r0/Documents/Github/Argos/branches/embed
-ARGOS_TEST_MODEL_DIR=$HOME/Services/argos/models/embeddings/qwen3-embed-0.6b \
-ARGOS_ORT_LIB=$HOME/Services/argos/runtime/onnxruntime-linux-x64-1.31.0/lib/libonnxruntime.so \
-  go test ./internal/embed/ -run TestBatchOneEqualsBatchN -v
-```
-
-Falla con `cosine 0.899753 between batch=1 and batch=5, want >= 0.999`.
-
-**Lo que se verificó, paso a paso:**
-
-| Corrida | Coseno |
+| Corrida | Coseno vs la fila sola |
 |---|---|
-| `batch=1` (sin padding) | 1.000000 (referencia) |
-| `batch=2`, dos filas de **igual** largo | 1.000000 |
-| `batch=2`, filas de **distinto** largo (padding) | 0.905 |
-| Fila corta sola, pero con la fila larga al lado | 0.905 |
-| Fila corta sola, tensor estirado al largo de la otra | 0.708 |
+| `[A]` sola | 1.000000 (referencia) |
+| `[A,A]` (la misma fila dos veces) | **1.000000** (idéntico bit a bit) |
+| `[A,B,B]` contra `[A,B]` | **1.000000** (idéntico bit a bit) |
+| `[B,A]` fila 1 contra `[A,B]` fila 0 | **1.000000** (idéntico bit a bit) |
+| `[A,B]` (contenidos distintos, mismo largo) | **0.925** |
 
-La segunda fila de la tabla es la clave: **batching sin padding es
-bit-exacto**. El lote no es lo que rompe; el padding lo es.
+Las tres filas del medio son la prueba del mecanismo: duplicar una fila,
+repetir una fila o cambiar el **orden** no cambia ni un bit, pero agregar
+una fila **distinta** sí. Si el efecto fuera la atención, el orden y la
+repetición importarían. Lo que se mueve es la escala global de
+cuantización, que es función del conjunto de filas del forward pass.
 
-Y el padding rompe incluso sin lote: estirar el tensor de la fila corta al
-largo de la otra (0.708) cambia el vector de una fila que no comparte nada
-con nadie. O sea: la corrupción no viene de que una fila "vea" a otra, sino
-de que **estar en un tensor más ancho cambia el resultado de los tokens
-reales**.
+**Impacto:** el mismo de antes, con un matiz importante. Un índice armado
+con `BatchSize > 1` sigue sin coincidir con el mismo índice armado de a
+uno **cuando dos pasajes comparten el largo de token**, que es el caso
+común: los trozos cortados a `MaxTokens` miden todos lo mismo. Cada
+pasaje contaminado queda a ~0.92 del vector que tendría solo.
 
-**Por qué pasa:** el export usa cuantización dinámica int8
-(`DynamicQuantizeLinear` y `MatMulInteger` aparecen 112 y 196 veces en el
-grafo). La escala de cuantización se calcula sobre el tensor, así que al
-cambiar el ancho del tensor cambian las escalas y cambian los tokens
-reales. Medido: con el mismo relleno pero distinto contenido, el resultado
-también cambia (0.932 entre dos rellenos distintos), lo que confirma que
-lo que pesa es el tensor completo y no el contenido del relleno.
-
-**Impacto:** esto es el peor tipo de falla silenciosa.
-
-- Un índice armado con `BatchSize > 1` **no coincide** con el mismo índice
-  armado de a uno. Cambiar el `BatchSize` de la config reinicia la
-  búsqueda.
-- El vector de un pasaje depende de **qué otros pasajes comparten su
-  lote**. Indexar los mismos documentos en dos corridas con distinto
-  `BatchSize` produce dos bases distintas.
-- Ningún error: el vector sigue siendo válido, sólo es otro punto del
-  espacio. La búsqueda se degrada sin que nadie lo note.
-- El golden test (`TestGoldenVectors`) **pasa**, porque el camino
-  secuencial sí coincide con la referencia de Python. El problema está
-  únicamente en el camino batched.
-
-**Fix propuesto:** en `embedBatch`, no rellenar. Opciones, de la más segura
-a la más rápida:
-
-1. **Agrupar por largo de token** antes de lotear: cada lote tiene filas
-   del mismo largo, no hay padding y el resultado es bit-exacto (verificado:
-   1.000000). Cuesta una pasada de `sort` por lote.
-2. **Rellenar con el contenido del último token real y `attention_mask=0`
-   en el relleno**: no sirve, el ancho del tensor sigue cambiando las
-   escalas (verificado: 0.937 con relleno de contenido real).
-3. **Rellenar a la izquierda** para que el último token real quede al
-   final: tampoco sirve sola (verificado: 0.933 a 0.949).
-
-Mientras tanto, la alternativa inmediata es dejar `BatchSize` en 1 para
-embeddings. El batching queda documentado como no equivalente hasta que se
-resuelva.
-
-**Test que lo cubre:** `TestBatchOneEqualsBatchN` y
-`TestBatchOneEqualsBatchNChunked` (en `ort_batch_test.go`, ya commiteados
-en `9957638`). Hoy **fallan** contra el modelo real: no es un test roto,
-es el testdetectando el bug.
+**Fix propuesto:** para cerrarlo del todo hay que correr **un forward pass
+por fila** (o re-exportar el modelo sin cuantización dinámica, que
+re-exporta el problema al quantized kernel). Agrupar por largo hace el
+tensor exacto, pero mientras dos filas compartan forward pass, se
+contaminan.
 
 ---
 
@@ -239,6 +197,40 @@ no se sabe si se pidió o si cayó.
 ---
 
 ## Resueltos
+
+### El padding cambia el vector del pasaje (CRÍTICO) — cerrado en el eje del padding
+
+- **Causa:** `embedBatch` armaba un solo tensor con todas las filas
+  rellenadas al largo de la más larga. El export cuantiza de forma
+  dinámica (int8), así que la escala se calcula sobre el tensor completo:
+  al cambiar el ancho cambiaban las escalas y cambiaban los tokens reales.
+  Medido contra el modelo real: coseno **0.88 a 0.97** entre `batch=1` y
+  `batch=N`, y **0.708** para una fila corta estirada al largo de otra.
+- **Comportamiento anterior:** el vector de un pasaje dependía del largo
+  de las otras filas del lote. Un índice armado con `BatchSize > 1` no
+  coincidía con el mismo índice armado de a uno, sin ningún error.
+- **Comportamiento nuevo:** `embedBatch` agrupa las filas por largo de
+  token (`groupByLength`) y corre un forward pass por grupo, sin padding:
+  cada tensor es exacto. Los vectores se reensamblan en el orden de
+  entrada (`embedGrouped`).
+- **Verificado el 2026-11-19** contra `qwen3-embed-0.6b`: `batch=1` vs
+  `batch=5` da coseno **1.000000** (antes 0.882372). `TestGoldenVectors`
+  sigue pasando.
+- **Arreglado en:** `fix(embed): agrupar las filas por largo de token para
+  que el lote no rellene` (rama `mod/embed-padding`). El diagnóstico
+  original quedó en `733c8ce`.
+- **Ojo con el número:** el coseno 1.000000 de `TestBatchOneEqualsBatchN`
+  sale porque los cinco textos del test tienen **largos distintos** (12,
+  22, 2, 31 y 16 tokens), así que cada grupo queda con una sola fila y
+  cada forward pass lleva una fila. El mecanismo de fondo —la escala
+  global de cuantización— sigue abierta: ver la sección de arriba.
+- **Alcance real:** esto cierra el eje del *padding*. No cierra el de la
+  *convivencia*: el export calcula una sola escala de cuantización por
+  forward pass, así que dos filas que comparten forward pass se contaminan
+  aunque no haya relleno. Ver la sección siguiente.
+- **Test que lo cubre:** `TestBatchOneEqualsBatchN` y
+  `TestBatchOneEqualsBatchNChunked` (con el modelo real) y
+  `TestEmbedGroupedKeepsTheOrderOfTheInput` (puro, sin modelo).
 
 ### El golden vector no encontraba el archivo de datos
 

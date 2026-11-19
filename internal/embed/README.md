@@ -49,8 +49,9 @@ transformers sobre ONNX Runtime, a través del binding `onnxruntime_go`.
 
 - **Entrada:** una lista de pasajes.
 - **Salida:** un vector por pasaje, en el orden de la entrada.
-- Con `BatchSize > 1` los pasajes se agrupan y se pasan en una sola
-  corrida; con `BatchSize <= 1` se embeddinga de a uno.
+- Con `BatchSize > 1` los pasajes se agrupan por largo de token y cada
+  grupo se pasa en una sola corrida, sin padding; con `BatchSize <= 1` se
+  embebe de a uno.
 - **Errores:** propaga los del runtime.
 
 ### Truncado
@@ -112,6 +113,7 @@ Los que lo usan hoy: `cmd/argosd`, `cmd/argosctl` y `cmd/embedspike`.
 | `ort_test.go` | Los vectores golden contra la referencia de Python, y el primer test de pooling. |
 | `ort_batch_test.go` | La equivalencia entre `batch=1` y `batch=N`, y los prefijos. |
 | `ort_pure_test.go` | Los tests puros: pooling, truncado Matryoshka, normalización y el vector cero. |
+| `ort_group_test.go` | Los tests puros de la agrupación por largo de token: el reensamblado y el orden. |
 | `ort_tokenizer_test.go` | Los tests que necesitan tokenizer pero no modelo: el armado de la query y el conteo de tokens. |
 
 ## Decisiones
@@ -143,12 +145,25 @@ Los que lo usan hoy: `cmd/argosd`, `cmd/argosctl` y `cmd/embedspike`.
 - **Costo:** el vector recortado no es el mismo que el del modelo nativo, así
   que los índices tienen que usar siempre las mismas dimensiones.
 
-### El batching rellena a la derecha
+### El batching agrupa por largo de token
 
-- **Por qué:** es lo que espera el export: `attention_mask` y `position_ids`
-  se arman por fila.
-- **Costo:** con este export el padding **no** aisla las filas: ver
-  `bugs.md`, el bug CRÍTICO de `embedBatch`.
+- **Por qué:** el export cuantiza de forma dinámica (int8), así que la
+  escala se calcula sobre el tensor completo. Rellenar a la derecha cambia
+  el ancho, cambia las escalas y cambia el vector de los tokens reales: el
+  mismo pasaje embebido con `BatchSize=1` y con `BatchSize=N` daba vectores
+  distintos (coseno 0.88-0.97). Agrupando por largo de token cada tensor
+  es exacto y el resultado coincide con el del camino secuencial
+  (coseno 1.000000 medido).
+- **Alcance:** cierra el eje del padding, no el de la convivencia. El
+  export calcula una sola escala de cuantización por forward pass, así que
+  dos filas que comparten forward pass se contaminan igual, aunque midan
+  lo mismo (coseno 0.925 medido). Ver `bugs.md`.
+- **Alternativa descartada:** rellenar con `attention_mask=0`, con
+  contenido real o a la izquierda. Descartadas: el ancho del tensor sigue
+  cambiando las escalas (medido: 0.933 a 0.949). Ver `bugs.md`.
+- **Costo:** un forward pass por grupo de largos distintos, en vez de uno
+  por lote. Consecuencia: la ventaja del batching es menor y depende de
+  cuántos textos comparten largo.
 
 ## Instalación y actualización
 

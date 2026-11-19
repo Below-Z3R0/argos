@@ -19,14 +19,13 @@ ARGOS_ORT_LIB=$HOME/Services/argos/runtime/onnxruntime-linux-x64-1.31.0/lib/libo
   go test ./internal/embed/ -cover -count=1 -v
 ```
 
-Con el modelo, la cobertura sube a **75.4 %** (y la corrida **falla**, pero
-por el bug de padding: ver más abajo).
+Con el modelo, la cobertura sube a **75.4 %**.
 
 ## Las tres capas
 
 | Capa | Archivo | Qué necesita | Cuándo corre |
 |---|---|---|---|
-| Puro | `ort_pure_test.go` | Nada | Siempre |
+| Puro | `ort_pure_test.go`, `ort_group_test.go` | Nada | Siempre |
 | Con tokenizer | `ort_tokenizer_test.go` | La librería de tokenizers (nativa, ya está en el sistema) | Siempre |
 | Con modelo | `ort_test.go`, `ort_batch_test.go` | El modelo ONNX | Sólo con `ARGOS_TEST_MODEL_DIR` |
 
@@ -96,33 +95,28 @@ ella **skipean**, no fallan.
 | Test | Qué prueba | Skip sin modelo | Estado |
 |---|---|---|---|
 | `TestGoldenVectors` | Los vectores contra la referencia de Python | Sí | **Pasa** con el modelo |
-| `TestBatchOneEqualsBatchN` | `batch=1` y `batch=N` dan el mismo vector | Sí | **Falla**: coseno 0.88-0.97, se pide ≥ 0.999 |
-| `TestBatchOneEqualsBatchNChunked` | Lo mismo con lotes de 2, 3 y 4 | Sí | **Falla**, por la misma razón |
+| `TestBatchOneEqualsBatchN` | `batch=1` y `batch=N` dan el mismo vector | Sí | **Pasa**: coseno 1.000000 |
+| `TestBatchOneEqualsBatchNChunked` | Lo mismo con lotes de 2, 3 y 4 | Sí | **Pasa** |
 | `TestBatchPassagesReturnsOneVectorPerText` | Un vector por texto, en orden y normalizado | Sí | **Pasa** |
 | `TestPrefixesAreApplied` | Los prefijos cambian el vector | Sí | **Pasa** |
 | `TestQueryInstructionOverridesTheQueryPrefix` | La instrucción gana sobre el prefijo | Sí | **Pasa** |
 
-**Los dos que fallan no son tests rotos: son el bug.** Ver el bug CRÍTICO
-en `bugs.md`: con este export, el padding cambia el vector del pasaje. El
-test lo detectó. Los números que saqué investigando:
-
-- `batch=2` con dos filas del **mismo** largo: coseno **1.000000**
-- `batch=2` con filas de **distinto** largo: coseno **0.905**
-
-O sea, el lote funciona; el padding no.
+Los dos que fallaban eran el bug, no tests rotos: detectaban que el
+padding cambiaba el vector del pasaje. Ver el bug CRÍTICO **resuelto** en
+`bugs.md`.
 
 ## La equivalencia `batch=1` vs `batch=N`
 
 Es el test que más importa del módulo, y está en `ort_batch_test.go`
-(commit `9957638`, ya commiteado; no lo toqué).
+(commit `9957638`).
 
-**Por qué importa:** el lote rellena a la derecha y arma `attention_mask` y
-`position_ids` por fila (`ort.go:390-403`), y el pooling toma sólo los
-tokens reales (`ort.go:450`). Si el padding, la máscara o los offsets se
-rompen, el vector de un pasaje cambia según cuántos otros comparten su
-lote. **Nada falla**: el vector sigue siendo válido, sólo es otro punto
-del espacio, y la búsqueda se degrada en silencio. Peor: un índice armado
-con batching no coincide con el mismo índice armado de a uno.
+**Por qué importa:** `embedBatch` agrupa las filas por largo de token y
+arma `input_ids`, `attention_mask` y `position_ids` por grupo, sin padding.
+Si el reensamblado, la máscara o los offsets se rompen, el vector de un
+pasaje cambia según cuántos otros comparten su lote. **Nada falla**: el
+vector sigue siendo válido, sólo es otro punto del espacio, y la búsqueda
+se degrada en silencio. Peor: un índice armado con batching no coincide con
+el mismo índice armado de a uno.
 
 **Lo que mide:** coseno, no igualdad exacta, porque los kernels int8
 cuantizan distinto según la forma del input. El umbral es 0.999.
@@ -135,13 +129,34 @@ ARGOS_ORT_LIB=$HOME/Services/argos/runtime/onnxruntime-linux-x64-1.31.0/lib/libo
   go test ./internal/embed/ -run 'TestBatch' -v
 ```
 
-**Estado actual:** falla. Ver `bugs.md`.
+**Estado actual:** pasa, con coseno **1.000000** entre `batch=1` y
+`batch=5` (antes: 0.882372).
+
+**Ojo:** los cinco textos del test tienen largos distintos, así que cada
+grupo de largos queda con una sola fila. Con dos textos del **mismo**
+largo, el coseno entre `batch=1` y `batch=N` baja a 0.919: el export
+calcula una sola escala de cuantización por forward pass, así que la
+convivencia también contamination. Ver `bugs.md`.
+
+## La capa pura de la agrupación
+
+`ort_group_test.go` no carga nada: ejercita la agrupación por largo de
+token y el reensamblado, que es la parte del arreglo que se puede testear
+sin modelo.
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestGroupByLengthGroupsRowsByWidth` | Las filas del mismo largo caen en el mismo grupo | Largos 1, 5, 1, 12, 5 | Grupos `{0,2}`, `{1,4}`, `{3}` |
+| `TestEmbedGroupedKeepsTheOrderOfTheInput` | Un lote de largos mezclados vuelve en el orden de la entrada, con el vector que tendría cada fila sola | Largos 1, 5, 1, 12, 5 | Vectores en orden, un forward pass por largo, nunca un lote de largos mezclados |
+| `TestEmbedGroupedRejectsAWrongVectorCount` | Un grupo que devuelve la cantidad equivocada de vectores es un error, no un descolocamiento silencioso | 2 filas | Error |
+| `TestEmbedGroupedPropagatesTheError` | Un forward pass que falla corta todo el lote | 5 filas | El error original |
 
 ## Qué NO está cubierto
 
 - **El padding en sí.** No hay forma de testear el bug de padding sin el
-  modelo, porque el bug vive en la cuantización dinámica del export. Está
-  documentado con los números medidos, no con un test.
+  modelo, porque el bug vive en la cuantización dinámica del export. La
+  agrupación lo evita por construcción (cada tensor es exacto), y el test
+  con el modelo real (`TestBatchOneEqualsBatchN`) es el que lo cierra.
 - **`attachProvider` con GPU de verdad.** `attachProvider` elige el
   execution provider según el hardware; en esta máquina hay una GPU
   Intel, así que un test del camino CUDA/ROCm dependería de la máquina.
