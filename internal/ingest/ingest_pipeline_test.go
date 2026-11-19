@@ -33,6 +33,7 @@ type stubStore struct {
 	deletedIDs          []string
 	calls               []string
 	onDeleteByPayload   func()
+	onDeleteByIDs       func()
 }
 
 func (s *stubStore) EnsureCollection(context.Context, string, int, string) (bool, error) {
@@ -61,6 +62,9 @@ func (s *stubStore) DeleteByIDs(ctx context.Context, c string, ids []string) err
 	s.deletedIDs = append(s.deletedIDs, ids...)
 	if s.deleteByIDsErr != nil {
 		return s.deleteByIDsErr
+	}
+	if s.onDeleteByIDs != nil {
+		s.onDeleteByIDs()
 	}
 	return s.fakeStore.DeleteByIDs(ctx, c, ids)
 }
@@ -767,7 +771,7 @@ func TestPruneStoreErrorAbortsTheRun(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "sub", "b.md")); err != nil {
 		t.Fatal(err)
 	}
-	store.deleteByPayloadErr = errors.New("delete caido")
+	store.deleteByIDsErr = errors.New("delete caido")
 	_, err := Run(context.Background(), walkOne(t, root, ".md"), parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
 	if err == nil {
 		t.Fatal("expected the prune error to abort the run")
@@ -786,7 +790,7 @@ func TestPruneManifestErrorAbortsTheRun(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "sub", "b.md")); err != nil {
 		t.Fatal(err)
 	}
-	store.onDeleteByPayload = func() { _ = man.Close() }
+	store.onDeleteByIDs = func() { _ = man.Close() }
 	_, err := Run(context.Background(), walkOne(t, root, ".md"), parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, opts)
 	if err == nil {
 		t.Fatal("expected the manifest error to abort the run")
@@ -837,8 +841,8 @@ func TestDryRunCountsPrunedFilesWithoutDeletingThem(t *testing.T) {
 //
 // Este test documenta el comportamiento actual. Cuando se corrija el prune
 // (borrar por path, o por un id que distinga path+hash), hay que invertir la
-// aserción: el archivo hermano tiene que conservar sus puntos.
-func TestPruneByFileHashAlsoRemovesTheIdenticalSibling(t *testing.T) {
+// aserción: el archivo hermano tiene que conservar sus puntos (BUG-5).
+func TestPruneKeepsTheIdenticalSibling(t *testing.T) {
 	root := t.TempDir()
 	body := "# Copia\n\n" + strings.Repeat("mismo contenido en dos archivos. ", 20) + "\n"
 	writeTempFile(t, filepath.Join(root, "a.md"), body)
@@ -863,11 +867,15 @@ func TestPruneByFileHashAlsoRemovesTheIdenticalSibling(t *testing.T) {
 	if stats.Removed != 1 {
 		t.Fatalf("stats %+v", stats)
 	}
-	// BUG-5: b.md seguía en disco y sus puntos desaparecieron con los de a.md.
+	// b.md sigue en disco: sus puntos no se tocan.
+	kept := 0
 	for _, p := range store.points {
 		if p.Payload["path"] == "b.md" {
-			t.Fatal("BUG-5 was fixed: update this test to assert the sibling keeps its points")
+			kept++
 		}
+	}
+	if kept == 0 {
+		t.Fatal("el hermano con el mismo contenido perdió sus puntos")
 	}
 }
 

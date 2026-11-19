@@ -334,7 +334,21 @@ func prune(ctx context.Context, present map[string]bool, store Store, man *manif
 			continue
 		}
 		if !opts.DryRun {
-			if err := store.DeleteByPayload(ctx, opts.Collection, "file_hash", st.Hash); err != nil {
+			// Delete by chunk id, not by file_hash: the hash is the content, so
+			// a rename or a duplicate shares it with the file that just got
+			// written and the payload delete would take those points too.
+			ids := make([]string, 0, len(st.Chunks))
+			for _, c := range st.Chunks {
+				ids = append(ids, c.ID)
+			}
+			var err error
+			if len(ids) > 0 {
+				err = store.DeleteByIDs(ctx, opts.Collection, ids)
+			} else {
+				// Entries written before the ids were kept have no other handle.
+				err = store.DeleteByPayload(ctx, opts.Collection, "file_hash", st.Hash)
+			}
+			if err != nil {
 				return removed, err
 			}
 			if err := man.Delete(st.Rel); err != nil {
