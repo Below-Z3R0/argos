@@ -87,21 +87,30 @@ func Walk(root string, opts Options) ([]File, error) {
 	if !st.IsDir() {
 		return nil, errors.New("vault: root is not a directory")
 	}
+	// WalkDir does not follow symlinks, and the root itself can be one: a vault
+	// mounted through a link looked like a single file and the walk returned
+	// zero documents without an error. Resolve it first.
+	if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
+		root = resolved
+	}
 	include := normalizeList(opts.Include)
 	exclude := normalizeList(opts.Exclude)
 	skipDirs := dirSet(opts.ExcludeDirs)
 
 	var files []File
+	var firstErr error
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			// A permission error on one subtree must not abort the walk.
-			if errors.Is(err, fs.ErrPermission) {
-				if d != nil && d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
+			// One unreadable entry must not abort the whole walk: the rest of
+			// the corpus is still indexable. The error is kept so a walk that
+			// ends with nothing can report why instead of returning silence.
+			if firstErr == nil {
+				firstErr = err
 			}
-			return err
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if d.IsDir() {
 			if path != root && skipDirs[d.Name()] {
@@ -141,6 +150,11 @@ func Walk(root string, opts Options) ([]File, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Zero files with an error is never a valid answer: it is the shape of the
+	// silent failures this package keeps producing.
+	if len(files) == 0 && firstErr != nil {
+		return nil, fmt.Errorf("vault: %w", firstErr)
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Rel < files[j].Rel })
 	return files, nil

@@ -14,6 +14,7 @@ que verifica cada uno está nombrado en la sección correspondiente.
 
 ## HIGH — Una raíz que es un symlink devuelve cero archivos, sin error
 
+**Estado:** ✅ **arreglado** — `Walk` resuelve la raíz con `EvalSymlinks` antes de recorrer. Con y sin barra final se cubican los mismos archivos; `TestWalkFollowsASymlinkedRoot`.
 **Archivo:** `vault.go:83-95`
 
 `Walk` valida la raíz con `os.Stat`, que **sigue** symlinks: una raíz que es un symlink a un
@@ -52,6 +53,7 @@ detectar el caso y devolver un error explícito: "la raíz es un symlink, use la
 
 ## HIGH — El recorrido aborta entero ante un error que no sea de permisos
 
+**Estado:** ✅ **arreglado** — un error en una entrada se saltea (y en un directorio hace `SkipDir`) en vez de abortar; el primero se guarda y, si la corrida termina con cero archivos, se devuelve como error. `TestWalkSkipsAnUnreadableSubtree` y `TestWalkWithUnreadableRootIsAnError`.
 **Archivo:** `vault.go:95-105`
 
 ```go
