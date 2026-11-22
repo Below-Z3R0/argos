@@ -200,6 +200,16 @@ BUG-12** y estaban en `ingest_regresion_test.go`; se invirtieron y se movieron a
 | `TestPruneKeepsTheIndexWhenTheListIsEmpty` | **BUG-12b (HIGH, arreglado)**: el extremo — una lista parcial vacía deja el store y el manifiesto como estaban. |
 | `TestCompleteIndexStillPrunesFilesThatLeftTheDisk` | el prune completo **no se perdió**: `Partial: false` con la lista completa sí borra del índice y del manifiesto el archivo que ya no está en disco. |
 
+## 2 quater. El recorrido parcial (`ingest_walk_partial_test.go`)
+
+Estos tests cubren el HIGH de `internal/vault`: un recorrido que **no pudo leer todo** deja una
+lista incompleta, y el prune no puede borrar del índice lo que solo faltó en la lista.
+
+| test | qué fija |
+|---|---|
+| `TestPruneIsSkippedWhenTheWalkWasPartial` | **HIGH de `vault` (arreglado)**: con un `vault.WalkResult` que tiene `Skipped` (el recorrido no pudo leer un subdirectorio), el prune **no corre**: el archivo que quedó fuera de la lista conserva sus puntos y su entrada del manifiesto; `stats.Removed == 0`. Sin el arreglo, `removed=1` y el archivo desaparecía del índice aunque siguiera en disco. |
+| `TestPruneStillRunsWhenTheWalkWasComplete` | el prune completo **no se perdió**: con un `WalkResult` sin `Skipped`, `RunWalk` sí borra del índice el archivo que ya no está en disco. |
+
 ---
 
 ## 3. Cobertura por función

@@ -1345,9 +1345,20 @@ func cmdIndex(args []string) error {
 	// delete it from the index for good (BUG-12).
 	partial := false
 
-	files, err := vault.Walk(cfg.Paths.Vault, opts)
+	// The walk has to say what it could not read: a list that is missing
+	// files that are still on disk is not the corpus, and the prune would
+	// delete them from the index (HIGH, `internal/vault/bugs.md`).
+	res, err := vault.WalkChecked(cfg.Paths.Vault, opts)
 	if err != nil {
 		return err
+	}
+	files := res.Files
+	if res.Partial() {
+		partial = true
+		fmt.Fprintf(os.Stderr, "aviso: %d entrada(s) del vault no se pudieron leer; el prune se omite\n", len(res.Skipped))
+		for _, s := range res.Skipped {
+			fmt.Fprintf(os.Stderr, "  %s: %v\n", s.Path, s.Err)
+		}
 	}
 	if *pathFilter != "" {
 		files = filterByPath(files, *pathFilter)
@@ -1367,6 +1378,9 @@ func cmdIndex(args []string) error {
 		!sameList(opts.ExcludeDirs, cfg.Filters.ExcludeDirs) {
 		partial = true
 	}
+	// The result the indexer gets: the files that survived the filters, plus
+	// the entries the walk could not read. The prune needs both.
+	walked := vault.WalkResult{Files: files, Skipped: res.Skipped}
 	summary := vault.Summarize(files)
 
 	fmt.Printf("vault    %s\n", cfg.Paths.Vault)
@@ -1420,11 +1434,11 @@ func cmdIndex(args []string) error {
 	if *dry {
 		return nil
 	}
-	return runIndex(cfg, files, chunkCfg, *full, manifestPath, partial)
+	return runIndex(cfg, walked, chunkCfg, *full, manifestPath, partial)
 }
 
 // runIndex wires the real pipeline: model, Qdrant, manifest and ingest.
-func runIndex(cfg config.Config, files []vault.File, chunkCfg config.Chunking, full bool, manifestPath string, partial bool) error {
+func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunking, full bool, manifestPath string, partial bool) error {
 	cat, err := openCatalog()
 	if err != nil {
 		return err
@@ -1505,8 +1519,8 @@ func runIndex(cfg config.Config, files []vault.File, chunkCfg config.Chunking, f
 	}
 
 	last := time.Now()
-	stats, err := ingest.Run(
-		context.Background(), files, parse.DefaultRegistry(), splitter, emb, st, man,
+	stats, err := ingest.RunWalk(
+		context.Background(), walked, parse.DefaultRegistry(), splitter, emb, st, man,
 		ingest.Options{
 			Collection:   cfg.Index.Collection,
 			Model:        m.ID,

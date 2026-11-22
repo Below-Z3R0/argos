@@ -45,7 +45,7 @@ vault.Walk ──▶ Run
 Dos invariantes de orden, ambas en comentarios del código y **fijadas por tests**:
 
 - **El upsert va antes que el delete.** Si el embed falla, el archivo conserva sus puntos viejos
-  en vez de perderlos. `ingest.go:272` (upsert) → `ingest.go:281` (delete).
+  en vez de perderlos. `ingest.go:298` (upsert) → `ingest.go:307` (delete).
 - **El prune corre al final**, después de todos los archivos, no en paralelo ni por archivo.
 
 ### Contratos con el resto
@@ -84,7 +84,7 @@ type Store interface {
 
 Es la parte más sutil del módulo y está repartida en dos chequeos dentro de `indexFile`.
 
-**Chequeo 1 — puerta rápida (`ingest.go:162-165`).** Si el archivo ya estaba en el manifiesto y
+**Chequeo 1 — puerta rápida (`ingest.go:188-191`).** Si el archivo ya estaba en el manifiesto y
 `model` coincide **y** `MTime` coincide **y** `Size` coincide, se saltea sin leer el archivo:
 
 ```go
@@ -97,7 +97,7 @@ if !opts.Full && known && prev.Model == opts.Model &&
 Es una optimización: un archivo intacto no se vuelve a leer ni a hashear en cada indexada. Un
 archivo *tocado* (mtime nuevo) pero con el mismo contenido **cae** al chequeo 2.
 
-**Chequeo 2 — la decisión real (`ingest.go:170-172`).** Se hashea el contenido y se compara:
+**Chequeo 2 — la decisión real (`ingest.go:196-198`).** Se hashea el contenido y se compara:
 
 ```go
 if !opts.Full && prev.Hash == hash && prev.Model == opts.Model {
@@ -117,7 +117,7 @@ De ahí se sigue la regla que hay que tener clara:
 `Options.Full` (`--full`) desactiva **los dos** chequeos: ignora el manifiesto y re-embebe todo.
 Ojo: `Full` no borra el manifiesto previo — se lo conserva a propósito, porque sus `ChunkRef.ID`
 son la única forma de saber qué puntos hay que borrar después del upsert
-(`ingest.go:208-219`).
+(`ingest.go:234-245`).
 
 **El modelo entra en la comparación, el hash no.** El `file_hash` del payload es el hash del
 *contenido* (`vault.Hash(file.Path)`), no del par contenido+modelo. Si el modelo cambia, el
@@ -134,7 +134,7 @@ modelo distinto todos los ids "previos" coinciden y el chunk se reusaría con el
 modelo viejo. Por eso el reuso exige que el modelo coincida:
 
 ```go
-// ingest.go:227-235
+// ingest.go:253-261
 sameModel := prev.Model == opts.Model
 ...
 if previous[c.ID] && !opts.Full && sameModel {
@@ -147,7 +147,7 @@ Ver `bugs.md` (BUG-6).
 
 **Reuso de chunks.** Los IDs de chunk son deterministas (UUID v5), así que un chunk que no cambió
 conserva su ID. En una edición, `toEmbed` contiene solo los chunks nuevos y `stale` los que
-desaparecieron (`ingest.go:208-219`). Ojo: el ID del chunk se deriva de su **hash de texto**, así
+desaparecieron (`ingest.go:234-245`). Ojo: el ID del chunk se deriva de su **hash de texto**, así
 que un chunk cuyo texto cambió tiene un ID nuevo y el viejo queda en `stale` → se borra. Lo que
 no cambia es el texto del chunk: si el contenido es idéntico, el ID es idéntico y el vector
 antiguo se conserva.
@@ -156,11 +156,11 @@ antiguo se conserva.
 
 ## 3. El prune
 
-Al final de la corrida, `prune` (`ingest.go:336-372`) recorre el manifiesto y borra del store los
+Al final de la corrida, `prune` (`ingest.go:362-398`) recorre el manifiesto y borra del store los
 archivos que **no vinieron en la lista** de `present`:
 
 ```go
-// ingest.go:343-361
+// ingest.go:369-387
 for _, st := range all {
     if present[st.Rel] {
         continue
@@ -184,13 +184,27 @@ cuando esa lista es el corpus entero. `Options.Partial` lo dice: cuando está en
 **no corre** (lo que hace `argosctl index --path` / `--limit` / con filtros). El default es
 `false`: el prune completo no cambia — **BUG-12 (HIGH)**, arreglado, ver `bugs.md`.
 
+**Lo mismo pasa con un recorrido incompleto.** Si `vault.Walk` no pudo leer una parte del árbol, la
+lista está incompleta: lo que falta **sigue en disco** y el prune lo borraría del índice. Por eso
+existe `RunWalk`, que recibe el `vault.WalkResult` completo:
+
+```go
+stats, err := ingest.RunWalk(ctx, res, reg, splitter, emb, store, man, opts)
+// res.Partial() → el recorrido fue incompleto → el prune NO corre
+```
+
+`Run` sigue existiendo con su firma de siempre (es el wrapper que arma un `WalkResult` sin
+saltados) y `Options.Partial` sigue mandando: `RunWalk` corre el prune solo si **ninguna** de las
+dos señales dice "esto no es el corpus entero". Cubierto por
+`TestPruneIsSkippedWhenTheWalkWasPartial` y `TestPruneStillRunsWhenTheWalkWasComplete`.
+
 Con `--dry-run` el prune **cuenta** pero no borra: `removed++` sin tocar el store ni el manifiesto.
 
 ---
 
 ## 4. El payload: `dirs` y por qué existe `--path-prefix`
 
-Cada punto lleva este payload (`ingest.go:257-269`):
+Cada punto lleva este payload (`ingest.go:283-295`):
 
 | clave | tipo | para qué |
 |---|---|---|
@@ -206,7 +220,7 @@ Cada punto lleva este payload (`ingest.go:257-269`):
 | `tags` | []string | tags del frontmatter |
 | `lang` | string | idioma detectado |
 
-`dirs` lo calcula `parentDirs` (`ingest.go:323-334`): para `learning/projects/argos/README.md`
+`dirs` lo calcula `parentDirs` (`ingest.go:349-360`): para `learning/projects/argos/README.md`
 devuelve `["learning", "learning/projects", "learning/projects/argos"]`. Un archivo en la raíz no
 tiene ancestros → `dirs` es `nil` (no una lista vacía).
 
@@ -214,7 +228,7 @@ Esto es lo que hace posible el filtro por carpeta: `argosctl search --path-prefi
 mete `filters["dirs"] = "learning/projects"` en el filtro de Qdrant, y como el payload trae
 **todos** los ancestros, un match exacto alcanza a todo lo que está debajo de esa carpeta. El
 índice keyword sobre `dirs` lo crea `store/qdrant.EnsurePayloadIndexes`
-(`internal/store/qdrant/store.go:153`) — y solo si la colección es nueva (`ingest.go:99-107`):
+(`internal/store/qdrant/store.go:153`) — y solo si la colección es nueva (`ingest.go:124-132`):
 en una colección existente Qdrant ya lo tiene, y recrearlo en cada indexada serían cinco llamadas
 que vuelven con "already exists".
 
@@ -227,10 +241,10 @@ usa el prune.
 
 `Options.DryRun` recorre y cuenta **sin escribir nada**:
 
-- no llama a `EnsureCollection` ni a `EnsurePayloadIndexes` (`ingest.go:95`);
-- no embebe: devuelve `len(toEmbed)` como número de vectores *que se embeberían* (`ingest.go:237-239`);
+- no llama a `EnsureCollection` ni a `EnsurePayloadIndexes` (`ingest.go:120`);
+- no embebe: devuelve `len(toEmbed)` como número de vectores *que se embeberían* (`ingest.go:263-265`);
 - no hace upsert, ni delete de chunks stale, ni `manifest.Put`;
-- el prune cuenta lo que se borraría pero no borra (`ingest.go:347`).
+- el prune cuenta lo que se borraría pero no borra (`ingest.go:373`).
 
 Sobre el vault real, `--dry-run` ve **6737 archivos**. Es el número de archivos que *entran* con
 los filtros de la config (`filters.include`, `filters.exclude_dirs`), no el total de archivos en
@@ -243,7 +257,7 @@ entrarían; con `--chunks` parsea y chunkea para contar, y ahí sí necesita el 
 
 ## 6. Lotes, RAM y concurrencia
 
-**Lotes.** `upsertBatches` (`ingest.go:305-317`) parte los puntos de un archivo en lotes de
+**Lotes.** `upsertBatches` (`ingest.go:331-343`) parte los puntos de un archivo en lotes de
 `Options.BatchSize` y espera **una sola vez, al final**:
 
 ```go
@@ -256,23 +270,23 @@ más lento que esperar una vez.
 **Sobre `resources.batch`.** El comando de indexación **no** usa `cfg.Resources.Batch`: pasa
 `BatchSize: 64` hardcodeado (`cmd/argosctl/main.go`). El default de `resources.batch` en la config
 es `1`, que es el tamaño de lote *del embedder*, no del upsert. El default interno de
-`Options.BatchSize` cuando es `<= 0` es `128` (`ingest.go:89-91`). Los tres números son
+`Options.BatchSize` cuando es `<= 0` es `128` (`ingest.go:93-95`). Los tres números son
 distintos y sólo uno está en la config: ver `bugs.md` (BUG-7).
 
 **RAM.** El pico de memoria es el lote: los vectores de todos los chunks del archivo se materializan
-juntos en `vecs` antes de convertirse en puntos (`ingest.go:227-255`), y `toEmbed` son **todos** los
+juntos en `vecs` antes de convertirse en puntos (`ingest.go:253-281`), y `toEmbed` son **todos** los
 chunks del archivo cuando hay que reindexarlo. Un lote grande pide del orden de **~1600 MB**: con
 1024 dims en float32 son 4 KB por vector, y el pico real es vec + puntos + texto + sparse. Con el
 lote de 64 y archivos de ~50 chunks el pico es mucho menor, pero un archivo con 800 chunks pega.
 
-**Concurrencia.** El recorrido es **secuencial**: `for i, file := range files` (`ingest.go:111`).
+**Concurrencia.** El recorrido es **secuencial**: `for i, file := range files` (`ingest.go:136`).
 No hay goroutines en el paquete. Las consecuencias:
 
-- el **orden importa** y es el de `vault.Walk` (ordenado por path, `vault.go:82`): el progreso y los
+- el **orden importa** y es el de `vault.Walk` (ordenado por path, `vault.go:205`): el progreso y los
   errores salen en ese orden;
 - un error en un archivo **no detiene** la corrida: se acumula en `stats.Errors` y se sigue con el
-  siguiente (`ingest.go:117-120`);
-- el `ctx.Err()` se comprueba **por archivo** (`ingest.go:113`): cancelar el contexto aborta entre
+  siguiente (`ingest.go:142-145`);
+- el `ctx.Err()` se comprueba **por archivo** (`ingest.go:138`): cancelar el contexto aborta entre
   archivos, no en medio de uno;
 - la concurrencia real está en el embedder y en el store, no acá.
 
@@ -301,10 +315,10 @@ type Options struct {
 (`added`/`updated`/`skipped`), `Chunks`, `Embed`, `Reused`, `Current`, `Total`.
 
 `actionFor` decide entre `added` y `updated` por si el archivo **ya estaba** en el manifiesto
-(`ingest.go:388-393`): un archivo reindexado porque cambió el modelo cuenta como `updated`, no
+(`ingest.go:414-419`): un archivo reindexado porque cambió el modelo cuenta como `updated`, no
 como `added`.
 
-**Docling / layout.** `activeLayout` (`ingest.go:377-386`): `never` → nunca; `always` → siempre;
+**Docling / layout.** `activeLayout` (`ingest.go:403-412`): `never` → nunca; `always` → siempre;
 `auto` (default) → sólo si `doc.Meta["needs_ocr"] == "true"`, o sea un PDF sin capa de texto.
 Indexar un chunk vacío es peor que pagar los segundos extra. Si la conversión falla, se sigue con
 el documento original: el error de Docling **no** es fatal.
