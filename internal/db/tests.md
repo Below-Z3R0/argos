@@ -1,6 +1,6 @@
 # Tests de `internal/db`
 
-> 2 archivos, 36 tests (7 + 29), **97.6%** de cobertura de statements (antes: 88.2%).
+> 4 archivos, 57 tests (7 + 29 + 4 + 17), **95.8%** de cobertura de statements (antes: 88.2%).
 > Sin red, sin Qdrant, sin ONNX. Todo con `t.TempDir()`.
 >
 > ```bash
@@ -61,7 +61,7 @@ disparan la regla de superposición.
 | `TestGetCorruptMeta` | Un `meta.json` ilegible hace fallar `Get`, y el error nombra la base |
 | `TestListSkipsCorruptBase` | `List` se salta la base corrupta y devuelve solo las buenas |
 | `TestListSkipsIncompleteDir` | Un directorio sin `meta.json` y un archivo suelto en el root no son bases |
-| `TestRemoveCorruptBaseFails` | `Remove` de una base corrupta falla y **no** borra el directorio (bug HIGH) |
+| `TestRemoveCorruptBaseWorks` | `Remove` de una base con `meta.json` corrupto **sí** la borra (el bug HIGH original, ya arreglado por API) |
 
 ### List, Get y Remove
 
@@ -97,6 +97,75 @@ disparan la regla de superposición.
 
 ---
 
+## `db_remove_test.go` — la contracara del arreglo (4 tests)
+
+> Agregado junto con `28e139b` y `8de71fc`: fijan el comportamiento **nuevo** de `Remove`
+> después de que dejara de exigir un `Get` previo.
+
+| Test | Qué fija |
+|---|---|
+| `TestRemoveDeletesABaseWithCorruptMetadata` | `Remove` borra una base cuyo `meta.json` no es JSON válido: es la que el operador necesita sacar |
+| `TestRemoveRejectsNamesThatEscapeTheRoot` | `Remove` rechaza `""`, `"."`, `".."`, `"../otra"` y `"a/b"` |
+| `TestRemoveMissingBaseIsAnError` | `Remove` de una base inexistente es un error, no un no-op |
+| `TestRemoveRefusesADirectoryWithoutMetadata` | Un directorio cualquiera bajo la raíz **no** se borra: sin `meta.json` no es una base (la contracara del arreglo) |
+
+---
+
+## `db_regresion_test.go` — la pasada de regresión (17 tests)
+
+> Pasada de regresión **con contexto cero** (2026-11-19). No se sabe qué se cambió hace poco;
+> cada test documenta el **comportamiento actual** y por qué es un bug. Cuando se arregle, el
+> test tiene que cambiar. Todos en `t.TempDir()`, sin red, sin Qdrant.
+
+### Nombres que escapan de la raíz
+
+| Test | Qué fija |
+|---|---|
+| `TestCreateAcceptsNamesThatRemoveRejects` | `Create` acepta `a/b` y `../escapada`; `Remove` los rechaza. La base queda creada y **sin forma de borrarse** |
+| `TestBaseOutsideTheRootIsInvisible` | La base `../escapada` escribe el `meta.json` fuera del root y `List()` no la ve |
+| `TestGetReachesOutsideTheRoot` | `Get` sí alcanza un nombre con `..`: lee el `meta.json` fuera de la raíz |
+| `TestCreateWithDotDotStaysInsideTheRoot` | `".."` sí escapa… no: `unique()` lo renombra, porque `<root>/..` existe. Documenta por qué `".."` es menos grave que `"../escapada"` |
+
+### Directorios huérfanos y symlinks
+
+| Test | Qué fija |
+|---|---|
+| `TestOrphanDirectoryBlocksTheNameAndCannotBeRemoved` | Un directorio sin `meta.json` **ocupa el nombre** (`unique` lo renombra) y `Remove` lo rechaza: el nombre queda squateado para siempre |
+| `TestListSkipsSymlinkedBaseButGetFindsIt` | `List()` salta los symlinks (`e.IsDir()` es `false` para un enlace) pero `Get()` los sigue |
+| `TestRemoveDeletesTheSymlinkNotTheTarget` | `Remove` borra el enlace, no el destino: la base real queda en disco |
+
+### Bordes de `within`
+
+| Test | Qué fija |
+|---|---|
+| `TestEmptySourceInAMetaBlocksEveryNewBase` | `within(child, "")` da `true` para cualquier path absoluto: una base con `source` vacío bloquea **todas** las creations |
+| `TestRootSourceDoesNotOverlapWithSubdir` | `within("/a", "/")` es `false`: una base sobre `/` no se superpone con sus subcarpetas |
+
+### Nombre y colección desalineados
+
+| Test | Qué fija |
+|---|---|
+| `TestGenerationKeepsTheOldCollectionOnCollision` | `CreateGeneration` con colección explícita: `unique()` renombra el nombre pero la colección se queda con la del nombre viejo |
+| `TestReindexOnACorruptPreviousGenerationMisalignsNameAndCollection` | El caso que dispara `db reindex`: la generación anterior corrupta deja la base nueva apuntando a la colección de la vieja |
+
+### La CLI y el arreglo de "base corrupta"
+
+| Test | Qué fija |
+|---|---|
+| `TestCLISequenceStillFailsOnACorruptBase` | El orden de `db rm` (`Get` → borrar colección → `Remove`) corta en el `Get`: el arreglo de `28e139b` está en el sitio equivocado |
+| `TestCorruptBaseIsInvisibleToTheOverlapCheck` | Una base corrupta no cuenta para la regla de superposición: el mismo corpus se indexa dos veces |
+
+### Nombres, colecciones y corpus
+
+| Test | Qué fija |
+|---|---|
+| `TestCorpusContainingTheRootIsAccepted` | El corpus puede ser un ancestro de la raíz de bases: la base se indexa a sí misma |
+| `TestMetaNameDifferentFromDirectoryLeavesTheBaseHalfRemoved` | El `name` del `meta.json` puede no ser el del directorio: `db rm` borra la colección y después falla al borrar el directorio |
+| `TestTwoBasesCanShareTheSameCollection` | Una colección explícita se puede repetir entre dos bases: `db rm` de una deja a la otra sin colección |
+| `TestUniqueTreatsADanglingSymlinkAsFree` | `unique()` usa `os.Stat` (sigue symlinks): un symlink colgante hace fallar `Create` con `file exists` y no se puede quitar por la API |
+
+---
+
 ## Cobertura por función
 
 | Función | Antes | Ahora |
@@ -109,23 +178,24 @@ disparan la regla de superposición.
 | `Create` | 100% | 100% |
 | `CreateGeneration` | 100% | 100% |
 | `create` | 85.7% | **92.9%** |
-| `Remove` | 100% | 100% |
+| `Remove` | 100% | **84.6%** |
 | `within` | 100% | 100% |
 | `unique` | 88.9% | **100%** |
 | `Slugify` | 100% | 100% |
-| **total** | **88.2%** | **97.6%** |
+| **total** | **88.2%** | **95.8%** |
 
-### Lo que queda sin cubrir (2 statements)
+### Lo que queda sin cubrir (4 statements)
 
 | Statement | Por qué |
 |---|---|
 | `db.go:126-127` | `json.MarshalIndent` de `Meta` fallando. `Meta` son strings, int y `time.Time`: `MarshalIndent` no puede fallar. No hay forma de provocarlo sin cambiar el tipo |
 | `db.go:129-130` | `os.WriteFile` de `meta.json` fallando. Requiere que el directorio exista y no sea escribible (permisos o filesystem lleno) — no determinista en un `t.TempDir()` normal |
+| `db.go:149-150` | `Remove` sobre un path que existe pero no es un directorio. `m.Dir(name)` siempre apunta dentro del root, así que hace falta un archivo con el nombre de una base |
+| `db.go:159` | `os.Stat` de `meta.json` fallando con un error **distinto** de "no existe" (permisos). El caso "no existe" sí está cubierto |
 
-Los dos son ramas de error de I/O que solo se alcanzan con un filesystem en falla. Cubrirlas
+Los primeros son ramas de error de I/O que solo se alcanzan con un filesystem en falla. Cubrirlas
 exigiría un `t.TempDir()` con permisos revueltos y una carrera contra el `MkdirAll` de la
-línea 121, o unFS en solo-lectura. No valía la pena: 97.6% ya está muy por encima del 88% que
-pide el encargo, y las dos ramas no esconden lógica.
+línea 121, o un FS en solo-lectura. No valía la pena.
 
 ---
 

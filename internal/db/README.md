@@ -1,6 +1,6 @@
 # `internal/db` — el registro de bases
 
-> 189 líneas. Sin red, sin Qdrant, sin ONNX: este paquete solo es **metadato en disco**.
+> 210 líneas. Sin red, sin Qdrant, sin ONNX: este paquete solo es **metadato en disco**.
 > Todo lo demás (embeddings, vectores) vive en `internal/store/qdrant` e `internal/ingest`.
 
 ## Qué es una base
@@ -43,12 +43,14 @@ Dos consecuencias prácticas:
 1. El prefijo `argos_` es espacio de nombres del proyecto: no colisiona con nada que el
    usuario haya creado a mano en Qdrant.
 2. La derivación ocurre **después** de resolver la colisión de nombre (`m.unique`, `db.go:113`),
-   así que el sufijo aleatorio también queda en el nombre de la colección. Nunca queda una
-   colección `argos_vault` apuntando a dos bases distintas.
+   así que el sufijo aleatorio también queda en el nombre de la colección. Con la derivación
+   automática, nunca queda una colección `argos_vault` apuntando a dos bases distintas.
 
 > Excepción: `db reindex` (`cmd/argosctl/main.go:2673`) pasa `Collection: "argos_" + baseName`
 > explícito. Es el mismo string, pero lo calcula el caller: si el nombre cambiara entre la
-> derivación y la llamada, la colección y la base quedarían desalineadas.
+> derivación y la llamada, la colección y la base quedarían desalineadas. **Y eso pasa**: con
+> la generación anterior corrupta, el nombre se renombra pero la colección se queda con la
+> vieja. Ver `bugs.md` → «HIGH — `db reindex` con la generación anterior corrupta».
 
 ## Persistencia: `meta.json` por base, no un registro global
 
@@ -72,7 +74,9 @@ No hay un índice central. Cada base es un directorio bajo el root del manager:
 | `List()` | **se lo salta** (`db.go:72-73`: "an incomplete directory is not a base") |
 
 Consecuencia: una base con `meta.json` corrupto **desaparece de `db list`** pero el directorio
-sigue en disco. Ver `bugs.md` → "Una base corrupta es invisible y no se puede borrar".
+sigue en disco. Por API `Remove` sí la borra (`db.go:139-162`), pero **desde la CLI no**:
+`db rm` hace `Get` antes de `Remove` (`cmd/argosctl/main.go:1877`) y aborta ahí. Ver `bugs.md`
+→ «HIGH — Una base con `meta.json` corrupto no se puede borrar desde la CLI».
 
 ## Creación: `Create` y `CreateGeneration`
 
@@ -87,6 +91,9 @@ meta, err := mgr.Create(dbpkg.Meta{Source: "/ruta/al/corpus", Model: "bge-m3", D
 2. **Chequea superposición** contra todas las bases existentes.
 3. **Resuelve el nombre**: si viene vacío, `Slugify(filepath.Base(Source))` (`Mi Carpeta` →
    `mi-carpeta`); después `m.unique()` le agrega un sufijo de 4 hex si el directorio ya existe.
+   ⚠️ El nombre **no se valida**: puede traer `..` o `/`. `Remove` sí valida (`db.go:140`), así
+   que `Create` puede dejar bases que la API no puede borrar. Ver `bugs.md` → «MEDIUM —
+   `Create` acepta nombres que `Remove` rechaza».
 4. **Deriva la colección** (`argos_<nombre>`) si no viene.
 5. **Sella `Created`** con `time.Now().UTC()` si viene cero.
 6. **Escribe** `<root>/<nombre>/meta.json`.
@@ -114,21 +121,28 @@ if within(meta.Source, other.Source) || within(other.Source, meta.Source) {
 }
 ```
 
-`within(child, parent)` (`db.go:144`) es: `child == parent` **o** `child` empieza con
+`within(child, parent)` (`db.go:164-170`) es: `child == parent` **o** `child` empieza con
 `parent + separador`. El separador importa: `/a/bc` **no** está dentro de `/a/b`.
 
 Por qué importa: indexar la misma carpeta dos veces wastes embeddings (dinero y tiempo de CPU) y
 hace que la búsqueda devuelva **duplicados** del mismo pasaje, con scores distintos.
 
 > La comparación es **léxica sobre el path absoluto**, no sobre el path resuelto. Ver `bugs.md`
-> → "La superposición no ve los symlinks".
+> → «MEDIUM — La superposición se compara por path léxico, no por path resuelto».
+>
+> Dos bordes de `within` que rompen la regla: con `parent` vacío todo path absoluto queda
+> "dentro", y con `parent` `/` nada queda dentro. Ver `bugs.md` → «MEDIUM — `within("/a", "/")`
+> es falso» y «MEDIUM — `within(child, "")` es `true`».
 
 ## Borrado: `Remove` no toca Qdrant
 
 ```go
-// db.go:134-136
+// db.go:134-138
 // Remove deletes the metadata directory. The collection is the caller's job:
 // this package does not talk to Qdrant.
+// Remove deletes a base. It does not read meta.json first: a base whose
+// metadata is corrupt is exactly the one the operator needs to remove, and
+// requiring a valid file made it impossible to delete from the CLI.
 ```
 
 | Operación | Qué borra | Dónde vive el código |
@@ -142,6 +156,12 @@ nueva (`-v2`) y prunea la que corresponde; la colección vieja queda viva y busc
 El orden en `db rm` es deliberado: primero se borra la colección en Qdrant, y solo después el
 metadato. Si Qdrant no responde, el comando falla **sin** borrar la base — el usuario no
 termina con una base huérfana que apunta a una colección que ya no existe.
+
+El orden tiene un costo: el paso 1 (`mgr.Get`) aborta el comando si el `meta.json` está roto,
+así que una base corrupta **no se puede borrar desde la CLI**. Y si el paso 3 falla (el `name`
+del `meta.json` no coincide con el directorio), la colección **ya** se borró y la base queda a
+medias. Ver `bugs.md` → «HIGH — Una base con `meta.json` corrupto…» y «MEDIUM — El nombre
+dentro de `meta.json` puede no coincidir con el directorio».
 
 ## Superficie de la API
 
