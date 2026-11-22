@@ -1,18 +1,20 @@
 # BUGS — `internal/runtime`
 
-**Veredicto: hay 2 bugs reales.** El módulo son 184 líneas en 3 archivos sin dominio propio
-(identidad de build, contrato de datos, instrumentación). Dos de los defectos encontrados son de
-producción y Affectan a `/metrics`, que es un endpoint que Prometheus consume.
+**Veredicto: hay 2 bugs reales, y los 2 están arreglados.** El módulo son 184 líneas en 3 archivos
+sin dominio propio (identidad de build, contrato de datos, instrumentación). Los dos defectos
+encontrados son de producción y afectan a `/metrics`, que es un endpoint que Prometheus consume.
+Ambos se corrigieron en el mismo commit (`fix(runtime): el sufijo del summary va antes de las
+labels`, rama `mod/runtime-b1`).
 
 Severidad: **CRITICAL** (rompe el uso normal) · **HIGH** (puede fallar en producción) ·
 **MEDIUM** (degradación o trampa futura) · **LOW** (higiene).
 
 Los dos bugs verificados:
 
-| # | Severidad | Dónde | Qué pasa |
-|---|---|---|---|
-| **B-1** | **HIGH** | `metrics.go:134` | El summary con labels emite una línea **inválida** para Prometheus: `name{labels}_sum` en vez de `name_sum{labels}`. Un parser real rechaza el scrape. |
-| **B-2** | **MEDIUM** | `metrics.go:133` | Un `nil` panic cuando el mismo nombre de métrica se usa como contador y como summary: `o := r.obs[key]` y `r.obs[key]` es `nil` para la clave que solo vive en `r.values`. |
+| # | Severidad | Dónde | Qué pasa | Estado |
+|---|---|---|---|---|
+| **B-1** | **HIGH** | `metrics.go:167` (antes: `:134`) | El summary con labels emite una línea **inválida** para Prometheus: `name{labels}_sum` en vez de `name_sum{labels}`. Un parser real rechaza el scrape. | ✅ **arreglado** |
+| **B-2** | **MEDIUM** | `metrics.go:101` (`claim`), antes `:133` | Un `nil` panic cuando el mismo nombre de métrica se usa como contador y como summary: `o := r.obs[key]` y `r.obs[key]` es `nil` para la clave que solo vive en `r.values`. | ✅ **arreglado** |
 
 Los dos son **pre-existentes al módulo** (venían de `internal/metrics`), no los introdujo la fusión
 de `version` + `types` + `metrics`. Lo que sí hizo la fusión: `types.go` no tenía defaults
@@ -22,7 +24,7 @@ documentados y `version.go` no tenía test.
 
 ## B-1 — HIGH — El summary con labels produce una línea que Prometheus rechaza
 
-**Archivo:** `metrics.go:130-135` (`Render`, rama `case "summary"`)
+**Archivo:** `metrics.go:167` (`Render`, rama del summary) — antes `:130-135`
 
 ```go
 case "summary":
@@ -82,23 +84,58 @@ name, labels := splitKey(key)
 fmt.Fprintf(&b, "%s_sum%s %g\n%s_count%s %d\n", name, labels, o.sum, name, labels, o.count)
 ```
 
-El arreglo toca `metrics.go`, que está **fuera del alcance** de este encargo. Se documenta acá.
+**Estado:** ✅ **arreglado** — commit `fix(runtime): el sufijo del summary va antes de las labels`
+(rama `mod/runtime-b1`; es el HEAD de la rama. El hash exacto no puede estar en el commit que
+arregla el bug —sería el hash de sí mismo—, así que va en el mensaje del commit que lo marque,
+como se hizo en `internal/ingest/bugs.md`).
 
-**Test que falta:** el que cierra el hueco está en `tests.md`. El test actual
-(`TestRenderCounterGaugeSummary`) solo usa `Observe` **sin** labels, que es justo el caso que sí
-funciona — por eso la suite está verde con el bug vivo.
+El arreglo no fue "partir la clave": se cambió la **clave misma**. La clave pasó de ser un `string`
+(`name{labels}`) a ser una `seriesKey{name, labels}`, con el nombre y el bloque de labels en campos
+separados. El sufijo ya no se pega "después" de nada: se arma sobre `key.name` y las labels van
+aparte. Con esa forma el bug no se puede reintroducir por descuido, y de paso se cayó el otro
+`{`-peligroso del módulo (L-5).
+
+**Verificado con tres parsers reales**, no a ojo. Se bajó el output exacto del módulo —el mismo
+que sirve `/metrics`— y se parseó:
+
+| Parser | Antes (HEAD) | Después |
+|---|---|---|
+| `prometheus_client` (Python) | ❌ `ValueError: Invalid value: '_sum'` | ✅ 5 familias |
+| `expfmt.TextParser` (Go, `prometheus/common`) | ❌ `expected float as value, got "_sum"` | ✅ 5 familias |
+| `textparse` (Go, `prometheus/prometheus` — **el parser del scrape real**) | ❌ `unsupported character in float while parsing` | ✅ 12 entradas |
+
+El tercero es el que importa: `textparse` es el que usa el servidor de Prometheus para scrapear, y
+es el que rechaza el output de HEAD. El "antes" y el "después", textuales:
+
+```text
+# ANTES (HEAD)                                # DESPUÉS
+# TYPE argos_model_load_seconds summary       # TYPE argos_model_load_seconds summary
+argos_model_load_seconds{model="qwen3"}_sum 4.2   argos_model_load_seconds_sum{model="qwen3"} 4.2
+argos_model_load_seconds{model="qwen3"}_count 1  argos_model_load_seconds_count{model="qwen3"} 1
+```
+
+El "antes" no es una línea fea: es el **scrape entero** caído, y con él `argos_model_load_total`,
+`argos_models_loaded`, `argos_search_total` y todo lo demás que expone el proceso.
+
+**Test que faltaba y ahora existe:** `TestRenderLabeledSummarySuffixBeforeLabels` en
+`metrics_test.go` afirma que la salida contiene `argos_model_load_seconds_sum{model="qwen3"}` y
+**no** contiene `argos_model_load_seconds{model="qwen3"}_sum`. Con el código de HEAD falla.
 
 ---
 
 ## B-2 — MEDIUM — Panic por `nil` cuando un nombre se usa como contador y como summary
 
-**Archivo:** `metrics.go:133` (`o := r.obs[key]`),、文明 `metrics.go:110-116` (armado de `byName`)
+**Estado:** ✅ **arreglado** — mismo commit que B-1 (`fix(runtime): el sufijo del summary va
+antes de las labels`, rama `mod/runtime-b1`).
+
+**Archivo:** `metrics.go:101` (`Registry.claim`) — antes `:133` (`o := r.obs[key]`) y `:110-116` (armado de `byName`)
 
 `Registry` guarda el tipo de cada métrica en `kinds map[string]string`, **indexado por nombre**, no
 por la clave completa (nombre + labels). `Render` agrupa por nombre otra vez y, en la rama `summary`,
 busca la serie en `r.obs`:
 
 ```go
+// así era antes del arreglo (los números de línea son los de HEAD):
 for key := range r.obs {           // metrics.go:110
     name := key
     if i := strings.IndexByte(key, '{'); i >= 0 {
@@ -151,6 +188,51 @@ contador), el daemon entra en panic en el handler de `/metrics`.
 **Cómo corregirlo:** indexar `kinds` por clave completa en vez de por nombre, o guardar el tipo
 dentro de la propia serie. Toca `metrics.go` → fuera del alcance de este encargo.
 
+**Cómo quedó:** el tipo de una familia se reclama **por nombre** y no por clave, y el nombre se
+registra una sola vez. `Registry.claim(name, kind)` devuelve `false` si el nombre ya tiene otro
+tipo, y el llamador descarta la escritura:
+
+```go
+func (r *Registry) claim(name, kind string) bool {
+	if k, ok := r.kinds[name]; ok {
+		return k == kind
+	}
+	r.kinds[name] = kind
+	return true
+}
+```
+
+Es la misma regla de Prometheus: **un nombre es una familia con un solo tipo**. El cliente de Go
+rechaza el doble registro con "duplicate metrics collector registration attempted"; acá no hay
+canal de error, así que la segunda registracion se ignora en vez de mezclar dos tipos bajo un
+nombre.
+
+La razón de fondo es que **dos tipos bajo un nombre no se pueden exponer**: el parser de scrape
+rechaza la segunda línea `# TYPE` para el mismo nombre
+(`second TYPE line for metric name "m"` — verificado con `expfmt`). O sea que la mezcla no es
+"una línea fea": es otro scrape roto, del mismo tipo que B-1. Con `claim` hay **exactamente una**
+línea `# TYPE` por familia, siempre.
+
+Efectos:
+
+- `Inc("m", ...)` y después `Observe("m", ...)`: gana el contador, el summary se ignora.
+- `Observe("m", ...)` y después `Inc("m", ...)`: gana el summary, el contador se ignora.
+- En los dos casos: **un** `# TYPE m`, **una** serie por nombre+labels, **sin panic**.
+
+Como el registro es por nombre y no por clave, el `nil` de `r.obs[key]` ya no puede aparecer: la
+rama de summary solo recorre claves que están en `r.obs`, y la rama de contador solo recorre
+claves que están en `r.values`. **El panic no se arregló con un `if o != nil`**: se eliminó la
+condición que lo producía.
+
+**Verificado:** `TestRenderSameNameTwoKindsDoesNotPanic` (`metrics_test.go`) cubre las dos
+direcciones y afirma que hay una sola línea `# TYPE m` y que la serie del tipo perdedor no aparece.
+Con el código de HEAD hace `panic: invalid memory address or nil pointer dereference`.
+
+**Nota de alcance:** hoy ningún nombre de métrica se usa con dos tipos (los 22 call sites usan
+nombres disjuntos), así que el comportamiento nuevo **no cambia nada observable en producción**.
+Lo que cambia es la trampa: el día que alguien use un nombre con dos tipos, el daemon ya no entra
+en panic en el handler de `/metrics`.
+
 ---
 
 ## Limitaciones conocidas
@@ -159,7 +241,7 @@ No son bugs: son propiedades del diseño que conviene saber antes de usar el mó
 
 ### L-1 — MEDIUM — La cardinalidad de las labels no está acotada por el módulo
 
-**Archivo:** `metrics.go:75-95` (`keyOf`), `metrics.go:20-25` (`Registry`)
+**Archivo:** `metrics.go:114-131` (`renderLabels`), `metrics.go:33-40` (`Registry`)
 
 El `Registry` es un mapa plano: cada combinación distinta de (nombre, labels) crea una entrada
 nueva, y **no hay tope, ni expulsión, ni reset**. La cardinalidad la define el que llama, no el
@@ -185,7 +267,7 @@ un `file_path` aparece como label de métrica, es una bomba de cardinalidad.
 
 ### L-2 — LOW — `Registry` no es usable como valor cero
 
-**Archivo:** `metrics.go:20-34`
+**Archivo:** `metrics.go:33-49` (`Registry`, `New`)
 
 `var r Registry` (sin `New()`) entra en panic en el primer `Inc`: `assignment to entry in nil map`.
 Los tres mapas internos son `nil` hasta que los inicializa `New()`.
@@ -196,7 +278,7 @@ documentado que el valor cero sea inválido. Costó un `probe` para confirmarlo.
 
 ### L-3 — LOW — `Add` acepta valores negativos en un contador
 
-**Archivo:** `metrics.go:40-46`
+**Archivo:** `metrics.go:57-66` (`Add`)
 
 `Add("c", -5, nil)` emite `c -5`. Prometheus no acepta contadores que bajan: el `TYPE` correcto
 sería `gauge`, y un contador negativo rompe las funciones de tasa (`rate()`) que calculan
@@ -207,7 +289,7 @@ Hoy no se dispara: los dos call sites de `Add` usan `float64(len(out))` y `float
 
 ### L-4 — LOW — Los valores de las labels se escapan con `%q` de Go, no con el de Prometheus
 
-**Archivo:** `metrics.go:91` (`fmt.Fprintf(&b, `%s=%q`, k, labels[k])`)
+**Archivo:** `metrics.go:129` (`fmt.Fprintf(&b, `%s=%q`, k, labels[k])`)
 
 `%q` es el escapado de Go: escapa `\`, `"` y los caracteres de control como `\t`, `\n`. Prometheus
 define su propio conjunto de escapes en el valor de la label. En los casos que importan (comillas
@@ -221,15 +303,29 @@ diferencia real pero menor, y solo con labels que contengan controles, que hoy n
 
 ### L-5 — LOW — El nombre de la métrica se extrae buscando `{`, con un caso degenerado
 
-**Archivo:** `metrics.go:105-107` y `:112-114`
+**Archivo:** antes `metrics.go:105-107` y `:112-114` — ya no aplica (ver abajo)
 
-`Render` separa nombre y labels buscando el primer `{` de la clave. Si el **nombre** de la métrica
+**Estado:** ✅ **resuelto de paso** por el arreglo de B-1.
+
+`Render` separaba nombre y labels buscando el primer `{` de la clave. Si el **nombre** de la métrica
 contiene `{` — que Prometheus no permite en un nombre de métrica, pero el módulo no lo valida — el
-parseo se rompe: la entrada `weird{name` se emite como `# TYPE weird ` (tipo vacío) y `weird{name 1`.
+parseo se rompía: la entrada `weird{name` se emitía como `# TYPE weird ` (tipo vacío) y `weird{name 1`.
 
 Verificado. No hay ningún nombre así en el repo (los 10 nombres de métrica de Argos son válidos) y
 un nombre de métrica con `{` es inválido para Prometheus de todos modos, así que el arreglo correcto
 es no permitirlo, no Handlebarlo.
+
+**Cómo quedó:** la clave ya no es un string que hay que parsear, sino una `seriesKey{name, labels}`.
+El nombre y las labels se guardan **en campos separados** desde el momento de la escritura
+(`renderLabels` arma el bloque de labels y lo guarda aparte del nombre), así que nunca hay que
+buscar un `{` para separarlos. Un nombre con `{` ahora sale en la línea `# TYPE` pero su bloque de
+labels queda vacío y sus samples salen sin labels — sigue siendo un nombre inválido para
+Prometheus, pero ya no rompe el formato de la exposición.
+
+**Lo que queda:** el módulo sigue sin **validar** los nombres de métrica. Un nombre con `{` es
+inválido para Prometheus y el módulo lo deja pasar. La validación no se agregó porque no hay ningún
+nombre así en el repo y agregar validación cambiaría la API pública (los métodos no devuelven
+error).
 
 ### L-6 — LOW — `Point` no valida que `SparseIndices` y `SparseValues` tengan el mismo largo
 
@@ -258,8 +354,8 @@ basta, no hace falta tocar código.
 | **Defaults sin `-ldflags`** | `Version="dev"`, `Commit="none"`, `Date="unknown"` y `String()` da `"dev (commit none, built unknown)"`. **Confirmado**, y es exactamente lo que hacía que la imagen se construyera sin trazabilidad antes de `1215574`. Hoy el fix está en `Makefile:9-12` y `docker/app.Dockerfile:38-41`, y el CI lo verifica: `.github/workflows/app.yml:67-70` falla el build si la imagen dice `commit none`. |
 | **El nombre del paquete en los `-ldflags`** | `github.com/Below-Z3R0/argos/internal/runtime.{Version,Commit,Date}` es correcto y coincide con `go.mod`. **Verificado** en los 2 sitios de inyección (`Makefile`, `docker/app.Dockerfile`). El `Dockerfile` de la raíz (legacy) no inyecta nada — es el que `docs/IMAGES.md:44-45` marca como legacy y sin uso. |
 | **El `README.md` no dice nada falso** | Las 141 líneas son correctas: los defaults `dev`/`none`/`unknown`, el alias `type Point = runtime.Point` en `internal/store/qdrant/store.go:27`, el mutex interno, el orden alfabético de las labels. **Una sola línea desactualizada**: `README.md:140` dice que hay que actualizar los `-ldflags` "en los tres lugares" — hay **dos** con `-X` (`Makefile` y `docker/app.Dockerfile`); el tercero (`Dockerfile` de la raíz) no inyecta. Se anota acá, no se reescribe el README. |
-| **Thread safety** | `Registry` serializa todo con un `sync.Mutex` (`metrics.go:21`), tomado en las 4 operaciones de escritura y en `Render`. Correcto. |
-| **`Render` es determinista** | Las labels se ordenan con `sort.Strings` (`metrics.go:83`) y las series también (`metrics.go:131`, `:139`), y los nombres de métrica se ordenan (`metrics.go:122`). Dos corridas con las mismas entradas dan el mismo string byte a byte. **Verificado** con el test de orden de labels. |
+| **Thread safety** | `Registry` serializa todo con un `sync.Mutex` (`metrics.go:38`), tomado en las 4 operaciones de escritura y en `Render`. Correcto. |
+| **`Render` es determinista** | Las labels se ordenan con `sort.Strings` (`metrics.go:122`) y las series también (`sortSeries`, `metrics.go:182`), y los nombres de métrica se ordenan (`metrics.go:155`). Dos corridas con las mismas entradas dan el mismo string byte a byte. **Verificado** con el test de orden de labels. |
 | **`keyOf` con labels vacías** | Devuelve el nombre pelado, sin `{}`. Es el caso de `argos_search_seconds` y `argos_rerank_seconds`, y produce `argos_search_seconds_sum 0.2` — **válido** para el parser real. |
 | **El contador con labels es válido** | `argos_model_load_total{model="qwen3",state="ready"} 3` — el parser real lo acepta sin problema. **B-1 no afecta a contadores ni gauges**, solo a summaries con labels. |
 | **El gauge es válido** | `argos_models_loaded{kind="embed"} 1` — aceptado por el parser real. |
@@ -274,10 +370,19 @@ basta, no hace falta tocar código.
 | Severidad | Cantidad | ¿Bloquea? |
 |---|---|---|
 | CRITICAL | 0 | — |
-| HIGH | 1 | **B-1 sí**: `/metrics` es un endpoint de producción y la línea inválida tira el scrape de Prometheus entero. El arreglo está en `metrics.go`, fuera del alcance de este encargo |
-| MEDIUM | 1 | B-2 no: no hay ningún nombre de métrica con dos tipos hoy. Es una trampa futura |
+| HIGH | 0 | B-1 **arreglado**: la exposición ya no emite `name{labels}_sum`, y el output se verificó contra el parser de scrape real (`textparse`) |
+| MEDIUM | 0 | B-2 **arreglado**: sin panic y con una sola línea `# TYPE` por familia |
 | LOW | 6 | No |
 
-**Prioridad sugerida:** arreglar **B-1** antes de que se despliegue la imagen. Es un cambio de 3
-líneas en `Render` y el único que afecta a producción hoy. **B-2** puede esperar a que alguien
-agregue un contador y un summary con el mismo nombre.
+**Los dos bugs de `/metrics` están cerrados.** B-1 y B-2 se corrigieron en un mismo commit
+(`fix(runtime): el sufijo del summary va antes de las labels`, rama `mod/runtime-b1`), porque el
+arreglo de B-1 —la clave pasa a ser `seriesKey{name, labels}`— es el que hace imposible el `nil` de
+B-2. Los seis LOW siguen abiertos: son propiedades del diseño, no defectos activos.
+
+**Verificación del arreglo:** tres parsers reales sobre el output exacto del módulo —
+
+| Parser | Antes | Después |
+|---|---|---|
+| `prometheus_client` (Python) | ❌ | ✅ |
+| `expfmt.TextParser` (Go) | ❌ | ✅ |
+| `textparse` (Go, scrape real) | ❌ | ✅ |
