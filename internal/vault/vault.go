@@ -78,14 +78,62 @@ func dirSet(values []string) map[string]bool {
 	return out
 }
 
-// Walk returns the files under root that pass the filters, sorted by path.
-func Walk(root string, opts Options) ([]File, error) {
+// Skip is one entry the walk could not read.
+type Skip struct {
+	Path string
+	Err  error
+}
+
+// WalkResult is the outcome of a walk: the files it found and the entries it
+// could not read. A result with skips is partial: the corpus holds more
+// files than the ones it lists.
+type WalkResult struct {
+	Files   []File
+	Skipped []Skip
+}
+
+// Partial reports whether the walk left part of the tree unread. A file that
+// disappeared while it was being read (ENOENT) does not count: it is gone,
+// not unreadable, and the prune has to remove it from the index.
+func (r WalkResult) Partial() bool {
+	for _, s := range r.Skipped {
+		if !errors.Is(s.Err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstError returns the error that best explains an empty result: a
+// non-ENOENT skip first ("I could not read it"), and only then the ENOENT of
+// a file that vanished ("it is not there anymore").
+func (r WalkResult) firstError() error {
+	var gone error
+	for _, s := range r.Skipped {
+		if !errors.Is(s.Err, fs.ErrNotExist) {
+			return s.Err
+		}
+		if gone == nil {
+			gone = s.Err
+		}
+	}
+	return gone
+}
+
+// WalkChecked walks root and reports what it found and what it could not
+// read.
+//
+// The error is reserved for a walk that cannot happen at all (missing root,
+// root that is not a directory). An entry that cannot be read is reported in
+// the result: the caller has to be able to tell a complete corpus from a
+// partial one, because it prunes the index against this list.
+func WalkChecked(root string, opts Options) (WalkResult, error) {
 	st, err := os.Stat(root)
 	if err != nil {
-		return nil, fmt.Errorf("vault: %w", err)
+		return WalkResult{}, fmt.Errorf("vault: %w", err)
 	}
 	if !st.IsDir() {
-		return nil, errors.New("vault: root is not a directory")
+		return WalkResult{}, errors.New("vault: root is not a directory")
 	}
 	// WalkDir does not follow symlinks, and the root itself can be one: a vault
 	// mounted through a link looked like a single file and the walk returned
@@ -98,15 +146,13 @@ func Walk(root string, opts Options) ([]File, error) {
 	skipDirs := dirSet(opts.ExcludeDirs)
 
 	var files []File
-	var firstErr error
+	var skipped []Skip
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// One unreadable entry must not abort the whole walk: the rest of
-			// the corpus is still indexable. The error is kept so a walk that
-			// ends with nothing can report why instead of returning silence.
-			if firstErr == nil {
-				firstErr = err
-			}
+			// the corpus is still indexable. The error is recorded so the
+			// caller can tell "I read everything" from "I read what I could".
+			skipped = append(skipped, Skip{Path: path, Err: err})
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
@@ -130,6 +176,11 @@ func Walk(root string, opts Options) ([]File, error) {
 		}
 		info, ierr := d.Info()
 		if ierr != nil {
+			// The stat failed: the file is not readable, and the reason has
+			// to reach the caller. Silently dropping it left the vault in
+			// zero files with no error (a readable-but-not-executable
+			// directory is enough to trigger it).
+			skipped = append(skipped, Skip{Path: path, Err: ierr})
 			return nil
 		}
 		if opts.MaxSize > 0 && info.Size() > opts.MaxSize {
@@ -149,15 +200,31 @@ func Walk(root string, opts Options) ([]File, error) {
 		return nil
 	})
 	if err != nil {
+		return WalkResult{}, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Rel < files[j].Rel })
+	return WalkResult{Files: files, Skipped: skipped}, nil
+}
+
+// Walk returns the files under root that pass the filters, sorted by path.
+//
+// It is the historical entry point and it cannot tell the caller whether the
+// walk was complete: a tree with an unreadable subtree returns the files it
+// could read and no error. Callers that compare the list against an index
+// (the prune does) must use WalkChecked.
+func Walk(root string, opts Options) ([]File, error) {
+	res, err := WalkChecked(root, opts)
+	if err != nil {
 		return nil, err
 	}
 	// Zero files with an error is never a valid answer: it is the shape of the
 	// silent failures this package keeps producing.
-	if len(files) == 0 && firstErr != nil {
-		return nil, fmt.Errorf("vault: %w", firstErr)
+	if len(res.Files) == 0 {
+		if ferr := res.firstError(); ferr != nil {
+			return nil, fmt.Errorf("vault: %w", ferr)
+		}
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Rel < files[j].Rel })
-	return files, nil
+	return res.Files, nil
 }
 
 // Summary aggregates a walk by extension.

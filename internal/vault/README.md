@@ -14,6 +14,9 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 | `Options` | Qué se incluye: extensiones, exclusiones, directorios salteados, tamaño máximo |
 | `DefaultOptions()` | El default del proyecto: solo Markdown |
 | `Walk(root, opts) ([]File, error)` | Recorre `root` y devuelve los candidatos, ordenados por ruta relativa |
+| `WalkChecked(root, opts) (WalkResult, error)` | Igual, pero **informa qué no pudo leer**: el que indexa necesita esa diferencia |
+| `WalkResult` | `Files []File` + `Skipped []Skip`; `Partial() bool` dice si el recorrido fue incompleto |
+| `Skip` | Una entrada que el recorrido no pudo leer: `Path` + `Err` |
 | `File` | Un candidato: path absoluto (si la raíz es absoluta), rel, ext, tamaño, mtime |
 | `NormalizeExt(ext) string` | `"md"`, `".MD"`, `" .Pdf "` → `".md"`, `".pdf"`, `""` |
 | `Summarize(files) Summary` | Agrupa por extensión: cantidad y bytes |
@@ -30,7 +33,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 
 ## El filtro de extensiones
 
-El orden de la decisión es fijo (`vault.go:124-130`):
+El orden de la decisión es fijo (`vault.go:170-176`):
 
 1. `ext := NormalizeExt(filepath.Ext(d.Name()))` — minúsculas, con punto.
 2. Si `Include` no está vacío y `ext` no está en él → el archivo no entra.
@@ -69,7 +72,7 @@ tests), no como efecto colateral del recorrido.
 
 ## Symlinks
 
-`filepath.WalkDir` **no sigue** symlinks. En `vault.go:121-123` el filtro es:
+`filepath.WalkDir` **no sigue** symlinks. En `vault.go:167-169` el filtro es:
 
 ```go
 if !d.Type().IsRegular() {
@@ -89,7 +92,7 @@ Esto es lo contrario de `filepath.Walk`, que sí sigue symlinks y sí puede entr
 elección de `WalkDir` es lo que hace que el bug de loop no exista.
 
 **Excepción:** la raíz. `Walk` la resuelve con `filepath.EvalSymlinks` antes de recorrer
-(`vault.go:93-95`), así que una raíz que es symlink a un directorio **sí** entra y sus archivos
+(`vault.go:141-143`), así que una raíz que es symlink a un directorio **sí** entra y sus archivos
 aparecen. El precio: `File.Path` es la ruta **resuelta**, no la configurada, y `Rel` es relativo
 a la raíz resuelta. Ver `bugs.md`.
 
@@ -99,7 +102,7 @@ a la raíz resuelta. Ver `bugs.md`.
 archivo cambia después, esos dos valores quedan viejos — son una foto, no una promesa. `ingest` lo
 sabe: por eso compara mtime y tamaño contra el manifest **antes** de hashear
 (`internal/ingest/ingest.go:162-165`) y vuelve a hashear si no coinciden. Ojo: el mtime viene
-truncado a segundos (`vault.go:147`), así que dos cambios dentro del mismo segundo son
+truncado a segundos (`vault.go:198`), así que dos cambios dentro del mismo segundo son
 indistinguibles y el archivo se saltea. Ver `bugs.md`.
 
 Un archivo que desaparece entre el listado y el `d.Info()` se saltea en silencio (`vault.go:131-134`):
@@ -145,26 +148,53 @@ Un PDF de 200 MB no se carga entero en RAM.
 
 | Situación | Resultado |
 |---|---|
-| La raíz no existe | `vault: <error de os.Stat>` (`vault.go:84-86`) |
-| La raíz no es un directorio | `vault: root is not a directory` (`vault.go:87-89`) |
-| Sin permiso para leer un subdirectorio | Se saltea ese subdirectorio, el resto del recorrido sigue, **sin aviso** |
+| La raíz no existe | `vault: <error de os.Stat>` (`vault.go:131-133`) |
+| La raíz no es un directorio | `vault: root is not a directory` (`vault.go:135-137`) |
+| Sin permiso para leer un subdirectorio | Se saltea ese subdirectorio, el resto del recorrido sigue, y **queda en `Skipped`** |
 | Sin permiso para leer un archivo | Se saltea el archivo, sin aviso |
-| Un archivo desaparece durante el recorrido | Se saltea en silencio |
-| Cualquier error a mitad del recorrido | La entrada se saltea y **el error solo se devuelve si la corrida terminó sin archivos** (`vault.go:156-158`) |
+| Un archivo desaparece durante el recorrido | Se saltea y queda en `Skipped` con `ENOENT`: no es un recorrido parcial (el archivo ya no está) |
+| Cualquier error a mitad del recorrido | La entrada se saltea, **queda en `Skipped`** y el recorrido sigue |
 
 El wrap `"vault: %w"` existe en el `os.Stat` inicial y en el error que se devuelve cuando la
-corrida termina sin archivos (`vault.go:157`). Los errores del recorrido que no terminan la
-corrida se descartan: el caller no puede saber que falta algo. Ver `bugs.md`.
+corrida termina sin archivos. Los errores que no terminan la corrida **no se descartan**: quedan en
+`WalkResult.Skipped`, que es donde el indexer lee si el recorrido fue parcial. Ver `bugs.md`.
+
+## Recorrido parcial: `WalkChecked`
+
+`Walk` tiene dos problemas que no son de la firma sino de lo que **no dice**:
+
+1. Si una entrada no se puede leer, `Walk` la saltea y sigue. Si al final encontró archivos,
+   devuelve `(files, nil)`: el llamador no puede distinguir "el vault tiene 100 archivos" de "el
+   vault tiene 100 archivos y 3 más que no pude leer".
+2. `ingest` usa esa lista como el conjunto `present` y **prunea** lo que no está: un recorrido
+   parcial borra del índice archivos que siguen en disco.
+
+`WalkChecked` resuelve las dos:
+
+```go
+res, err := vault.WalkChecked(root, opts)
+// res.Files   → los que se pudieron leer
+// res.Skipped → los que no: {Path, Err}
+// res.Partial() → true si quedó algo sin leer
+```
+
+`Partial()` ignora los `ENOENT`: un archivo que desapareció entre el `readdir` y el `stat` **no
+está** en disco, así que el prune tiene que borrarlo del índice. Todo lo demás (permisos,
+`ENAMETOOLONG`, `EIO`) es "no lo vi, pero puede estar": el prune no puede correr.
+
+`Walk` sigue existiendo con su firma de siempre y su comportamiento de siempre: es un wrapper de
+`WalkChecked` que devuelve solo los archivos y el error de siempre (cero archivos con un error
+dentro **sí** es un error). Para el indexador, `WalkChecked` es la entrada correcta.
 
 ## Invariantes
 
 1. `Walk` no sigue symlinks **dentro** del árbol: un symlink no es un archivo regular y no se
    entra a un directorio enlazado. Sin loops posibles. La raíz **sí** se resuelve
-   (`vault.go:93-95`), con las consecuencias en `bugs.md`.
+   (`vault.go:141-143`), con las consecuencias en `bugs.md`.
 2. `Exclude` gana sobre `Include`.
 3. `Include` vacío = todas las extensiones. `DefaultOptions()` es el único default seguro.
 4. `ExcludeDirs` matchea por nombre base, a cualquier profundidad.
 5. `Hash` es sha256 hex del contenido puro. Cambiarlo reindexa todo.
-6. Un error en una rama no aborta el recorrido, pero **tampoco se reporta** si la corrida
-   terminó con archivos: el caller no puede distinguir "el vault tiene N" de "el vault tiene N y
-   algunos más que no vi". Ver `bugs.md`.
+6. Un error en una rama no aborta el recorrido y **queda registrado** en `WalkResult.Skipped`: el
+   llamador puede distinguir "el vault tiene N" de "el vault tiene N y algunos más que no vi".
+   `Walk` (la forma corta) no expone esa diferencia; `WalkChecked` sí. Ver `bugs.md`.
