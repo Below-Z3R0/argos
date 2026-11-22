@@ -21,8 +21,8 @@ queda vivo (ver "MEDIO — El error de arranque del runtime" y
 
 ## CRÍTICO — La convivencia en el lote también cambia el vector (sin padding)
 
-**Dónde:** `internal/embed/ort.go:349-375` (`embedBatch`) → `:404-423`
-(`embedGrouped`) → `:430-493` (`runGroup`), el forward pass por grupo de
+**Dónde:** `internal/embed/ort.go:424-442` (`embedBatch`) → `:468-493`
+(`embedGrouped`) → `:494-558` (`runGroup`), el forward pass por grupo de
 largos iguales.
 
 **Qué se rompe:** aunque el lote **no** rellene, el vector de una fila
@@ -86,12 +86,12 @@ con `qwen3-embed-0.6b` y tres chunks del mismo largo:
 | El chunk con 2 compañeros (la corrida completa) | 1.000000 (referencia) |
 
 Y como el manifiesto **reutiliza** el vector viejo de los chunks que no
-cambiaron (`internal/ingest/ingest.go:229-236`), la colección queda
+cambiaron (`internal/ingest/ingest.go:224-231`), la colección queda
 mezclando vectores calculados con escalas de cuantización distintas: el
 mismo texto puede tener dos vectores en la misma colección según cuándo se
 indexó. Precondición: `resources.batch > 1`. Con el default
 (`resources.batch = 1`, `internal/config/config.go:141`) `EmbedPassages`
-cae al camino secuencial (`internal/embed/ort.go:305`), un pasaje por
+cae al camino secuencial (`internal/embed/ort.go:395`), un pasaje por
 forward pass, y no hay grupo que contamine.
 
 **Fix propuesto:** para cerrarlo del todo hay que correr **un forward pass
@@ -102,82 +102,10 @@ contaminan.
 
 ---
 
-## ALTO — Dos pasajes distintos que sólo difieren después del corte producen el mismo vector
-
-**Dónde:** `internal/embed/ort.go:362-364` (el recorte en `embedBatch`) y
-`:506-508` (el recorte en `embedOne`).
-
-**Qué se rompe:** el recorte es `ids = ids[:o.opts.MaxTokens]`, un corte
-**por token**, y no avisa. Si dos pasajes son iguales hasta el token 512 y
-difieren después, el modelo ve exactamente la misma secuencia en los dos
-casos y devuelve **el mismo vector bit a bit**. No es "parecido": es
-idéntico. Para el indexador eso son dos puntos de Qdrant con el mismo
-vector y el mismo contenido, que no se pueden distinguir en el ranking.
-
-**Medido el 2026-11-19** contra `e5-base` con los valores de producción
-(`MaxTokens = 512` del catálogo) y un chunk del tamaño que produce el
-config por defecto (`chunking.max_tokens = 800`):
-
-| Pasaje | Tokens alimentados | Tokens que el modelo conserva | Coseno entre los dos vectores |
-|---|---|---|---|
-| `chunk + " zulu"` | 800 | 512 | **1.00000000** (bit a bit idéntico) |
-| `chunk + " yankee"` | 800 | 512 | **1.00000000** (bit a bit idéntico) |
-
-Reproducido dos veces en la misma sesión (corridas independientes): las dos
-dan coseno 1.00000000 y `fmt.Sprint(v1[0]) == fmt.Sprint(v2[0])` en true.
-El control con un pasaje corto que entra entero da **0.94003471**, o sea
-que no es que los dos textos sean equivalentes: es que la diferencia se
-queda fuera del corte.
-
-El primer token que difiere entre los dos pasajes está en la posición
-**797**, y el corte es en la **512**: la diferencia entera cae del lado
-truncado.
-
-**Por qué importa más de lo que parece:** el módulo trunca sin avisar en
-ningún lado. `EmbedPassages` devuelve `([][]float32, error)` y el error es
-siempre `nil`. El indexador no tiene forma de saber que un chunk perdió
-el 36 % de su contenido, y guarda el vector como si fuera el del pasaje
-entero. Peor: el `tokens` que se guarda en el payload (`internal/ingest/ingest.go:265`)
-es el del chunk sin truncar, así que el índice **miente** sobre cuántos
-tokens representa cada vector.
-
-**Detalle que cierra el círculo:** el `MaxTokens` que usa el embedder
-viene del catálogo (`m.Specs.MaxTokens`, `cmd/argosctl/main.go:1437` y
-`cmd/argosd/main.go:83`), que para `e5-base` dice **512**. El `MaxTokens`
-del chunker viene de la config (`chunking.max_tokens`, default **800**,
-`internal/config/config.go:135`). Los dos números no se cruzan en ningún
-lado: `internal/config/config.go:247-253` valida `min_tokens` y `overlap`
-contra `max_tokens`, pero **nadie compara `chunking.max_tokens` contra el
-`max_tokens` del modelo**. Con el default de la config, `e5-base` trunca
-**288 de 800 tokens (36 %)** de cada chunk largo, en silencio.
-
-El valor del catálogo es el correcto: el export de `e5-base` **no puede**
-tomar más de 512 tokens. Alimentado con 2048 tokens, el runtime falla con
-`indices element out of data bounds, idx=514 must be within the inclusive
-range [-514,513]` (las position embeddings del modelo tienen 512
-entradas). O sea que el que está mal es el default del chunker para ese
-modelo, no el catálogo: los dos budgets deberían cruzarse en algún lado.
-
-Esto **no** le pasa al modelo por defecto (`qwen3-embed-0.6b`, cuyo
-catálogo dice 32768 y el chunker 800: no hay recorte). Le pasa a
-`e5-base` y a cualquier modelo cuyo `max_tokens` del catálogo sea menor
-que el `chunking.max_tokens` de la config.
-
-**Fix propuesto:** dos cosas, y la segunda es la importante. (a) El
-embedder debería avisar cuando trunca, o el truncado debería quedar
-registrado en el payload del punto (por ejemplo `tokens_truncados`), para
-que el índice no afirme estar completo cuando no lo está. (b) El
-indexador debería **rechazar o ajustar** el `chunking.max_tokens` cuando
-supera el `max_tokens` del modelo: es la misma clase de bug que el del
-`BatchSize` sin tope, pero acá la consecuencia es pérdida de contenido, no
-memoria.
-
----
-
 ## MEDIO — `CountTokens` cuenta el pasaje sin el prefijo, y el prefijo se come el presupuesto
 
-**Dónde:** `internal/embed/ort.go:291-299` (`CountTokens`) contra
-`:357` (`embedBatch` tokeniza `Prefixes.Passage + text`) y `:329`
+**Dónde:** `internal/embed/ort.go:363-375` (`CountTokens`) contra
+`:432` (`embedBatch` tokeniza `Prefixes.Passage + text`) y `:401`
 (`embedSequential`).
 
 **Qué se rompe:** `CountTokens` cuenta el texto **pelado**, pero lo que
@@ -229,7 +157,7 @@ en el chunker.
 ## MEDIO — El error de arranque del runtime no dice qué versión se encontró
 
 **Dónde:** `internal/runtime/ort.go:82` (`InitORT`), alcanzable desde
-`internal/embed/ort.go:63-65` (`initORT`).
+`internal/embed/ort.go:102-104` (`initORT`).
 
 **Qué se rompe (la mitad que queda):** la otra mitad de este bug —que el
 error de inicialización quedara pegado para siempre en el proceso— **ya
@@ -261,7 +189,7 @@ diga qué mirar.
 
 ## MEDIO — El `BatchSize` por defecto no está acotado
 
-**Dónde:** `internal/embed/ort.go:163-165` (`NewORT`, el default de
+**Dónde:** `internal/embed/ort.go:202-204` (`NewORT`, el default de
 `BatchSize`).
 
 **Qué se rompe:** `BatchSize <= 0` se convierte en 1, lo cual está bien.
@@ -280,7 +208,7 @@ batching conviene; hoy el default de la config decide sin tope.
 
 ## MEDIO — `CountTokens` no distingue un error de un texto vacío
 
-**Dónde:** `internal/embed/ort.go:291-299` (`CountTokens`).
+**Dónde:** `internal/embed/ort.go:363-375` (`CountTokens`).
 
 **Qué se rompe:** si el tokenizer falla, `CountTokens` devuelve 0, que es
 exactamente lo que devuelve para un texto vacío.
@@ -296,8 +224,8 @@ devolver -1 en el error para que el indexador lo trate distinto de 0.
 
 ## MEDIO — `NewORT` no valida el modo de pooling contra el modelo
 
-**Dónde:** `internal/embed/ort.go:84-86` (el default de `Pooling`) y
-`:596` (el `default` del `switch` en `pool`, donde cae un `Pooling`
+**Dónde:** `internal/embed/ort.go:123-125` (el default de `Pooling`) y
+`:653` (el `default` del `switch` en `pool`, donde cae un `Pooling`
 desconocido).
 
 **Qué se rompe:** un `Pooling` desconocido no falla: `pool` cae a
@@ -316,7 +244,8 @@ el test fija el comportamiento actual, no lo desirable.
 ## MEDIO — El `max_tokens: 32768` del catálogo no lo aguanta el export de `qwen3`
 
 **Dónde:** `internal/registry/catalog.yaml:21` (el valor) contra
-`internal/embed/ort.go:362-364` y `:506-508` (el truncado que lo aplica).
+`internal/embed/ort.go:316-340` (`encode`, que hoy rechaza en vez de
+truncar).
 
 **Qué se rompe:** el catálogo declara `max_tokens: 32768` para
 `qwen3-embed-0.6b`, y ese número se pasa tal cual al embedder
@@ -370,7 +299,7 @@ en esta máquina. Queda anotado para cuando se los instale.
 
 ## BAJO — La caché KV mantiene un juego de tensores por cada tamaño de lote usado
 
-**Dónde:** `internal/embed/ort.go:188-195` (`Close`) y `:269-287`
+**Dónde:** `internal/embed/ort.go:227-237` (`Close`) y `:341-362`
 (`kvFor`).
 
 **Qué se rompe:** `Close` **sí** destruye los tensores de `kvTensors` y la
@@ -391,7 +320,7 @@ cambie.
 
 ## BAJO — `Provider` no distingue "CPU pedido" de "CPU por fallback"
 
-**Dónde:** `internal/embed/ort.go:199` (`Provider`).
+**Dónde:** `internal/embed/ort.go:238-242` (`Provider`).
 
 **Qué se rompe:** `attachProvider` devuelve `"CPU"` tanto si el usuario
 pidió CPU como si no había GPU o el provider falló. Los logs no distinguen
@@ -406,6 +335,60 @@ no se sabe si se pidió o si cayó.
 
 ## Resueltos
 
+### Dos pasajes distintos que sólo difieren después del corte producen el mismo vector (ALTO)
+
+- **Causa:** el embedder recortaba la secuencia de tokens a `MaxTokens` sin
+  avisar (`ids = ids[:o.opts.MaxTokens]`, en `embedBatch` y en `embedOne`).
+  Dos pasajes iguales hasta el token 512 y distintos después llegaban al
+  modelo como la **misma** secuencia, así que el modelo devolvía el **mismo
+  vector bit a bit**. El `tokens` del payload era el del chunk sin truncar,
+  así que el índice además mentía sobre cuántos tokens representaba.
+- **Comportamiento anterior:** `EmbedPassages` devolvía `err == nil` siempre.
+  El indexador no tenía forma de saber que un chunk había perdido el 36 % de
+  su contenido, y guardaba el vector como si fuera el del pasaje entero.
+- **Comportamiento nuevo:** el embedder **rechaza** el pasaje. `encode`
+  (`internal/embed/ort.go`) cuenta los tokens **con el prefijo puesto** (lo
+  que de verdad va al modelo) y si superan `MaxTokens` devuelve un
+  `*TooLongError` en vez de cortar. El error dice cuántos tokens tenía el
+  pasaje, cuál era el límite y **qué pasaje del lote** era; el indexador
+  (`internal/ingest`) le agrega el **archivo y el chunk**. El mensaje
+  completo queda así:
+  `a.md: chunk 0 (A): embed: passage 0 of the batch has 800 tokens, the model accepts at most 512`.
+- **Por qué (a) y no (b):** el límite real del modelo **no viaja en la
+  config**. El `MaxTokens` del embedder viene del catálogo
+  (`m.Specs.MaxTokens`) y el del chunker de `chunking.max_tokens`, y nadie
+  los cruza. Propagarlo al chunker tocaría `internal/chunk` **y** la
+  config, y además no cerraría el agujero: `CountTokens` cuenta el pasaje
+  **sin** el prefijo (el MEDIO de más abajo), así que un chunk que "entra"
+  por el conteo puede no entrar por el del embedder. El recorte en el borde
+  es el único punto donde los dos presupuestos se cruzan de verdad.
+- **Verificado el 2026-11-22** contra `e5-base` (el modelo del catálogo con
+  `max_tokens: 512`), con dos pasajes de 1504 tokens que sólo difieren en la
+  última palabra:
+
+  | Corrida | Coseno entre los dos vectores |
+  |---|---|
+  | Antes (recorte silencioso) | **1.00000000** (bit a bit idéntico) |
+  | Después (el embedder rechaza) | error: `passage 0 of the batch has 1504 tokens, the model accepts at most 512` |
+
+  El control (dos pasajes que difieren **antes** del corte) da **0.87913334**:
+  el modelo sí lee la cola, así que la igualdad anterior no era una
+  limitación del modelo sino del recorte.
+- **Arreglado en:** `fix(embed): rechazar el pasaje que no entra en vez de
+  truncarlo en silencio` (rama `mod/embed-trunc`). El diagnóstico original
+  quedó en `4afbbc6`.
+- **Test que lo cubre:** `TestTwoPassagesThatDifferAfterTheCutDoNotShareTheVector`
+  (con el modelo real), `TestEmbedPassagesRefusesToTruncate`,
+  `TestEmbedBatchRefusesToTruncate`, `TestEmbedBatchNamesTheOffendingRow` y
+  `TestEmbedQueryRefusesToTruncate` (sin modelo), más
+  `TestTheErrorNamesTheFileAndTheChunk` en `internal/ingest`.
+- **Efecto colateral aceptado:** un `chunking.max_tokens` mayor que el
+  `max_tokens` del modelo ahora **rompe el indexado** en vez de truncar en
+  silencio. Con los defaults (`chunking.max_tokens: 800` y
+  `qwen3-embed-0.6b`, cuyo catálogo dice 32768) no pasa; con `e5-base`
+  (512) sí, y el error dice qué archivo y qué chunk. Es visible a
+  propósito: el índice ya no afirma estar completo cuando no lo está.
+
 ### `DiscoverRuntime` elegía la versión del runtime por orden alfabético
 
 - **Causa:** `DiscoverRuntime` ordenaba el glob con `sort.Strings` y
@@ -415,7 +398,7 @@ no se sabe si se pidió o si cayó.
 - **Comportamiento nuevo:** el código vive ahora en
   `internal/runtime/ort.go:39-56` y compara **segmento numérico**
   (`versionOf` + `compareVersions`, `internal/runtime/ort.go:88-125`), no
-  texto. `internal/embed/ort.go:75-77` delega en
+  texto. `internal/embed/ort.go:114-116` delega en
   `runtime.DiscoverRuntime`, que era el mismo código duplicado.
 - **Verificado el 2026-11-19:** el test
   `TestDiscoverRuntimePicksTheNumericNewest`
@@ -478,7 +461,7 @@ vuelva a investigar.
 ### El reordenamiento de los vectores pierde el orden (no)
 
 `embedGrouped` reacomoda los vectores al orden de entrada
-(`internal/embed/ort.go:404-423`). Medido el 2026-11-19: con cuatro
+(`internal/embed/ort.go:468-493`). Medido el 2026-11-19: con cuatro
 textos de largos distintos, batched contra secuencial da coseno
 **1.000000** en los cuatro; y con la entrada **invertida**, cada vector
 sigue a su texto (coseno **1.000000** contra la posición que le
@@ -489,7 +472,7 @@ corresponde). El mecanismo de reacomodo es correcto.
 El mismo texto embebido tres veces seguidas en la misma sesión da
 coseno **1.000000** entre la primera y la segunda, y **1.000000** entre
 la segunda y la tercera. La caché `past_key_values` se alimenta con
-tensores vacíos (`ort.go:269-287`) y no arrastra estado.
+tensores vacíos (`ort.go:341-362`) y no arrastra estado.
 
 ### La lista vacía rompe algo (no)
 
@@ -515,7 +498,7 @@ modelo.
 
 ### El prefijo de passage en el camino batched
 
-`embedBatch` **sí** aplica `o.opts.Prefixes.Passage` (ort.go:370): lo
+`embedBatch` **sí** aplica `o.opts.Prefixes.Passage` (ort.go:432): lo
 verifiqué con un tokenizer de prueba, la fila llega al tokenizer con el
 prefijo puesto. `TestEmbedBatchPrefixesEveryRow` lo cubre.
 

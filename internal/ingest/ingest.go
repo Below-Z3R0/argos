@@ -7,6 +7,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -252,7 +253,7 @@ func indexFile(
 	if len(toEmbed) > 0 {
 		vecs, err := emb.EmbedPassages(ctx, textsOf(toEmbed))
 		if err != nil {
-			return "", 0, 0, 0, err
+			return "", 0, 0, 0, nameChunk(err, toEmbed)
 		}
 		if len(vecs) != len(toEmbed) {
 			return "", 0, 0, 0, fmt.Errorf("embedder returned %d vectors for %d chunks", len(vecs), len(toEmbed))
@@ -409,4 +410,35 @@ func textsOf(chunks []chunk.Chunk) []string {
 		out[i] = c.Text
 	}
 	return out
+}
+
+// overLimitError is the error an embedder returns when an input does not
+// fit the model's token limit. It exposes the position of the offending
+// input so this package can say which chunk it was.
+//
+// It is an interface and not a concrete type so that ingest keeps its
+// narrow contract with the embedder: the pipeline only needs to know that
+// some embedder refused a passage and which one.
+type overLimitError interface {
+	error
+	OverLimitIndex() int
+}
+
+// nameChunk adds the chunk identity to the refusal of the embedder.
+//
+// The embedder knows how many tokens the passage had and what the model's
+// limit is, but not which chunk of which file it was: that is the
+// pipeline's business. Without it the operator gets a number and no place
+// to look.
+func nameChunk(err error, chunks []chunk.Chunk) error {
+	var over overLimitError
+	if !errors.As(err, &over) {
+		return err
+	}
+	i := over.OverLimitIndex()
+	if i < 0 || i >= len(chunks) {
+		return err
+	}
+	c := chunks[i]
+	return fmt.Errorf("chunk %d (%s): %w", c.Index, c.Heading, err)
 }
