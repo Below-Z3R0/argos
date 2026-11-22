@@ -46,8 +46,11 @@ nivel se usa solo cuando el anterior no entra en el presupuesto:
 3. **Oración** (`splitSentences`, `chunk.go:222`). Solo corta en `.`, `!` o `?`
    **seguido de un espacio o salto de línea**. Un signo de pregunta al final del
    párrafo no corta: la oración final se emite entera.
-4. **Palabra** (`splitWords`, `chunk.go:242`). Último recurso. Una palabra
-   suelta que no entra en el presupuesto se emite igual y **excede el límite**.
+4. **Palabra** (`splitWords`, `chunk.go:242`). Último recurso. Una palabra suelta
+   más larga que el presupuesto se **corta por runas** (`cutRunes`,
+   `chunk.go:280`) y sale en varias piezas: es la única forma de no pasar el
+   tope duro. El corte es por runas, no por grafemas, así que un emoji con ZWJ
+   o una bandera puede quedar partido (bugs.md B-14).
 
 El texto de cada chunk es `encabezado + "\n\n" + cuerpo`, donde el encabezado lo
 arma `header()` (`chunk.go:116`):
@@ -112,6 +115,10 @@ Tres consecuencias:
   el `current` acumulado vive en la llamada a `pack`; al cambiar de sección el
   buffer se reinicia, así que **no** hay overlap entre la última pieza de una
   sección y la primera de la siguiente.
+- El overlap **no se descuenta del presupuesto del chunk que lo recibe**. El
+  chunk que arranca con overlap puede medir `Overlap + MaxTokens`: es un bug
+  abierto (bugs.md B-11, verificado con los defaults de producción: 821
+  tokens con `MaxTokens: 800`).
 
 ## El `ID`: qué mira y qué NO mira
 

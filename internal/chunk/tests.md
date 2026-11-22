@@ -140,6 +140,34 @@ más largo que el límite, el corte por palabras nunca se ejecutaba.
 
 ---
 
+## Tests de la revisión de regresión 2026-11-19
+
+Archivo nuevo: **`chunk_regresion_test.go`**. Seis tests, todos de
+caracterización (`TestCharacterization_`): **afirman el comportamiento actual**
+de los bugs B-11 a B-16 de `bugs.md`, así que van a fallar a propósito cuando
+alguien los arregle. Ningún test existente se modificó.
+
+| Test | Qué afirma | Bug |
+|---|---|---|
+| `TestCharacterization_OverlapPushesChunkOverMaxTokens` | Con `MaxTokens: 100, Overlap: 40`, el segundo chunk mide **121** tokens | B-11 |
+| `TestCharacterization_OverlapPushesChunkOverMaxTokensWithProdDefaults` | Con los defaults de producción (800/500/120), el segundo chunk mide **821** tokens | B-11 |
+| `TestCharacterization_MergedChunkExceedsMaxTokens` | El chunk fusionado mide **102** tokens con `MaxTokens: 100` y lleva **dos** encabezados | B-12 |
+| `TestCharacterization_SeparatorsAreNotBudgeted` | Con `MaxTokens: 60` y diez párrafos, el primer chunk mide **67** tokens | B-13 |
+| `TestCharacterization_CutRunesSplitsGraphemeCluster` | El corte deja un **ZWJ colgando** y el emoji original no aparece en ningún chunk | B-14 |
+| `TestCharacterization_SmallMaxTokensIgnoresTheHeader` | Con `MaxTokens: 10` y encabezado de 2 palabras, el chunk mide **12** tokens | B-15 |
+| `TestCharacterization_BudgetClampIsReachableWithANormalCounter` | Con `MaxTokens: 10` y un contador normal, el chunk mide **11** tokens: la rama `budget > MaxTokens` se ejecuta siempre | B-16 |
+
+Los seis pasan hoy (`go test ./internal/chunk/... -count=1` → `ok`).
+
+**Lo que estos tests NO cubren:** el desborde real depende del `Counter` que
+inyecte el indexador. Con el conteo de palabras de los tests, el separador
+`\n\n` no cuesta nada (B-13 no se ve) y el overlap sí (B-11 sí se ve). Con un
+tokenizer BPE real, B-13 y B-12 crecen. Los tests usan contadores sintéticos
+(runas) para hacer el efecto visible y determinista, no el tokenizer del
+modelo: eso es de `internal/embed`.
+
+---
+
 ## Lo que NO está cubierto
 
 - **Integración con `internal/parse`.** Los tests construyen `parse.Document` a
