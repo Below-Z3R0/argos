@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -176,6 +177,11 @@ func (e *Engine) Resolve(name string) (Target, error) {
 	}
 	meta, err := e.dbs.Get(name)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// BUG-5: sin centinela el API respondia 500 por un nombre mal
+			// escrito: una base que no existe es un pedido invalido.
+			return Target{}, fmt.Errorf("%w: la base %q no existe", ErrInvalidRequest, name)
+		}
 		return Target{}, err
 	}
 	return Target{Name: meta.Name, Collection: meta.Collection, ModelID: meta.Model, Dims: meta.Dims}, nil

@@ -149,9 +149,9 @@ func TestSearchUnknownBaseIsInvalidRequest(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	// BUG-5: hoy el error sale crudo de internal/db y el API lo responde 500.
+	// BUG-5: una base inexistente es un pedido invalido (400), no un 500.
 	if !errors.Is(err, ErrInvalidRequest) {
-		t.Logf("BUG-5 reproducido: error = %v, el API lo responde 500 en vez de 400", err)
+		t.Fatalf("error = %v, want ErrInvalidRequest", err)
 	}
 }
 

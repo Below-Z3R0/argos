@@ -474,11 +474,9 @@ func TestResolveUnknownBase(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for an unknown base")
 	}
-	// BUG-5: el error no lleva centinela, así que el API lo responde 500.
-	if errors.Is(err, ErrInvalidRequest) {
-		t.Log("BUG-5 corregido: el error ya es ErrInvalidRequest")
-	} else {
-		t.Log("BUG-5 reproducido: el error no es ErrInvalidRequest, el API lo mapea a 500")
+	// BUG-5: una base inexistente es un pedido invalido (400), no un 500.
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("error = %v, want ErrInvalidRequest", err)
 	}
 }
 
