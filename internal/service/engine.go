@@ -699,6 +699,12 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 	start := time.Now()
 
 	m, err := e.catalog.Get(t.ModelID)
+	if err != nil && errors.Is(err, registry.ErrNotFound) {
+		// BUG-11: un id que no esta en el catalogo es un pedido invalido
+		// (400), no una indisponibilidad temporal (503): reintentar no
+		// cambia nada.
+		err = fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, t.ModelID)
+	}
 	if err == nil {
 		err = e.checkRAM(m)
 	}
@@ -725,6 +731,9 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 
 	if err != nil {
 		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "error"})
+		if errors.Is(err, ErrInvalidRequest) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": t.ModelID})
@@ -761,6 +770,10 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 	start := time.Now()
 
 	m, err := e.catalog.Get(id)
+	if err != nil && errors.Is(err, registry.ErrNotFound) {
+		// BUG-11: mismo criterio que en embedderFor.
+		err = fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, id)
+	}
 	if err == nil {
 		err = e.checkRAM(m)
 	}
@@ -787,6 +800,9 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 
 	if err != nil {
 		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "error"})
+		if errors.Is(err, ErrInvalidRequest) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": id})

@@ -135,8 +135,11 @@ func TestSearchUnknownModelIsModelUnavailable(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	// El catálogo vacío hace fallar Resolve("") antes de tocar el embedder.
-	if !errors.Is(err, ErrInvalidRequest) && !errors.Is(err, ErrModelUnavailable) {
-		t.Logf("error = %v (ni ErrInvalidRequest ni ErrModelUnavailable)", err)
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("error = %v, want ErrInvalidRequest", err)
+	}
+	if errors.Is(err, ErrModelUnavailable) {
+		t.Fatalf("error = %v, must not be ErrModelUnavailable", err)
 	}
 }
 
