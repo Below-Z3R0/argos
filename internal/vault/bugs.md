@@ -15,7 +15,7 @@ que verifica cada uno está nombrado en la sección correspondiente.
 ## HIGH — Una raíz que es un symlink devuelve cero archivos, sin error
 
 **Estado:** ✅ **arreglado** — `Walk` resuelve la raíz con `EvalSymlinks` antes de recorrer. Con y sin barra final se cubican los mismos archivos; `TestWalkFollowsASymlinkedRoot`.
-**Archivo:** `vault.go:83-95`
+**Archivo:** `vault.go:130-143`
 
 `Walk` valida la raíz con `os.Stat`, que **sigue** symlinks: una raíz que es un symlink a un
 directorio pasa la validación y `st.IsDir()` es true. Pero el recorrido usa
@@ -42,7 +42,7 @@ comportamientos distintos.
 
 **Caso gemelo, verificado:** la raíz **sin permiso de lectura** (`0000`) devuelve lo mismo —
 0 archivos, `err == nil` (`TestWalkWithUnreadableRootReturnsNothingWithoutError`, log:
-`unreadable root: 0 files, err=<nil>`). El `SkipDir` de `vault.go:100` se come la raíz entera y
+`unreadable root: 0 files, err=<nil>`). El `SkipDir` de `vault.go:157` se come la raíz entera y
 el `WalkDir` la toma como final del recorrido. Dos causas distintas, mismo resultado silencioso.
 
 **Qué falta:** resolver la raíz una vez y caminar el camino real (`filepath.EvalSymlinks`), o
@@ -54,7 +54,7 @@ detectar el caso y devolver un error explícito: "la raíz es un symlink, use la
 ## HIGH — El recorrido aborta entero ante un error que no sea de permisos
 
 **Estado:** ✅ **arreglado** — un error en una entrada se saltea (y en un directorio hace `SkipDir`) en vez de abortar; el primero se guarda y, si la corrida termina con cero archivos, se devuelve como error. `TestWalkSkipsAnUnreadableSubtree` y `TestWalkWithUnreadableRootIsAnError`.
-**Archivo:** `vault.go:95-105`
+**Archivo:** `vault.go:150-160`
 
 ```go
 if err != nil {
@@ -67,7 +67,7 @@ if err != nil {
 
 Solo `fs.ErrPermission` se trata con tolerancia. Cualquier otro error — `ENAMETOOLONG`,
 `ENOTDIR`, `ELOOP`, `EIO` — sale del `WalkDir` y **cancela el recorrido**: los archivos ya
-recorridos se pierden, porque `Walk` devuelve `nil, err` (`vault.go:142-144`).
+recorridos se pierden, porque `Walk` devuelve `nil, err` (`vault.go:202-204`).
 
 Verificado con un árbol de 40 niveles de 200 caracteres (`TestWalkAbortsOnANonPermissionError`): el
 recorrido muere con `file name too long` y devuelve `nil` archivos, no los que ya había leído.
@@ -83,7 +83,7 @@ los archivos leídos junto con el error.
 
 ## MEDIUM — `ExcludeDirs` saltea por nombre base, en cualquier profundidad
 
-**Archivo:** `vault.go:106-111`
+**Archivo:** `vault.go:152-157`
 
 ```go
 if path != root && skipDirs[d.Name()] {
@@ -108,7 +108,7 @@ aviso.
 
 ## MEDIUM — Un directorio oculto no está excluido salvo que esté en la lista
 
-**Archivo:** `vault.go:36`, `vault.go:106-111`
+**Archivo:** `vault.go:36`, `vault.go:161-165`, `vault.go:152-157`
 
 La lista por defecto excluye `.git`, `.obsidian`, `.rag` y `.trash`, pero **no** los directorios
 ocultos en general. Verificado (`TestWalkDefaultDoesNotExcludeArbitraryHiddenDirs`): `.cache/c.md`
@@ -144,7 +144,7 @@ no, al menos una línea en el doc comment de `Walk` que diga que no se sigue.
 
 ## MEDIUM — `Hash` lee el archivo entero sin verificar nada antes
 
-**Archivo:** `vault.go:177-188`
+**Archivo:** `vault.go:258-269`
 
 ```go
 f, err := os.Open(path)
@@ -169,7 +169,7 @@ desde el `File` que ya se leyó.
 
 ## LOW — El error de la raíz y el error del recorrido no se envuelven igual
 
-**Archivo:** `vault.go:84-86` vs `vault.go:142-144`
+**Archivo:** `vault.go:131-133` vs `vault.go:212-214` vs `vault.go:202-204`
 
 La raíz inexistente devuelve `vault: <error de os.Stat>`. El error del recorrido sale crudo, sin
 el prefijo `vault: `. Un caller que filtre por prefijo para distinguir "error de vault" de "error
@@ -184,7 +184,7 @@ diagnosticar en un log de indexado.
 
 ## LOW — `Walk` no distingue "no hay archivos" de "el filtro no matchea nada"
 
-**Archivo:** `vault.go:94`, `vault.go:146`
+**Archivo:** `vault.go:131`, `vault.go:222`, `vault.go:197`
 
 `files` arranca como `nil` y solo se le agrega. Si nada matchea, `Walk` devuelve `nil, nil`: la
 misma salida que "el vault está vacío" y que "tus filtros excluyen todo".
@@ -200,7 +200,7 @@ contenido, o al menos un warning.
 
 ## LOW — `Summarize` no distingue "extensión vacía" de "sin extensión"
 
-**Archivo:** `vault.go:163-174`
+**Archivo:** `vault.go:226-241`
 
 `File.Ext` es `""` para un archivo sin extensión, y `Summary.ByExt` lo indexa bajo la clave `""`.
 En el resumen de `argosctl` eso aparece como una fila con tipo vacío.
@@ -224,16 +224,21 @@ Todos los casos marcados **verificado** se reprodujeron con un test temporal den
 
 ## HIGH — Un error a mitad del recorrido deja archivos afuera SIN avisar, y el prune borra del índice lo que sigue en disco
 
-**Archivo:** `vault.go:102-114` (el error se guarda) + `vault.go:156-158` (el error solo se
+**Archivo:** `vault.go:150-160` (el error se guarda) + `vault.go:217-221` (el error solo se` (el error se guarda) + `vault.go:222-226` (el error solo se
 devuelve si la corrida terminó en cero archivos)
-**Estado:** verificado, de punta a punta
+**Estado:** ✅ **arreglado** — `36b96ac` `fix(vault): el recorrido parcial se informa y el prune no
+borra lo que sigue en disco`. `WalkChecked` devuelve el resultado con los saltados
+(`WalkResult.Files` + `WalkResult.Skipped`), `Partial()` dice si el recorrido fue incompleto, y
+`ingest.RunWalk` saltea el prune cuando lo fue. Cubierto por
+`TestWalkCheckedReportsTheEntriesItCouldNotRead` (vault) y `TestPruneIsSkippedWhenTheWalkWasPartial`
+(ingest).
 
 Esta es la pregunta central del encargo: **si `Walk` devuelve 100 archivos habiendo salteado 3,
 ¿el que llama se entera? No.** `firstErr` se guarda pero se devuelve **únicamente** cuando
 `len(files) == 0`:
 
 ```go
-// vault.go:156
+// vault.go:221
 if len(files) == 0 && firstErr != nil {
     return nil, fmt.Errorf("vault: %w", firstErr)
 }
@@ -294,12 +299,36 @@ type Result struct {
 Y del lado de `ingest`: el prune no debería borrar por "ausente del recorrido" sin distinguir
 "no lo vi" de "no está".
 
+**Cómo quedó resuelto.** `WalkChecked(root, opts) (WalkResult, error)` es el recorrido que
+informa:
+
+```go
+type Skip struct { Path string; Err error }
+type WalkResult struct { Files []File; Skipped []Skip }
+func (r WalkResult) Partial() bool
+```
+
+- `Walk` sigue existiendo con su firma de siempre: es un wrapper de `WalkChecked` que devuelve
+  solo los archivos. **El default no rompe a nadie.**
+- `Partial()` es `true` si quedó algo sin leer. Un `ENOENT` (un archivo que desapareció entre el
+  `readdir` y el `stat`) **no** cuenta: ese archivo ya no está en disco, y el prune tiene que
+  borrarlo del índice.
+- `ingest.RunWalk(ctx, res, ...)` (el hermano de `Run`) saltea el prune cuando `res.Partial()`,
+  con la misma precaución que `Options.Partial`. `Run` sigue existiendo con su firma: es el
+  wrapper que arma un `WalkResult` sin saltados.
+- `cmd/argosctl` usa `WalkChecked` + `RunWalk` y avisa por stderr qué entradas no pudo leer.
+
+El prune sigue corriendo cuando el recorrido fue completo: `TestPruneStillRunsWhenTheWalkWasComplete`.
+
 ---
 
 ## HIGH — El camino de `d.Info()` no registra el error: un directorio legible-pero-no-ejecutable deja el vault en cero archivos sin error
 
-**Archivo:** `vault.go:131-134`
-**Estado:** verificado
+**Archivo:** `vault.go:177-186`
+**Estado:** ✅ **arreglado** — `c51e014` `fix(vault): registrar el error del d.Info() en vez de
+perderlo`. El error del `d.Info()` se registra igual que el del callback: entra en
+`WalkResult.Skipped`, con su path y su error. Cubierto por
+`TestWalkReportsTheErrorWhenTheStatFails`.
 
 ```go
 info, ierr := d.Info()
@@ -326,7 +355,7 @@ silencio, `firstErr` queda en `nil`, y `Walk` devuelve **`(nil, nil)` — cero a
 error**. Eso rompe exactamente la invariante que el fix `9447283` dice haber establecido:
 
 > "Zero files with an error is never a valid answer: it is the shape of the silent failures this
-> package keeps producing." (`vault.go:154-155`)
+> package keeps producing." (`vault.go:220-221`)
 
 La invariante es cierta solo para la mitad de los caminos de error. `TestWalkNeverReturnsZeroFilesAndNoError`
 (`vault_root_test.go:41`) no la alcanza: ese test le pone `0000` a la **raíz**, que hace fallar el
@@ -344,11 +373,34 @@ del bug que `9447283` dice haber cerrado: índice vacío y prune que borra lo in
 distinción entre "el archivo no existe" (`ENOENT`) y "no lo puedo leer" (todo lo demás) debería
 llegar al caller.
 
+**Cómo quedó resuelto.** El `d.Info()` fallido entra en `WalkResult.Skipped` con su path y su
+error, igual que el error del callback:
+
+```go
+info, ierr := d.Info()
+if ierr != nil {
+    skipped = append(skipped, Skip{Path: path, Err: ierr})
+    return nil
+}
+```
+
+Y la distinción que pedía el bug llega al caller por dos lados:
+
+| Error | `Skipped` | `Partial()` | Qué hace el prune |
+|---|---|---|---|
+| `ENOENT` (el archivo desapareció) | sí | **no** | borra el archivo del índice: ya no está en disco |
+| Cualquier otro (`EACCES`, `EIO`, …) | sí | **sí** | **no** corre: el archivo puede seguir en disco |
+
+Y la invariante de "cero archivos con un error adentro nunca es una respuesta válida" ahora se
+cumple también por este camino: `Walk` (la forma corta) devuelve error cuando el recorrido
+terminó sin archivos y hay algo que no pudo leer. Antes, con el directorio en `0400`, devolvía
+`(nil, nil)`: cero archivos, sin error.
+
 ---
 
 ## MEDIUM — `File.MTime` tiene granularidad de un segundo: una edición del mismo tamaño dentro del mismo segundo no se reindexa
 
-**Archivo:** `vault.go:147` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46`
+**Archivo:** `vault.go:198` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46`
 **Impacto en:** `internal/ingest/ingest.go:163`
 **Estado:** verificado de punta a punta
 
@@ -397,14 +449,14 @@ decisión de la granularidad es de acá.
 
 ## MEDIUM — Con la raíz symlink, `File.Path` queda bajo la raíz **resuelta**, no la configurada: el filtro por path deja de matchear
 
-**Archivo:** `vault.go:93-95`
+**Archivo:** `vault.go:141-143`
 **Impacto en:** `cmd/argosctl/main.go:1672-1685` (`filterByPath`)
 **Estado:** verificado
 
 El fix `9447283` resuelve la raíz antes de recorrer:
 
 ```go
-// vault.go:93
+// vault.go:141
 if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
     root = resolved
 }
@@ -444,7 +496,7 @@ recorrer, o `filterByPath` resuelve el target antes de comparar.
 
 ## MEDIUM — `File.Path` no es absoluto cuando la raíz es relativa, contra el contrato documentado
 
-**Archivo:** `vault.go:42` (`Path string // absolute`), `vault.go:82-89` (no se llama a
+**Archivo:** `vault.go:42` (`Path string // absolute`), `vault.go:130-137` (no se llama a` (`Path string // absolute`), `vault.go:130-137` (no se llama a
 `filepath.Abs`)
 **Estado:** verificado
 
@@ -510,7 +562,7 @@ documentar que el match es case-sensitive.
 
 ## Sospecha no verificada — el error de `EvalSymlinks` se descarta y devuelve el recorrido al comportamiento viejo
 
-**Archivo:** `vault.go:93-95`
+**Archivo:** `vault.go:141-143`
 
 ```go
 if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
@@ -539,14 +591,18 @@ resolver.
 | Severidad | Cantidad | Hallazgos |
 |---|---|---|
 | CRITICAL | 0 | — |
-| HIGH | 2 | Recorrido parcial sin aviso (→ el prune borra del índice) · `d.Info()` deja cero archivos sin error |
+| HIGH | 2 | **Los dos arreglados** (`36b96ac` y `c51e014`): recorrido parcial sin aviso (→ el prune borraba del índice) · `d.Info()` dejaba cero archivos sin error |
 | MEDIUM | 3 | mtime de 1 segundo (contenido viejo en el índice) · `Path` bajo la raíz resuelta (filtro roto) · `Path` no absoluta con raíz relativa |
 | LOW | 1 | `ExcludeDirs` case-sensitive |
 | Sospecha | 1 | El error de `EvalSymlinks` se descarta |
 
-Los dos HIGH son la misma raíz: **`Walk` no puede decir "esto no lo vi"**. El primero la dice y
-no la escucha; el segundo ni siquiera la dice. Y el prune de `ingest` trata la ausencia como una
+Los dos HIGH eran la misma raíz: **`Walk` no puede decir "esto no lo vi"**. El primero lo decía y
+no lo escuchaba; el segundo ni siquiera lo decía. Y el prune de `ingest` trata la ausencia como una
 baja, así que cualquier "no lo vi" se convierte en "borrado del índice".
+
+**Los dos están arreglados.** `WalkChecked` + `WalkResult.Skipped` + `Partial()` hacen que el
+recorrido diga qué no pudo leer, e `ingest.RunWalk` saltea el prune cuando el recorrido fue
+parcial. `Walk` sigue existiendo con su firma de siempre.
 
 ---
 
@@ -555,12 +611,13 @@ baja, así que cualquier "no lo vi" se convierte en "borrado del índice".
 | Severidad | Cantidad | ¿Bloquea el indexado? |
 |---|---|---|
 | CRITICAL | 0 | — |
-| HIGH | 2 | Uno sí: la raíz symlinkada devuelve 0 archivos y hace que el prune borre el índice |
+| HIGH | 2 | Ya no: los dos están arreglados (`36b96ac`, `c51e014`) |
 | MEDIUM | 3 | No, pero cada uno cambia qué se indexa |
 | LOW | 3 | No |
 
-**El HIGH de la raíz symlinkada es el que hay que mirar antes de indexar el vault completo**: es
-el único que puede borrar lo ya indexado sin error visible.
+**El HIGH de la raíz symlinkada fue el que había que mirar antes de indexar el vault completo**: es
+el único que puede borrar lo ya indexado sin error visible. Ya está arreglado (`9447283`), y ahora
+el caso hermano —un recorrido parcial— también lo está (`36b96ac`).
 
-*(Los dos HIGH de arriba están arreglados — `9447283` y `e0cee16`. Los de la revisión del
-2026-11-19 son distintos y están sin arreglar.)*
+*(Los dos HIGH de arriba están arreglados — `9447283` y `e0cee16`, más `36b96ac` y `c51e014` para
+los de la revisión del 2026-11-19.)*

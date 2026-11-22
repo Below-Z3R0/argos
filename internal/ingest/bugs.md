@@ -740,7 +740,7 @@ if !opts.Full && known && prev.Model == opts.Model &&
 }
 ```
 
-El `mtime` que se guarda es **en segundos** (`internal/vault/vault.go:147`:
+El `mtime` que se guarda es **en segundos** (`internal/vault/vault.go:198`:
 `info.ModTime().Unix()`), y el tamaño es en bytes. La combinación (mtime, tamaño) **no**
 determina el contenido: dos contenidos distintos pueden tener el mismo tamaño, y el mtime
 puede volver al valor anterior.
