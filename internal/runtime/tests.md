@@ -2,16 +2,17 @@
 
 ```bash
 go test ./internal/runtime/ -cover -count=1
-# ok  	github.com/Below-Z3R0/argos/internal/runtime	coverage: 100.0% of statements
+# ok  	github.com/Below-Z3R0/argos/internal/runtime	coverage: 85.3% of statements
 ```
 
-**5 tests, 3 archivos de test.** No hay tests que skipeen por defecto, ni tests que dependan de un
+**10 tests, 3 archivos de test.** No hay tests que skipeen por defecto, ni tests que dependan de un
 Qdrant vivo, de una red o de un binario externo. El módulo es puro: los tests corren en
 milisegundos y en cualquier máquina.
 
 | Archivo | Tests | Qué cubre |
 |---|---|---|
-| `metrics_test.go` | 3 | El render de contador, gauge y summary; el orden de las labels; el summary con labels |
+| `metrics_test.go` | 6 | El render de contador, gauge y summary; el orden de las labels; el summary con labels; **la posición del sufijo** (B-1); **el mismo nombre con dos tipos** (B-2); el orden de las series de una familia |
+| `ort_version_test.go` | 2 | El descubrimiento del runtime de ONNX y el orden de versiones |
 | `version_test.go` | 2 | Los defaults sin `-ldflags` y la forma de `String()` |
 
 ## Qué cubre cada test
@@ -19,8 +20,11 @@ milisegundos y en cualquier máquina.
 | Test | Qué verifica | Decisión de diseño que fija |
 |---|---|---|
 | `TestRenderCounterGaugeSummary` | `Inc` + `Add` sobre el mismo nombre con las mismas labels dan 3 (se **acumula**, no se pisa); `Set` emite un gauge; `Observe` emite `_sum` y `_count`; el `# TYPE` de cada familia es el correcto | **Un nombre = un tipo de familia.** El registro agrupa por nombre y el tipo es parte del nombre, como en Prometheus. Y `Inc`/`Add` sobre la misma serie **suman**, que es la diferencia entre un contador y un gauge |
-| `TestLabelOrderIsStable` | Las labels salen ordenadas alfabéticamente: `m{a="1",b="2"}` | **La salida es comparable y cacheable.** Sin el `sort.Strings` de `keyOf`, el orden de iteración del map de Go cambiaría el output entre corridas y dos scrapes del mismo estado darían strings distintos. Esta es la propiedad que hace que `Render()` sea usable como snapshot |
-| `TestRenderLabeledSummary` | Un summary **con** labels emite el nombre de la métrica, la label, y los sufijos `_sum`/`_count` | **Un summary con labels es un caso de primera clase.** Es el caso que Argos usa en producción para `argos_model_load_seconds` (`internal/service/engine.go:718`, `:780`). El test **no** afirma la posición del sufijo a propósito: ver la nota de B-1 abajo |
+| `TestLabelOrderIsStable` | Las labels salen ordenadas alfabéticamente: `m{a="1",b="2"}` | **La salida es comparable y cacheable.** Sin el `sort.Strings` de `renderLabels`, el orden de iteración del map de Go cambiaría el output entre corridas y dos scrapes del mismo estado darían strings distintos. Esta es la propiedad que hace que `Render()` sea usable como snapshot |
+| `TestRenderLabeledSummary` | Un summary **con** labels emite el nombre de la métrica, la label, y los sufijos `_sum`/`_count` | **Un summary con labels es un caso de primera clase.** Es el caso que Argos usa en producción para `argos_model_load_seconds` (`internal/service/engine.go:718`, `:780`). Afirma lo que es cierto en cualquier forma del sufijo; la forma canónica la afirma `TestRenderLabeledSummarySuffixBeforeLabels` |
+| `TestRenderLabeledSummarySuffixBeforeLabels` | La salida contiene `argos_model_load_seconds_sum{model="qwen3"}` y **no** contiene `argos_model_load_seconds{model="qwen3"}_sum` | **El sufijo va en el nombre, antes de las labels.** Es el formato de exposición de Prometheus. Con el código anterior este test falla: el módulo emitía `name{labels}_sum`, que Prometheus rechaza y tumba el scrape entero (B-1) |
+| `TestRenderSameNameTwoKindsDoesNotPanic` | El mismo nombre como contador y como summary no hace panic; hay **una sola** línea `# TYPE m`; la serie del tipo perdedor no aparece | **Un nombre es una familia con un solo tipo.** El primer registro reclama el tipo y el segundo se ignora. Con el código anterior este test hace `panic: invalid memory address or nil pointer dereference` (B-2) |
+| `TestRenderSortsSeriesOfTheSameFamily` | Las series de una misma familia salen ordenadas por su bloque de labels | **La salida es estable.** `Render()` se llama en cada scrape y dos scrapes del mismo estado tienen que dar el mismo string, byte a byte |
 | `TestVersionDefaultsWithoutLdflags` | Sin `-ldflags`: `Version="dev"`, `Commit="none"`, `Date="unknown"` | **El default es un contrato, no un accidente.** Estos tres strings son los que aparecían en la imagen antes de `1215574`; si alguien los cambia, la suite avisa |
 | `TestStringFormat` | `String()` sigue el template `<version> (commit <commit>, built <date>)` y usa las tres variables | **La identidad de build tiene una forma estable.** Los valores concretos los pone el linker, así que el test afirma el template, no los valores |
 
@@ -46,19 +50,20 @@ de variables de entorno ni de archivos.
 
 ### `TestRenderLabeledSummary` — por qué no afirma la posición del sufijo
 
-B-1 de `bugs.md`: el módulo emite `argos_model_load_seconds{model="qwen3"}_sum 4`, y Prometheus
+B-1 de `bugs.md`: el módulo emitía `argos_model_load_seconds{model="qwen3"}_sum 4`, y Prometheus
 espera `argos_model_load_seconds_sum{model="qwen3"} 4`. Un parser real rechaza la primera forma
 (`ValueError: Invalid value: '_sum'`).
 
-Si el test afirmara la forma correcta, **estaría en rojo hoy** y el encargo prohíbe terminar con un
-test en rojo. Si afirmara la forma rota, **congelaría el bug**. Lo que hace es afirmar lo que es
-cierto en **ambas** formas — el nombre de la métrica, la label, y que existen los dos sufijos — de
-modo que el test sigue verde hoy y sigue verde **después** de arreglar `metrics.go`. Solo hay que
-cambiar la aserción cuando el bug se cierre.
+Mientras el bug estaba vivo, este test afirmaba solo lo que es cierto en **ambas** formas — el
+nombre de la métrica, la label, y que existen los dos sufijos — para no dejar la suite en rojo ni
+congelar el bug. **Ahora el bug está cerrado**, así que la aserción fuerte vive en
+`TestRenderLabeledSummarySuffixBeforeLabels`, y este test sigue affirmando lo que es cierto en
+cualquier forma: que el summary con labels emite nombre, label y los dos sufijos. Los dos tests
+conviven porque el primero documenta el caso de primera clase y el segundo fija el formato exacto.
 
 ## Qué NO cubren los tests (huecos reales)
 
-La cobertura es del 100% de *statements*, que no es lo mismo que cobertura de *comportamiento*.
+`metrics.go` está en **100% de statements**. Eso no es lo mismo que cobertura de *comportamiento*.
 Estos huecos existen y ninguno los detecta la suite:
 
 ### ALTA — No hay ningún test que valide la salida contra un parser de Prometheus
@@ -78,25 +83,23 @@ propósito (`go.sum` tiene 0 entradas de `prometheus`). Dos caminos:
    Es la prueba de fuego real, pero mete una dependencia en un paquete que existe justamente para
    no tenerlas.
 
-El camino 1 es el que corresponde a este módulo. **No se hizo** en esta pasada porque el arreglo de
-`metrics.go` está fuera del alcance del encargo (ver `bugs.md`, B-1): escribir el test ahora
-significa afirmar el comportamiento roto o dejar la suite en rojo.
+El camino 1 es el que corresponde a este módulo, y **es el que se tomó**:
+`TestRenderLabeledSummarySuffixBeforeLabels` afirma exactamente las dos reglas — el sufijo antes
+del bloque de labels, y la ausencia de la forma `name{labels}_sum`.
 
-### MEDIA — No hay test del caso "mismo nombre, dos tipos"
+**Lo que el camino 1 no reemplaza:** la verificación con parser real **sí se hizo**, pero fuera de
+la suite — se parseó el output exacto del módulo contra los tres parsers de verdad
+(`prometheus_client`, `expfmt.TextParser` y `textparse` de `prometheus/prometheus`, que es el que
+usa el scrape real). Los resultados están en `bugs.md`. El motivo de no meterlo en la suite: los tres
+son dependencias externas y el módulo existe justamente para no tenerlas. Es una verificación
+**de release**, no un test unitario: si el formato se rompe, lo detecta el parser, no la suite.
 
-B-2 de `bugs.md`: `Inc("m", ...)` seguido de `Observe("m", ...)` entra en panic por `nil` en
-`metrics.go:133`. El test que lo cerraría es de 4 líneas:
+### ~~MEDIA — No hay test del caso "mismo nombre, dos tipos"~~ — **cerrado**
 
-```go
-r := New()
-r.Inc("m", Labels{"a": "1"})
-r.Observe("m", 7, nil)
-r.Render() // hoy: panic
-```
-
-No se agregó porque **el arreglo está en `metrics.go`** (indexar `kinds` por clave completa, no por
-nombre) y un test que hoy hace panic no puede quedar en la suite verde. El hueco está anotado con el
-test exacto que lo cerraría.
+B-2 de `bugs.md`: `Inc("m", ...)` seguido de `Observe("m", ...)` entraba en panic por `nil` en
+`metrics.go:133`. **Cerrado** por `TestRenderSameNameTwoKindsDoesNotPanic`, que cubre las dos
+direcciones (contador primero y summary primero) y afirma que hay **una sola** línea `# TYPE m` y
+que la serie del tipo perdedor no aparece. Con el código anterior el test hace panic.
 
 ### MEDIA — No hay test de concurrencia
 
@@ -144,16 +147,34 @@ ningún workflow corre la suite Go (verificado: `go test` no aparece en `.github
 
 ## Por qué se agregaron 2 tests y no más
 
-El encargo decía que no hacía falta escribir tests nuevos salvo un caso barato, y el caso barato
-era explícito: **el test del caso sin `-ldflags`**. Ese está (2 tests nuevos en `version_test.go`).
+*(Sección de la pasada anterior, cuando el arreglo de `metrics.go` estaba fuera de alcance.)*
 
-Los otros 2 huecos —B-1 y B-2— **no** se pueden cerrar con tests sin tocar `metrics.go`, que está
-fuera del alcance. La regla es simple: un test que documenta un bug abierto va en `bugs.md` con el
-código exacto, no en la suite.
+El encargo de esa pasada decía que no hacía falta escribir tests nuevos salvo un caso barato, y el
+caso barato era explícito: **el test del caso sin `-ldflags`**. Ese está (2 tests en
+`version_test.go`).
+
+Los otros 2 huecos —B-1 y B-2— **no** se podían cerrar con tests sin tocar `metrics.go`. La regla
+era simple: un test que documenta un bug abierto va en `bugs.md` con el código exacto, no en la
+suite.
+
+**En esta pasada los dos huecos están cerrados**, así que la regla cambió: los bugs ya no están
+abiertos, y sus tests (**4** en `metrics_test.go`) están en la suite. Un bug cerrado con un test
+que falla sin el arreglo es exactamente lo que la suite debe tener.
 
 ## Nota sobre la cobertura
 
-Antes de esta pasada la cobertura era **97.2%**: las dos statements sin cubrir eran
-`metrics.go:113` (`name = key[:i]` en la rama de summary) y `version.go:20` (el `Sprintf` de
-`String()`). Las dos están cubiertas ahora — la primera por `TestRenderLabeledSummary`, la segunda
-por `TestStringFormat` — así que el módulo queda en **100%**.
+**`metrics.go` está en 100% de statements.** El total del paquete es **85.3%**, y la diferencia es
+`ort.go`: `InitORT` (0%) carga la biblioteca de ONNX, que necesita el runtime instalado y no se
+puede testear en una máquina limpia; `DiscoverRuntime` (77.8%) y `versionOf` (90.9%) tienen ramas
+que dependen de qué versiones estén en el disco.
+
+**Ojo con el número de antes:** este documento decía "100% de statements" del módulo. Eso era
+**incorrecto** — el 100% era solo de `metrics.go`; el total nunca pasó de 85.1%. Se corrigió al
+número real.
+
+Sobre el arreglo de B-1: el código nuevo (`seriesKey`, `claim`, `renderLabels`, `sortSeries`) tiene
+cuatro caminos que el código viejo no tenía, y los cuatro están cubiertos por tests nuevos —
+`TestRenderLabeledSummarySuffixBeforeLabels` (la rama de summary con labels),
+`TestRenderSameNameTwoKindsDoesNotPanic` (las dos ramas de `claim`), y
+`TestRenderSortsSeriesOfTheSameFamily` (el comparador de `sortSeries`, que el código viejo no
+necesitaba porque ordenaba strings). `metrics.go` sigue en **100%**.

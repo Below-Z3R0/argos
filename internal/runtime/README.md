@@ -48,6 +48,12 @@ fmt.Print(reg.Render())
 
 - `Inc`/`Add` son contadores; `Set` es gauge; `Observe` es summary y emite `name_sum` y `name_count`.
 - Las labels se ordenan alfabéticamente, así que la salida es estable entre corridas.
+- **Un nombre es una familia con un solo tipo**, como en Prometheus: la primera llamada que usa un
+  nombre reclama su tipo (`counter`, `gauge` o `summary`) y una llamada posterior con otro tipo se
+  ignora. Mezclar dos tipos bajo un nombre no es exponible — Prometheus rechaza la segunda línea
+  `# TYPE` para el mismo nombre.
+- El sufijo del summary va **antes** de las labels, que es lo que exige el formato de exposición:
+  `name_sum{labels}`, nunca `name{labels}_sum`.
 
 ### Contrato de datos
 
