@@ -77,38 +77,40 @@ dedicada aunque esté integrada en la CPU. Ver `bugs.md` (BUG-05).
 func AvailableRAMMB() int
 ```
 
-Devuelve `MemAvailable` de `/proc/meminfo`, **en MB**, truncado (`kB / 1024`).
-Devuelve **0** cuando la plataforma no lo expone.
+Devuelve el **menor** entre la RAM disponible del host (`MemAvailable` de
+`/proc/meminfo`, en MB, truncado `kB / 1024`) y la que queda libre en el
+límite de cgroup, si hay uno. Devuelve **0** cuando la plataforma no lo
+expone.
 
 ### Cómo mide (y sus puntos ciegos)
 
-`detect.go:107-124`:
+`detect.go:110-131`:
 
 ```go
-data, err := os.ReadFile("/proc/meminfo")   // ruta fija, no inyectable
-if err != nil { return 0 }
-for _, line := range strings.Split(string(data), "\n") {
-    fields := strings.Fields(line)
-    if len(fields) < 2 || fields[0] != "MemAvailable:" { continue }
-    kb, err := strconv.Atoi(fields[1])
-    if err != nil { return 0 }
-    return kb / 1024
+host := memAvailableMB("/proc/meminfo")
+if limit, used, ok := cgroupMemoryMB(...); ok {
+    free := limit - used
+    if free < 0 { free = 0 }
+    if host == 0 || free < host { return free }
 }
-return 0
+return host
 ```
 
 Lo que ve y lo que no ve:
 
 | Lectura | Qué es | Punto ciego |
 |---|---|---|
-| `MemAvailable` | **estimación** del host: libre + caché reclamable | no es `MemFree`. La caché se cuenta como disponible, pero bajo presión hay que reclaimearla: la cifra **sobrestima** lo que una asignación nueva puede obtener sin swap |
-| `/proc/meminfo` | vista del **host** | **ignora los límites de cgroup.** Dentro de un contenedor con `--memory 2g`, `MemAvailable` sigue reportando los 7,8 GB del host: el guard aprueba una carga de 1,6 GB que después la mata el OOM killer del cgroup |
-| — | — | **no mira swap** (`SwapTotal`/`SwapFree`): el swap no cuenta ni como disponible ni como unusable |
+| `MemAvailable` | **estimación** del host: libre + caché reclamable | no es `MemFree`. La caché se cuenta como disponible, pero bajo presión hay que reclamarla: la cifra **sobrestima** lo que una asignación nueva puede obtener sin swap |
+| `/proc/meminfo` | vista del **host** | por sí sola ignoraría los límites de cgroup; el módulo los corrige leyendo `memory.max`/`memory.current` |
+| `memory.max` / `memory.current` (cgroup v2) | el **límite** del cgroup y lo que ya se usa | se leen las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (**BUG-10**) |
+| — | — | el `0` de "cgroup agotado" se confunde con el `0` de "desconocido" y el guard deja pasar la carga (**BUG-11**) |
+| — | — | **no mira swap** (`SwapTotal`/`SwapFree`, ni `memory.swap.max`): el swap no cuenta ni como disponible ni como unusable |
 | — | — | **no mira el RSS del proceso**: no sabe cuánto consume Argos ni cuántos otros procesos hay |
-| — | — | es un **snapshot**: dos cargas concurrentes (embed + rerank) evalúan la misma cifra |
+| — | — | es un **snapshot**: dos cargas concurrentes (embed + rerank) evalúan la misma cifra (**BUG-15**) |
 
 El 0 tiene un significado contractual: **`0` = "desconocido", no "no hay memoria"**. El service lo
-trata como *no bloquear* (`engine.go:805`: `if available > 0 && ...`).
+trata como *no bloquear* (`engine.go:805`: `if available > 0 && ...`). Con el cgroup ese 0
+también puede significar "no queda ni un byte" (**BUG-11**).
 
 ### El margen
 
@@ -158,8 +160,9 @@ está implementado. Este módulo es el lugar natural donde viviría: es el que y
 
 - **No decide.** El umbral está en `internal/service`; el EP final, en `internal/embed`.
 - **No tiene override.** Nada fuerza una carga.
-- **No lee cgroup.** Cero conocimiento de `memory.max`, `memory.high` ni `memory.current`.
-- **No mira swap.**
+- **No lee el cgroup del proceso.** Lee `memory.max`/`memory.current` de la **raíz** de la
+  jerarquía, no del cgroup donde vive Argos: solo acierta dentro de Docker (**BUG-10**).
+- **No mira swap** (ni `SwapFree` ni `memory.swap.max`).
 - **No mira otros procesos** por nombre (Qdrant, otro `argosd`, un `argosctl` con su propio CLI).
 - **No mira el RSS propio** ni el de Argos.
 - **No implementa `pause_at_pct`.**
@@ -179,5 +182,6 @@ está implementado. Este módulo es el lugar natural donde viviría: es el que y
 | `GPU.Provider`, `GPU.Dedicated`, `Best` | sí, puras | se testean directo |
 | `Detect()` | **no** (`/sys/class/drm` fijo) | se testea solo que no rompa y que sus entradas sean coherentes, sin asumir qué GPU tiene la máquina |
 | `AvailableRAMMB()` | **no** (`/proc/meminfo` fijo) | se testea con **invariantes**, nunca con un número de RAM concreto: `0 ≤ valor ≤ MemTotal/1024` y cercanía al `MemAvailable` del propio `/proc/meminfo`. Los caminos de error (archivo ausente, campo ausente, `Atoi` inválido) **no son alcanzables** sin tocar producción |
+| `availableRAMMB(...)` | **sí**, las cinco rutas son parámetros | es el core testeable del cgroup (`detect_cgroup_test.go`). Ojo: con rutas falsas el módulo **no puede** ver el cgroup real del proceso, que es justo lo que BUG-10 reporta |
 
 Detalle en `tests.md`.
