@@ -22,6 +22,334 @@ no tocarlo. Los bugs son de `chunk`, salvo donde se indica.
 | B-8 | baja | Un heading sin cuerpo no genera chunk: su texto no se indexa |
 | B-9 | baja | El contador de repeticiones depende de la posición del duplicado |
 | B-10 | baja | El overlap es a nivel de pieza: o repite un párrafo entero o no repite nada |
+| **B-11** | **alta** | **El overlap se suma al presupuesto ya gastado: el chunk excede `MaxTokens`** |
+| **B-12** | **media** | **El chunk fusionado excede `MaxTokens` y lleva dos encabezados** |
+| **B-13** | **media** | **Los separadores `\n\n` entre piezas no están en el presupuesto** |
+| **B-14** | **media** | **`cutRunes` parte un cluster de grafemas: el emoji queda roto** |
+| **B-15** | **media** | **Con `MaxTokens < 20` el encabezado no se descuenta del presupuesto** |
+| **B-16** | **baja** | **La rama `budget > MaxTokens` no es rama muerta** |
+
+---
+
+# Revisión 2026-11-19 — regresión con contexto cero
+
+Pasada por el módulo sin saber qué se había arreglado. El historial
+(`git log --oneline -- internal/chunk/`) muestra cuatro commits: el de la
+funcionalidad (`37d7d26`), el de documentación (`447c298`), el de tests
+(`0894a89`) y **`1c10505 fix(chunk): el empaquetado ya no supera MaxTokens`**.
+
+Ese último commit es el que cambió `chunk.go` (51 líneas) y es el que se
+revisó con más lupa: el mensaje afirma que "el empaquetado ya no supera
+MaxTokens", y el `bugs.md` de arriba (B-3) ya marca ese punto como
+"✅ arreglado". **No lo está.** El arreglo de `splitWords` (`chunk.go:242-275`)
+cerró *una* de las cuatro vías por las que un chunk puede pasar el tope; las
+otras tres siguen abiertas y ninguna estaba en `bugs.md`.
+
+Los seis hallazgos de abajo están **verificados** con tests de caracterización
+nuevos en `chunk_regresion_test.go`, que afirman el comportamiento **actual**
+y fallarán a propósito cuando se corrija el bug. Ningún test existente se
+tocó.
+
+| ID | Sev | Vía por la que el chunk pasa `MaxTokens` |
+|---|---|---|
+| B-11 | alta | El overlap se reinyecta después de la comparación, sin volver a contrastarlo |
+| B-12 | media | `mergeShort` compara la suma de dos conteos, pero concatena con un separador |
+| B-13 | media | El presupuesto es la suma de las piezas; el texto real lleva los `\n\n` encima |
+| B-15 | media | El piso de 20 del presupuesto borra el descuento del encabezado |
+
+---
+
+## B-11 — El overlap se suma al presupuesto ya gastado: el chunk excede `MaxTokens`
+
+**Severidad:** alta · **Archivo:** `chunk.go:152-164` (`pack`) ·
+**Consecuencia de:** `1c10505` (arregló `splitWords` pero no esta vía) ·
+**Reproducir:** `TestCharacterization_OverlapPushesChunkOverMaxTokens`,
+`TestCharacterization_OverlapPushesChunkOverMaxTokensWithProdDefaults`
+
+`pack` arma los chunks de a una pieza. Cuando una pieza no entra, hace flush
+y arranca el chunk siguiente con el **overlap**:
+
+```go
+for _, piece := range pieces {
+    n := s.Counter(piece)
+    if used > 0 && used+n > budget {
+        flush()
+        current = overlapTail(current, s.Overlap, s.Counter)   // <-- reinyecta
+        used = 0
+        for _, p := range current {
+            used += s.Counter(p)                                 // <-- recalcula "used"
+        }
+    }
+    current = append(current, piece)
+    used += n
+}
+```
+
+El `used` recalculado **sí** incluye el overlap. El problema es el orden: la
+comparación `used+n > budget` de la **iteración siguiente** parte de un `used`
+que ya trae el overlap encima, pero la pieza que **provocó** el flush se
+agregó **después** del overlap y sin ninguna comparación nueva. En concreto,
+en el ciclo que llena el chunk N+1:
+
+1. se hace flush del chunk N;
+2. se reinyecta el overlap (`used` = tokens del overlap);
+3. se agrega la pieza que excedía el presupuesto, sin compararla contra el
+   presupuesto que quedó después del overlap.
+
+El resultado: el chunk N+1 mide `overlap + pieza`, y como el overlap se
+elige **completo** (son "las últimas piezas que entran en el presupuesto de
+overlap"), el chunk puede medir `Overlap + budget`, muy por encima de
+`MaxTokens`.
+
+**Verificado:**
+
+```go
+// MaxTokens = 100, Overlap = 40
+// cuerpo: párrafo de 20 palabras + párrafo de 20 palabras + párrafo de 80
+chunks[0].Tokens == 41
+chunks[1].Tokens == 121   // <-- 21 tokens por encima de MaxTokens
+```
+
+Y con los **defaults de producción** (`internal/config/config.go:135`:
+`MaxTokens: 800, MinTokens: 500, Overlap: 120`):
+
+```go
+// cuerpo: 60 palabras + 60 palabras + 700 palabras
+chunks[0].Tokens == 121
+chunks[1].Tokens == 821   // <-- 21 tokens por encima de MaxTokens
+```
+
+El desborde es de `Overlap + 1` tokens: el overlap entra entero y la pieza
+que lo disparó entra sin restricción.
+
+**Por qué importa:** es exactamente el bug que `1c10505` dijo cerrar, y
+sigue abierto por otro camino. `internal/embed` trunca en silencio lo que
+pasa el límite del modelo (`internal/embed/ort.go:506`: `ids = ids[:o.opts.MaxTokens]`),
+así que la cola del chunk —justo la parte que el overlap repitió— se pierde en
+el embedding sin que nada avise. `Chunk.Tokens` sí lo reporta (121 > 100),
+pero nadie lo mira.
+
+**Nota:** el texto repetido es inherente al overlap (B-10), pero acá el
+problema no es la repetición sino que **la repetición no se descuenta del
+presupuesto del chunk que la recibe**.
+
+**Refactor sugerido:** después de reinyectar el overlap, la comparación
+tiene que volver a hacerse contra el presupuesto *restante*, no contra el
+presupuesto completo. Algo como: calcular `restante = budget - tokens(overlap)`
+y descartar (o recortar) la overlap si no entra.
+
+---
+
+## B-12 — El chunk fusionado excede `MaxTokens` y lleva dos encabezados
+
+**Severidad:** media · **Archivo:** `chunk.go:75-93` (`mergeShort`) ·
+**Relacionado con:** B-6 (el `Heading` desactualizado) ·
+**Reproducir:** `TestCharacterization_MergedChunkExceedsMaxTokens`
+
+`mergeShort` fusiona un chunk corto con el siguiente si el resultado "queda
+dentro":
+
+```go
+if curTokens < s.MinTokens && curTokens+nextTokens <= s.MaxTokens {
+    cur.Text += "\n\n" + next.Text
+    curTokens += nextTokens
+    continue
+}
+```
+
+La comparación usa `curTokens + nextTokens`: **la suma de dos conteos
+separados**. Pero el texto que se arma es `cur.Text + "\n\n" + next.Text`, y
+ese texto tiene (a) un separador `\n\n` que no está en ninguno de los dos
+conteos, y (b) **los dos encabezados**, porque cada `Chunk.Text` ya viene
+con su prefijo (`chunk.go:64`: `prefix + "\n\n" + text`).
+
+Con un contador no aditivo (runas, o un BPE real) la suma de los conteos no
+es el conteo de la concatenación, y el chunk fusionado queda por encima del
+tope.
+
+**Verificado** (contador de runas, `MaxTokens = 100`, `MinTokens = 60`, dos
+secciones de 47 caracteres):
+
+```go
+chunks[0].Tokens == 102      // > MaxTokens
+strings.Count(chunks[0].Text, "A\n\n") == 2   // dos encabezados en el texto
+```
+
+El texto indexado queda así:
+
+```
+A > A > S1
+
+<cuerpo de S1>
+
+A > A > S2
+
+<cuerpo de S2>
+```
+
+**Por qué importa:** el embedding de ese chunk mezcla dos migas de pan
+diferentes en el medio del texto: el modelo lee el segundo encabezado como
+si fuera parte del cuerpo. Y el chunk pasa el tope que `MinTokens`/`MaxTokens`
+prometían. B-6 ya documenta que el `Heading` del chunk fusionado queda viejo;
+esto agrega el otro lado del mismo defecto: el **texto** también queda mal.
+
+**Refactor sugerido:** comparar contra el conteo real del texto concatenado
+(`s.Counter(cur.Text + "\n\n" + next.Text)`) en vez de la suma de los dos, y
+quitar el encabezado del chunk que se va a fusionar (o usar solo el primero).
+
+---
+
+## B-13 — Los separadores `\n\n` entre piezas no están en el presupuesto
+
+**Severidad:** media · **Archivo:** `chunk.go:131` (presupuesto),
+`chunk.go:149` (unión de piezas), `chunk.go:158-160` (`used` recalculado)
+
+El presupuesto se calcula como `MaxTokens - Counter(prefix + "\n\n")`: se
+descuenta el encabezado **y un** `\n\n`. Pero `pack` une las piezas con
+`"\n\n"` (`chunk.go:149`: `strings.Join(current, "\n\n")`), y cada unión
+agrega un separador más. El `used` que se lleva la cuenta es la **suma de
+los conteos por pieza** (`chunk.go:158-160`), sin los separadores.
+
+O sea: el presupuesto descuenta **un** `\n\n` y el chunk real lleva **N-1**
+separadores, donde N es la cantidad de piezas.
+
+**Verificado** (contador de runas, `MaxTokens = 60`, diez párrafos de cinco
+palabras):
+
+```go
+chunks[0].Tokens == 67   // 7 por encima: 6 separadores de 2 runas
+```
+
+**Por qué importa:** el error es de un solo lado y sistemático: **siempre**
+falta. Un documento con muchos párrafos cortos produce chunks con más
+párrafos, y por lo tanto más separadores, y por lo tanto más desborde. Con
+el conteo de palabras el separador no cuesta nada (las palabras no se parten
+por el `\n`), pero con un tokenizador real el `\n\n` **sí** se tokeniza: son
+1-2 tokens por unión. Con el default de 800 tokens y 20 párrafos por chunk,
+son ~20-40 tokens de desborde silencioso.
+
+**Refactor sugerido:** descontar el costo de los separadores del presupuesto,
+o comparar `used` contra `budget` incluyendo lo que cuesta unirlos.
+
+---
+
+## B-14 — `cutRunes` parte un cluster de grafemas: el emoji queda roto
+
+**Severidad:** media · **Archivo:** `chunk.go:280-295` (`cutRunes`) ·
+**Reproducir:** `TestCharacterization_CutRunesSplitsGraphemeCluster`
+
+`cutRunes` corta por **runas**, no por **grafemas**. Una runa es una unidad
+de código; un grafema es lo que el usuario ve: un emoji con ZWJ (👨‍👩‍👧
+son 5 runas y **un** emoji), una bandera (🇦🇷 son 2 runas y **una** bandera),
+un emoji con modificador de tono de piel, un acento combinante.
+
+Cuando el corte cae dentro del cluster, el texto indexado queda partido:
+
+```go
+// MaxTokens = 4, cuerpo = familia de emojis + "xxxx..."
+chunks[0].Text == "\n\n👨\u200d👩\u200d"   // ZWJ colgando al final
+chunks[1].Text == "\n\n👧xxx"              // empieza por el resto del emoji
+```
+
+Ninguno de los dos chunks contiene el emoji. El texto sigue siendo UTF-8
+válido (no hay bytes rotos: `[]rune` no parte un code point), así que
+`TestSplitMultibyteUnicodeIsNotCorrupted` sigue pasando — pero el **emoji
+como lo ve el usuario ya no existe en ningún lado del índice**.
+
+**Por qué importa:** el texto que se indexa no es el texto que estaba en el
+documento. Un search por "👨‍👩‍👧" no encuentra nada, y el embedding
+recibe basura. Es el mismo género de defecto que B-12 ("el emoji partido por
+la mitad" es exactamente lo que produjo `1c10505` al agregar `cutRunes`).
+
+**Refactor sugerido:** cortar por **grafemas**, no por runas. El estándar es
+UAX #29; en Go hay paquetes que lo implementan, o se puede al menos evitar
+cortar entre un ZWJ y su vecino, y entre dos indicadores regionales.
+
+---
+
+## B-15 — Con `MaxTokens < 20` el encabezado no se descuenta del presupuesto
+
+**Severidad:** media · **Archivo:** `chunk.go:131-139` (`pack`) ·
+**Relacionado con:** B-3(a) (el piso de 20 ignora el descuento del
+encabezado) y B-16 ·
+**Reproducir:** `TestCharacterization_SmallMaxTokensIgnoresTheHeader`
+
+`pack` calcula el presupuesto y después lo recorta dos veces, **en el orden
+equivocado**:
+
+```go
+budget := s.MaxTokens - s.Counter(prefix+"\n\n")   // descuenta el encabezado
+if budget < 20 {
+    budget = 20                                  // (1) piso: olvida el descuento
+}
+if budget > s.MaxTokens {
+    budget = s.MaxTokens                          // (2) recorte: deja el tope
+}
+```
+
+Con `MaxTokens >= 20`, (1) no se dispara y el presupuesto es correcto. Con
+`MaxTokens < 20` se disparan **las dos**: (1) sube el presupuesto a 20
+perdiendo el descuento del encabezado, y (2) lo baja a `MaxTokens` — con lo
+que el resultado final es que **el presupuesto del cuerpo es `MaxTokens`
+completo, sin descontar el encabezado**. El descuento del encabezado
+queda completamente perdido.
+
+**Verificado** (contador de palabras, `MaxTokens = 10`, encabezado de 2
+palabras):
+
+```go
+chunks[0].Tokens == 12   // > MaxTokens = 10
+```
+
+Con encabezado de 3 palabras, los chunks miden 13 con `MaxTokens = 10`.
+
+**Por qué importa:** `MaxTokens` se documenta como "tope duro por chunk", y
+aca se lo pasa en 20-30%. `internal/config/config.go:247-253` valida
+`min_tokens` y `overlap` contra `max_tokens` pero **no pone un piso a
+`max_tokens`**, así que `max_tokens: 10` es una configuración legal. El
+caso es raro en la práctica (los defaults son 800), pero el defecto es
+estructural: el orden de las dos guardas hace que el descuento del
+encabezado se pierda justo en el rango donde el presupuesto es chico.
+
+**Refactor sugerido:** aplicar el recorte (`budget > MaxTokens`) **antes**
+del piso, y hacer el piso relativo al espacio que queda después del
+encabezado, no a 20 absoluto.
+
+---
+
+## B-16 — La rama `budget > MaxTokens` no es rama muerta
+
+**Severidad:** baja · **Archivo:** `chunk.go:137-139` ·
+**Corrige a:** B-5 (que la daba por muerta) ·
+**Reproducir:** `TestCharacterization_BudgetClampIsReachableWithANormalCounter`
+
+B-5 afirma:
+
+> `budget` sale de `MaxTokens - Counter(...)`. Con cualquier contador sensato
+> (`Counter >= 0`) `budget <= MaxTokens` siempre, así que la rama no se
+> alcanza. Solo un `Counter` que devuelva un número negativo la dispara.
+
+Eso **no es cierto** tal como está escrito, y el motivo importa porque
+justamente el orden de las guardas la hace alcanzable. La desigualdad
+`budget <= MaxTokens` solo se cumple **si no se dispara el piso de 20**.
+Cuando `MaxTokens < 20`, el piso deja `budget = 20 > MaxTokens` y el recorte
+se ejecuta **siempre**, con un contador perfectamente normal.
+
+```go
+// MaxTokens = 10, contador de palabras normal
+chunks[0].Tokens == 11   // el cuerpo se llevó los 10 tokens completos
+```
+
+**Por qué importa:** B-5 recomienda borrar la guarda como "defensiva que no
+hace falta". Borrarla sin corregir antes el orden (B-15) cambia el
+comportamiento: el presupuesto del cuerpo pasaría a ser 20 en vez de
+`MaxTokens`, con un chunk 2× el tope. La guarda no es ruido: es lo que hoy
+impide que el desborde sea peor. Si se arregla B-15, la guarda puede
+desaparecer; si se arregla B-16 sin B-15, se empeora el bug.
+
+**Nota:** el `bugs.md` original atribuía la guarda a un `Counter` negativo y
+usaba un contador de `-100` para cubrirla (`TestPackClampsBudgetAboveMaxTokens`).
+El test sigue siendo válido, pero **no es el único camino** a esa rama.
 
 ---
 
@@ -96,9 +424,25 @@ los chunks cuyo `Tokens` no viene de un tokenizer real.
 
 ## B-3 — Un chunk puede superar el tope duro `MaxTokens`
 
-**Estado:** ✅ **arreglado en el empaquetado del cuerpo** — `splitWords` chequeaba el presupuesto **después** de agregar la palabra (`>=`), así que cada pieza salía con una palabra de más; y un token suelto más largo que el presupuesto (una URL, un base64) pasaba entero. Ahora el chequeo va antes de agregar y el token desmedido se corta por runas (`cutRunes`). Tests: `TestChunkNeverExceedsMaxTokensWithARealisticCounter` y `TestSingleHugeTokenIsCutToFit`.
+**Estado:** ⚠️ **parcialmente arreglado** — `splitWords` chequeaba el presupuesto
+**después** de agregar la palabra (`>=`), así que cada pieza salía con una
+palabra de más; y un token suelto más largo que el presupuesto (una URL, un
+base64) pasaba entero. Ahora el chequeo va antes de agregar y el token
+desmedido se corta por runas (`cutRunes`). Tests: `TestChunkNeverExceedsMaxTokensWithARealisticCounter` y `TestSingleHugeTokenIsCutToFit`.
 
-⚠️ **Limitación que queda:** si el *heading path* (el prefijo) solo ya supera `MaxTokens`, el chunk lo supera igual: el presupuesto se calcula como `MaxTokens - prefijo` y se pisoña a 20. Cerrarlo exige truncar el contexto del heading, que es peor que el desborde. Documentado, no arreglado.
+⚠️ **Lo que sigue abierto (revisión 2026-11-19):** el arreglo cerró **una** de
+las cuatro vías por las que un chunk puede pasar `MaxTokens`. Siguen abiertas y
+documentadas abajo: **B-11** (el overlap se reinyecta sin volver a contrastarlo
+— verificado con los defaults de producción, 821 tokens con `MaxTokens: 800`),
+**B-12** (el chunk fusionado por `mergeShort` excede el tope y lleva dos
+encabezados), **B-13** (los separadores `\n\n` entre piezas no están en el
+presupuesto) y **B-15** (con `MaxTokens < 20` el encabezado no se descuenta).
+Ver la sección "Revisión 2026-11-19" de este archivo.
+
+⚠️ **Limitación que queda:** si el *heading path* (el prefijo) solo ya supera
+`MaxTokens`, el chunk lo supera igual: el presupuesto se calcula como
+`MaxTokens - prefijo` y se pisoña a 20. Cerrarlo exige truncar el contexto del
+heading, que es peor que el desborde. Documentado, no arreglado.
 **Severidad:** alta · **Archivo:** `chunk.go:131-139` (piso del presupuesto),
 `chunk.go:154` (chequeo), `chunk.go:247` (corte por palabras)
 
