@@ -57,6 +57,31 @@ Con el modelo, la cobertura sube a **75.4 %**.
 | `TestEmbedPassagesWithoutTokenizerFails` | Sin tokenizer, un error y no un panic | `ORT` sin `tok` | Error de tokenización |
 | `TestEmbedBatchWithoutTokenizerFails` | Y lo mismo en el camino batched | `ORT` sin `tok` | Error de tokenización |
 
+### La capa del rechazo (el ALTO del truncado)
+
+`ort_truncation_test.go` cubre el bug de `bugs.md`: el embedder cortaba la
+secuencia de tokens a `MaxTokens` **sin avisar**, así que dos pasajes que
+sólo diferían después del corte llegaban al modelo como la misma secuencia y
+salían con **el mismo vector bit a bit**.
+
+Los tests del refusal usan el tokenizer BPE en memoria (la costura de
+`ort_tokenizer_test.go`), así que corren **sin modelo**: el rechazo pasa
+**antes** de la sesión.
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestEmbedPassagesRefusesToTruncate` | Un pasaje sobre el límite es un error, no un vector recortado | 6 palabras, `MaxTokens: 4` | Error con el índice del pasaje y los dos números (6 y 4) |
+| `TestEmbedBatchRefusesToTruncate` | Lo mismo en el camino batched | 6 palabras, `MaxTokens: 4`, `BatchSize: 4` | Error con los dos números |
+| `TestEmbedBatchNamesTheOffendingRow` | El error señala la fila que no entra, no la primera | 2 filas, la segunda con 6 palabras | Índice 1 |
+| `TestEmbedQueryRefusesToTruncate` | La query sobre el límite también se rechaza | 6 palabras, `MaxTokens: 4` | Error con los dos números |
+
+Con el modelo real (`ARGOS_TEST_MODEL_DIR`):
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestTwoPassagesThatDifferAfterTheCutDoNotShareTheVector` | **El ALTO**: dos pasajes de 1504 tokens que sólo difieren al final no pueden salir con el mismo vector | `e5-base`, `MaxTokens: 512` | Error de rechazo (antes: coseno **1.00000000**, bit a bit idéntico) |
+| `TestPassagesThatDifferBeforeTheCutGetDifferentVectors` | El control: el modelo **sí** lee la cola, así que la igualdad anterior no era del modelo | 2 pasajes cortos distintos | Coseno **0.87913334**, bien debajo de 1 |
+
 ### La capa con tokenizer
 
 `ort_tokenizer_test.go` arma un tokenizer BPE en memoria con un

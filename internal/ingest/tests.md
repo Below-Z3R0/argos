@@ -95,6 +95,19 @@ devuelve `text/markdown` y otro que devuelve 500 cubren los dos desenlaces.
 | `TestParentDirsListsEveryAncestor` | `parentDirs` devuelve **todos** los ancestros: `learning`, `learning/projects`, `learning/projects/argos`. |
 | `TestParentDirsIgnoresTopLevelFiles` | un archivo en la raíz no tiene ancestros → `nil`, no lista vacía. |
 
+### `ingest_overlimit_test.go` — el rechazo del embedder
+
+Cuando el embedder rechaza un pasaje porque no entra en el modelo
+(`internal/embed`), el error tiene que decir **qué archivo** y **qué chunk**
+era: el embedder sabe cuántos tokens tenía y cuál era el límite, pero no
+sabe de qué chunk vino.
+
+| test | qué fija |
+|---|---|
+| `TestTheErrorNamesTheFileAndTheChunk` | el error por archivo nombra el `.md` y el chunk: `a.md: chunk 0 (A): embed: passage 0 of the batch has 800 tokens, the model accepts at most 512`. |
+| `TestNameChunkLeavesOtherErrorsAlone` | un error que **no** es un rechazo viaja sin tocar: el texto no cambia. |
+| `TestNameChunkIgnoresAnIndexOutOfRange` | un índice que el caller no puede resolver no inventa un chunk: el mensaje no nombra ninguno. |
+
 ### `ingest_pipeline_test.go` — los 27 nuevos
 
 #### Colección y contexto
