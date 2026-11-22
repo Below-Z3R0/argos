@@ -29,6 +29,12 @@ var (
 	ErrInvalidRequest   = errors.New("invalid request")
 	ErrModelUnavailable = errors.New("model unavailable")
 	ErrStoreUnavailable = errors.New("store unavailable")
+	// ErrInsufficientRAM marks a load refused by the RAM guard. It is a
+	// distinct sentinel so a caller can tell "this machine has no room" from
+	// "the model is broken"; it still satisfies errors.Is(err,
+	// ErrModelUnavailable) so the HTTP layer keeps answering 503 without
+	// knowing about it.
+	ErrInsufficientRAM = errors.New("insufficient ram")
 )
 
 const ramHeadroomMB = 256
@@ -713,7 +719,7 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 
 	if err != nil {
 		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "error"})
-		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": t.ModelID})
 	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "ready"})
@@ -775,7 +781,7 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 
 	if err != nil {
 		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "error"})
-		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": id})
 	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "ready"})
@@ -803,8 +809,8 @@ func (e *Engine) checkRAM(m registry.Model) error {
 		available = e.ramAvailable()
 	}
 	if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
-		return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
-			m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
+		return fmt.Errorf("%w: RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
+			ErrInsufficientRAM, m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
 	}
 	return nil
 }
