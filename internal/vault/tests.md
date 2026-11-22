@@ -70,7 +70,7 @@ prueban **reglas** ("un symlink nunca entra", "un error de permisos no aborta el
 | Test | Qué fija |
 |---|---|
 | `TestWalkSkipsSubtreeWithoutPermissions` | Un subdirectorio `0000` se saltea y **el resto del árbol sobrevive**: el error de permisos no aborta el walk. Skipea si `os.Geteuid() == 0` |
-| `TestWalkWithUnreadableRootReturnsNothingWithoutError` | La raíz `0000` devuelve 0 archivos **sin error** — el `SkipDir` de `vault.go:100` se come la raíz entera. Skipea si root |
+| `TestWalkWithUnreadableRootReturnsNothingWithoutError` | La raíz `0000` devuelve 0 archivos **sin error** — el `SkipDir` de `vault.go:157` se come la raíz entera. Skipea si root |
 | `TestWalkListsFilesItCannotRead` | Un archivo `0000` **se lista igual**: `Walk` no lee contenido, solo stat. Skipea si root |
 | `TestWalkAbortsOnANonPermissionError` | Un error que no sea de permisos (`ENAMETOOLONG`, con un árbol de 40 niveles de 200 caracteres) **aborta el recorrido entero** y devuelve `nil` archivos. Es el bug HIGH de `bugs.md` |
 
@@ -96,6 +96,16 @@ corren todos.
 | `TestHashMissingFileReturnsError` | Archivo inexistente → error y hash vacío |
 | `TestHashOnADirectoryReturnsError` | Un directorio → error (se puede abrir, pero no se puede leer como stream) |
 
+## `vault_stat_test.go` — el error del `stat`
+
+Cubre el HIGH "el camino de `d.Info()` no registra el error". La aserción está **invertida**:
+antes de la corrección, el archivo se saltaba en silencio y `Walk` devolvía **cero archivos sin
+error**.
+
+| Test | Qué fija |
+|---|---|
+| `TestWalkReportsTheErrorWhenTheStatFails` | Un directorio en `0400` (se puede listar, no se puede hacer `stat` de lo que hay adentro): el error del `d.Info()` queda en `Skipped` con su path, `Partial()` es `true`, y `Walk` **devuelve error** en vez de `(nil, nil)`. Sin el arreglo, `Skipped` estaba vacío y `Walk` no decía nada |
+
 ## Fixtures
 
 Todo se arma con `t.TempDir()`. No hay archivos en el repo, no hay red, no hay servicios. El
@@ -111,9 +121,9 @@ Tres ramas quedan sin cubrir (3 de 76 statements, el resto del módulo al 100%):
 
 | Rama | Por qué no se cubre |
 |---|---|
-| `vault.go:102` — error de permisos sobre una entrada que **no** es un directorio | `filepath.WalkDir` reporta el error de lectura con la entrada del directorio, así que `d.IsDir()` es siempre true y se toma el `SkipDir` de la línea 100. La línea 102 pide un error de permisos con `d == nil` o `d` no-directorio: no hay forma de provocarlo en Linux |
-| `vault.go:124` — `d.Info()` falla | Necesita un archivo que desaparece **entre** el `readdir` y el `Info()`. Es una carrera: no hay forma determinista de provocarla |
-| `vault.go:131` — `filepath.Rel` falla | `Rel` entre dos paths del mismo árbol no falla en Linux. Solo fallaría cruzando volúmenes en Windows |
+| `vault.go:156` — error de permisos sobre una entrada que **no** es un directorio | `filepath.WalkDir` reporta el error de lectura con la entrada del directorio, así que `d.IsDir()` es siempre true y se toma el `SkipDir` de la línea 157. La línea 156 pide un error de permisos con `d == nil` o `d` no-directorio: no hay forma de provocarlo en Linux |
+| `vault.go:177` — `d.Info()` falla | Necesita un archivo que desaparece **entre** el `readdir` y el `Info()`. Es una carrera: no hay forma determinista de provocarla |
+| `vault.go:189` — `filepath.Rel` falla | `Rel` entre dos paths del mismo árbol no falla en Linux. Solo fallaría cruzando volúmenes en Windows |
 
 La de `d.Info()` merece una nota: es una carrera real (un `rm` concurrente mientras se indexa) y
 el código la maneja bien — salta el archivo en silencio. Cubrirla con un test sería flaky, así que
