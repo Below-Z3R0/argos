@@ -36,6 +36,45 @@ type ORTOptions struct {
 	GPUIndex      int    // -1 = let auto choose
 }
 
+// TooLongError reports that an input did not fit the model's token limit.
+//
+// The embedder used to cut the token sequence to MaxTokens without saying
+// so. Two passages that only differ past the cut reached the model as the
+// same sequence, so the model returned the same vector for both: two
+// different documents, one point in the space, indistinguishable in the
+// ranking. Refusing is the fix: the caller has to know that the text did
+// not fit, because the vector would not stand for it.
+type TooLongError struct {
+	// Label names what was too long: "passage" or "query".
+	Label string
+	// Index is the position of the input in the batch handed to
+	// EmbedPassages, or -1 when the input was not part of a batch.
+	Index int
+	// Tokens is how many tokens the input had.
+	Tokens int
+	// MaxTokens is the limit it did not fit.
+	MaxTokens int
+}
+
+// Error spells out the three numbers the caller needs to report the
+// problem: which input, how long it was, and what the limit was.
+func (e *TooLongError) Error() string {
+	label := e.Label
+	if label == "" {
+		label = "input"
+	}
+	if e.Index >= 0 {
+		return fmt.Sprintf("embed: %s %d of the batch has %d tokens, the model accepts at most %d",
+			label, e.Index, e.Tokens, e.MaxTokens)
+	}
+	return fmt.Sprintf("embed: the %s has %d tokens, the model accepts at most %d",
+		label, e.Tokens, e.MaxTokens)
+}
+
+// OverLimitIndex exposes the position of the offending input so a caller
+// that owns the batch can name the chunk it came from.
+func (e *TooLongError) OverLimitIndex() int { return e.Index }
+
 // ORT runs a transformer encoder/decoder exported to ONNX.
 //
 // The export used by Qwen3-Embedding keeps the KV cache in the graph, so the
@@ -262,7 +301,40 @@ func (o *ORT) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
 	if o.opts.QueryInstruct != "" {
 		prefixed = "Instruct: " + o.opts.QueryInstruct + "\nQuery: " + text
 	}
-	return o.embedOne(prefixed)
+	return o.embedOne(prefixed, "query", -1)
+}
+
+// encode tokenizes a text and refuses to cut it.
+//
+// The cut used to be silent: the tokens past MaxTokens stopped existing for
+// the embedding, so two passages that only differ past the cut reached the
+// model as the same sequence and got the same vector. Refusing is the only
+// way for the caller to learn that the vector would not stand for the text.
+//
+// The count is the one of the text as it goes to the model, prefix
+// included: that is the sequence whose length the model has to accept.
+func (o *ORT) encode(text, label string, index int) ([]int64, error) {
+	enc, err := o.tok.EncodeWithOptionsErr(text, true)
+	if err != nil {
+		return nil, fmt.Errorf("embed: tokenize: %w", err)
+	}
+	ids := enc.IDs
+	if len(ids) == 0 {
+		return nil, errors.New("embed: empty input")
+	}
+	if len(ids) > o.opts.MaxTokens {
+		return nil, &TooLongError{
+			Label:     label,
+			Index:     index,
+			Tokens:    len(ids),
+			MaxTokens: o.opts.MaxTokens,
+		}
+	}
+	row := make([]int64, len(ids))
+	for j, id := range ids {
+		row[j] = int64(id)
+	}
+	return row, nil
 }
 
 // kvFor returns one empty KV tensor per layer, cached by batch size.
@@ -311,7 +383,7 @@ func (o *ORT) EmbedPassages(ctx context.Context, texts []string) ([][]float32, e
 		if end > len(texts) {
 			end = len(texts)
 		}
-		vecs, err := o.embedBatch(ctx, texts[start:end])
+		vecs, err := o.embedBatch(ctx, texts[start:end], start)
 		if err != nil {
 			return nil, err
 		}
@@ -322,11 +394,11 @@ func (o *ORT) EmbedPassages(ctx context.Context, texts []string) ([][]float32, e
 
 func (o *ORT) embedSequential(ctx context.Context, texts []string) ([][]float32, error) {
 	out := make([][]float32, 0, len(texts))
-	for _, t := range texts {
+	for i, t := range texts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		v, err := o.embedOne(o.opts.Prefixes.Passage + t)
+		v, err := o.embedOne(o.opts.Prefixes.Passage+t, "passage", i)
 		if err != nil {
 			return nil, err
 		}
@@ -346,7 +418,10 @@ func (o *ORT) embedSequential(ctx context.Context, texts []string) ([][]float32,
 // It still depends on who shares the forward pass: the scale is computed
 // over the whole pass, so two rows of the same length change each other.
 // See bugs.md.
-func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+//
+// offset is the position of the first row inside the batch the caller
+// handed to EmbedPassages, so the error names the passage the caller knows.
+func (o *ORT) embedBatch(ctx context.Context, texts []string, offset int) ([][]float32, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -354,20 +429,9 @@ func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, erro
 	}
 	encoded := make([][]int64, len(texts))
 	for i, text := range texts {
-		enc, err := o.tok.EncodeWithOptionsErr(o.opts.Prefixes.Passage+text, true)
+		row, err := o.encode(o.opts.Prefixes.Passage+text, "passage", offset+i)
 		if err != nil {
-			return nil, fmt.Errorf("embed: tokenize: %w", err)
-		}
-		ids := enc.IDs
-		if len(ids) > o.opts.MaxTokens {
-			ids = ids[:o.opts.MaxTokens]
-		}
-		if len(ids) == 0 {
-			return nil, errors.New("embed: empty input")
-		}
-		row := make([]int64, len(ids))
-		for j, id := range ids {
-			row[j] = int64(id)
+			return nil, err
 		}
 		encoded[i] = row
 	}
@@ -492,27 +556,20 @@ func (o *ORT) runGroup(rows [][]int64) ([][]float32, error) {
 	return out, nil
 }
 
-func (o *ORT) embedOne(text string) ([]float32, error) {
+func (o *ORT) embedOne(text string, label string, index int) ([]float32, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	enc, err := o.tok.EncodeWithOptionsErr(text, true)
+	row, err := o.encode(text, label, index)
 	if err != nil {
-		return nil, fmt.Errorf("embed: tokenize: %w", err)
+		return nil, err
 	}
-	ids := enc.IDs
-	if len(ids) == 0 {
-		return nil, errors.New("embed: empty input")
-	}
-	if len(ids) > o.opts.MaxTokens {
-		ids = ids[:o.opts.MaxTokens]
-	}
-	n := len(ids)
+	n := len(row)
 
 	inputIDs := make([]int64, n)
 	attention := make([]int64, n)
 	positions := make([]int64, n)
-	for i, id := range ids {
-		inputIDs[i] = int64(id)
+	for i, id := range row {
+		inputIDs[i] = id
 		attention[i] = 1
 		positions[i] = int64(i)
 	}

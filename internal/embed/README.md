@@ -56,8 +56,20 @@ transformers sobre ONNX Runtime, a través del binding `onnxruntime_go`.
 
 ### Truncado
 
-El input se corta en `MaxTokens` tokens antes de entrar al modelo. Es lo que
-hace que un documento largo no reviente la memoria ni el tiempo de inferencia.
+El input **no** se corta: si el pasaje tiene más tokens que `MaxTokens`, el
+embedder **devuelve un error** en vez de truncar en silencio.
+
+El recorte silencioso era un bug (ver `bugs.md`, el ALTO): dos pasajes que
+sólo diferían después del corte llegaban al modelo como la misma secuencia y
+salían con **el mismo vector**, bit a bit. Dos documentos distintos, un
+punto en el espacio, indistinguibles en el ranking. Cortar en silencio hacía
+que el vector mintiera sobre el texto que representan.
+
+El error dice cuántos tokens tenía el pasaje y cuál era el límite, y el
+indexador le agrega el archivo y el chunk (`internal/ingest`).
+
+Hay otro truncado en el módulo, que sí es correcto: el **Matryoshka**, que
+recorta el vector ya pooled a `dims` y lo renormaliza (ver abajo).
 
 ### Runtime y proveedor
 
