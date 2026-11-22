@@ -1,48 +1,384 @@
 # Bugs de `internal/db`
 
-> Hallazgos verificados con tests en `db_extra_test.go` (todos deterministas, `t.TempDir()`,
-> sin red). Severidad: **HIGH** (rompe el uso normal) · **MEDIUM** (degradación o trampa
-> futura) · **LOW** (higiene).
+> Hallazgos verificados con tests en `db_extra_test.go` y `db_regresion_test.go` (todos
+> deterministas, `t.TempDir()`, sin red). Severidad: **HIGH** (rompe el uso normal) ·
+> **MEDIUM** (degradación o trampa futura) · **LOW** (higiene).
 >
-> El módulo tiene 189 líneas y 97.6% de cobertura: no hay muchos bugs, pero los que hay son
+> El módulo tiene 210 líneas y 95.8% de cobertura: no hay muchos bugs, pero los que hay son
 > de los que importan — todos verificados, ninguno rompe el camino feliz.
+
+**Historial de revisiones de este documento**
+
+| Fecha | Qué pasó |
+|---|---|
+| 2026-11-19 (fixes) | `28e139b` + `8de71fc` arreglan `Remove` (no exige `Get` previo; exige `meta.json` presente). El HIGH "una base con meta corrupto no se puede borrar" se marcó como cerrado. |
+| 2026-11-19 (regresión) | Pasada con contexto cero. **El HIGH sigue abierto**: el arreglo está en `Remove`, pero `cmd/argosctl` llama `Get` **antes** de `Remove`. Ver «R-1». Además aparecieron 6 hallazgos nuevos. |
 
 ---
 
-## HIGH — Una base con `meta.json` corrupto no se puede borrar
+## HIGH — Una base con `meta.json` corrupto no se puede borrar **desde la CLI**
 
-**Estado:** ✅ **arreglado** — `Remove` ya no hace `Get` previo: valida el nombre, exige que el directorio exista y borra. Una base con `meta.json` corrupto es la que el operador necesita sacar. De paso rechaza nombres que escapan de la raíz (`..`, `a/b`).
-**Archivo:** `db.go:136-141` (`Remove`) + `db.go:71-74` (`List`)
+**Estado:** ❌ **sigue abierto** — el fix `28e139b` está en el sitio equivocado.
+**Archivo:** `cmd/argosctl/main.go:1877-1880` (`dbRemove`) — el bug de `internal/db` está arreglado (`db.go:139-162`), el de la CLI no.
 
 ```go
-func (m *Manager) Remove(name string) error {
-	if _, err := m.Get(name); err != nil {   // ← falla si el JSON está roto
-		return err
-	}
-	return os.RemoveAll(m.Dir(name))
+// cmd/argosctl/main.go:1877
+meta, err := mgr.Get(positional[0])
+if err != nil {
+    return err          // ← corta acá: nunca llega a mgr.Remove
 }
 ```
 
-**Qué se rompe.** `Remove` exige un `Get` exitoso antes de borrar nada. `Get` falla si
-`meta.json` no es JSON válido. Y `List` se salta ese mismo directorio en silencio
-(`db.go:71-74`: "an incomplete directory is not a base"). O sea:
+**Qué se rompe.** `28e139b` cambió `Remove` para que no exija un `Get` válido: una base con
+`meta.json` corrupto es exactamente la que el operador necesita quitar. Pero `db rm` **pide el
+meta primero** para saber qué colección de Qdrant borrar. Ese `Get` sigue fallando con el JSON
+roto, así que el comando se corta en el primer paso y la base nunca se borra.
 
-- `db list` → la base **no aparece**.
-- `db rm <base>` → falla con `db <base>: invalid character ...`.
-- El directorio sigue en disco para siempre.
+El orden real de `db rm` es:
 
-**Por qué importa.** Es una base que el usuario no ve y no puede quitar. Peor: la **colección
-de Qdrant sigue viva** (`argos_<nombre>`), porque `db rm` es el único que la borra y no llega
-a esa parte. Quedás pagando embeddings que no se pueden limpiar desde la CLI. Solo se
-resuelve a mano, editando o borrando el `meta.json`.
+| paso | código | con `meta.json` roto |
+|---|---|---|
+| 1. leer la base | `mgr.Get(nombre)` (`main.go:1877`) | **falla → aborta** |
+| 2. borrar la colección | `st.DeleteCollection(meta.Collection)` (`main.go:1898`) | nunca llega |
+| 3. borrar el directorio | `mgr.Remove(meta.Name)` (`main.go:1903`) | nunca llega |
 
-**Test:** `TestRemoveCorruptBaseFails` (+ `TestGetCorruptMeta`, `TestListSkipsCorruptBase`).
+El arreglo de `internal/db` (`db.go:139-162`) funciona perfecto por API, pero **ningún camino de
+la CLI lo usa para este caso**: `db rm` es el único que borra la colección, y es justamente el
+que aborta antes.
+
+**Por qué importa.** Es el bug que `28e139b` decía haber cerrado, y no está cerrado:
+
+- `db list` **no muestra** la base (`List()` se la salta: `db.go:71-74`).
+- `db rm <base> --force` falla con `db <base>: invalid character ...` — y el error ni siquiera
+  menciona `--force`, porque el `Get` va antes del chequeo de `force` (`main.go:1881`).
+- La **colección de Qdrant sigue viva**: `argos_<nombre>` con todos sus vectores, pagando
+  embeddings que no se pueden limpiar desde la CLI.
+- El directorio queda en disco para siempre.
+
+El usuario ve un base que no aparece en ningún listado y que no puede borrar. Solo se resuelve a
+mano, editando o borrando el `meta.json`.
+
+**Cómo se verifica:** `TestCLISequenceStillFailsOnACorruptBase`
+(`db_regresion_test.go`) — simula los pasos 1 y 3 del comando real. El paso 3 (`Remove`) funciona;
+el paso 1 (`Get`) no.
+
+---
+
+## HIGH — Una base corrupta no cuenta para la regla de superposición: doble indexación
+
+**Archivo:** `db.go:71-74` (`List` se salta la base ilegible) + `db.go:101-109` (el check de
+superposición solo mira lo que `List` devuelve)
+
+**Qué se rompe.** `create()` arma la regla de superposición a partir de `List()`:
+
+```go
+existing, _ := m.List()          // db.go:101
+for _, other := range existing {
+    if within(meta.Source, other.Source) || within(other.Source, meta.Source) { ... }
+}
+```
+
+Pero `List()` se salta en silencio **todo directorio cuyo `meta.json` no se puede parsear**
+(`db.go:72-73`: "an incomplete directory is not a base"). Una base corrupta, entonces, **no
+existe para la regla**: su `Source` nunca se compara.
+
+Verificado: con una base `rota` de `meta.json` roto sobre el corpus `/tmp/.../corpus`,
+`Create(Meta{Name:"nueva", Source: <ese mismo corpus>})` **se acepta sin quejarse**.
+
+**Por qué importa.** Es el daño exacto que la regla existe para evitar, y se vuelve alcanzable
+justo cuando el sistema está roto:
+
+1. Una base queda con `meta.json` corrupto (disco lleno, edición a mano, `meta.json` truncado).
+2. `db list` no la muestra → el usuario no sabe que existe.
+3. `db create` sobre el mismo corpus **entra**: segunda base, mismos documentos, embeddings
+   duplicados (dinero y CPU), y **duplicados en la búsqueda** — el mismo pasaje aparece dos
+   veces con scores distintos.
+4. `db rm` no la borra (ver R-1) → el duplicado **no se puede limpiar desde la CLI**.
+
+El resultado es un índice con duplicados que el usuario no puede quitar sin ir a mano al disco y
+a la API de Qdrant.
+
+**Cómo se verifica:** test en `db_regresion_test.go` (`TestCorruptBaseIsInvisibleToTheOverlapCheck`).
+
+---
+
+## HIGH — `db reindex` con la generación anterior corrupta: la base nueva escribe en la colección de la vieja
+
+**Archivo:** `cmd/argosctl/main.go:2663-2677` (loop de nombres + `CreateGeneration` con
+`Collection` explícita) + `db.go:113` (`unique` renombra) + `db.go:114-116` (colección explícita
+no se recalcula)
+
+```go
+// main.go:2663-2669
+baseName := name + "-v2"
+for i := 3; i < 100; i++ {
+    if _, err := mgr.Get(baseName); err != nil {
+        break                     // ← "el nombre está libre" si Get falla
+    }
+    baseName = fmt.Sprintf("%s-v%d", name, i)
+}
+fresh, err := mgr.CreateGeneration(dbpkg.Meta{
+    Name:       baseName,
+    Collection: "argos_" + baseName,   // ← explícita: no sigue al nombre final
+    ...
+})
+```
+
+**Qué se rompe.** El loop decide que un nombre está libre **preguntando por `Get`**, y `Get`
+falla por dos razones distintas: que el directorio no exista, o que exista con el `meta.json`
+roto. En el segundo caso el loop se detiene con `baseName = "<nombre>-v2"`, que **ya está
+ocupado en disco**.
+
+Entonces, dentro de `create()` (`db.go:89-132`):
+
+1. `m.unique("knowledge-v2")` ve que el directorio existe → renombra la base a
+   `knowledge-v2-<4 hex>` (`db.go:113`).
+2. Como `Collection` viene explícita, **no se recalcula** (`db.go:114-116`): queda
+   `argos_knowledge-v2`.
+
+Resultado: la base `knowledge-v2-a1b2` (modelo nuevo) y la base vieja `knowledge-v2` (modelo
+viejo) **apuntan a la misma colección `argos_knowledge-v2`**.
+
+**Por qué importa.** Son dos bases sobre una sola colección de Qdrant:
+
+- Si el modelo nuevo tiene **dims distintos**, el `upsert` falla con un error de Qdrant sobre
+  dims y el indexado de la generación nueva no se puede hacer.
+- Si tiene los **mismos dims**, los vectores de dos modelos distintos se **mezclan en la misma
+  colección**: la búsqueda devuelve basura que ningún reranker puede arreglar.
+- Y el borrado es peor: `db rm knowledge-v2` borra la colección `argos_knowledge-v2`, que ahora
+  es **la colección viva de la base nueva**. Borrar la base vieja **destruye el índice de la
+  nueva**.
+
+**Cómo se verifica:** `TestReindexOnACorruptPreviousGenerationMisalignsNameAndCollection`
+(`db_regresion_test.go`) — deja un `meta.json` roto en `knowledge-v2` y comprueba que la base
+nueva queda con nombre `knowledge-v2-<hex>` y colección `argos_knowledge-v2`.
+
+> Nota: este caso **corrige** el HIGH "El nombre único y la colección se pueden desalinear" que
+> estaba abajo y decía que la desalineación «no llega a colisionar, es una bomba de tiempo».
+> Llega: el disparador es un `meta.json` corrupto o un directorio huérfano de una generación
+> anterior, y la ruta es `db reindex`.
+
+---
+
+## MEDIUM — `Create` acepta nombres que `Remove` rechaza: base creada y sin forma de borrarse
+
+**Archivo:** `db.go:110-113` (`create` no valida el nombre) vs `db.go:140` (`Remove` sí)
+
+```go
+// db.go:140 — Remove valida
+if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+    return fmt.Errorf("db: invalid name %q", name)
+}
+// db.go:110-113 — Create no valida nada
+if meta.Name == "" { meta.Name = Slugify(filepath.Base(meta.Source)) }
+meta.Name = m.unique(meta.Name)
+```
+
+**Qué se rompe.** Desde `28e139b`, `Remove` valida el nombre y `Create` no. La asimetría deja
+bases que la API **crea pero no puede borrar**:
+
+| nombre pedido | dónde queda el `meta.json` | `Remove` dice |
+|---|---|---|
+| `a/b` | `<root>/a/b/meta.json` | `db: invalid name "a/b"` |
+| `../escapada` | **fuera** de `<root>`: `<padre>/escapada/meta.json` | `db: invalid name "../escapada"` |
+
+Verificado:
+
+- `Create(Meta{Name:"a/b"})` deja el directorio `<root>/a/b/` con su `meta.json`. Después
+  `Remove("a/b")` se niega (nombre inválido) y `Remove("a")` también (`db a: not a base (no
+  meta.json)` — el `meta.json` está un nivel más abajo). **No hay ninguna llamada de la API que
+  borre esa base.**
+- `Create(Meta{Name:"../escapada"})` escribe el `meta.json` **fuera de la raíz de bases**:
+  `List()` no la ve (lee solo `<root>`) y `Get("../escapada")` **sí** la alcanza
+  (`db.go:45-55` no valida el nombre). La base existe fuera del directorio que la administra.
+
+El caso `".."` solo no escapa porque `unique()` lo renombra: `os.Stat(<root>/..)` existe (es el
+padre), así que el nombre final queda `..-<4 hex>`, que sí es un directorio normal dentro de
+`<root>`. `"../escapada"` escapa porque `os.Stat(<root>/../escapada)` **no** existe → `unique()`
+lo devuelve tal cual → `os.MkdirAll` lo crea afuera.
+
+**Por qué importa.** `db create --name` (`main.go:1742-1746`) pasa el flag **literal** a
+`Meta.Name`. Con `--name "a/b"`:
+
+1. `Create` escribe `<root>/a/b/meta.json`.
+2. `EnsureCollection("argos_a/b")` (`main.go:1803`) falla: `/` no es válido en un nombre de
+   colección de Qdrant (`[a-zA-Z0-9_-]`). *(El rechazo del nombre lo hace el servidor de
+   Qdrant: no verificado contra un Qdrant vivo, pero es su contrato.)*
+3. El rollback `mgr.Remove(meta.Name)` (`main.go:1804`) **falla también** — `Remove` rechaza
+   `a/b` — y su error se descarta (`_ =`).
+
+Queda un directorio basura en `<root>/a/` que **ocupa el nombre** para siempre: el próximo
+`db create --name "a/b"` no puede reutilizarlo (`unique` lo renombra) y vuelve a dejar basura.
+Lo verificado sin Qdrant es lo importante: **`Remove` no puede limpiar lo que `Create` dejó**.
+
+**Cómo se verifica:** `TestCreateAcceptsNamesThatRemoveRejects`,
+`TestBaseOutsideTheRootIsInvisible`, `TestGetReachesOutsideTheRoot`,
+`TestCreateWithDotDotStaysInsideTheRoot` (`db_regresion_test.go`).
+
+---
+
+## MEDIUM — `List()` salta los symlinks, `Get()` no: base invisible en `db list` y mal borrada con `db rm`
+
+**Archivo:** `db.go:68` (`List` usa `e.IsDir()`) vs `db.go:46` (`Get` sigue el enlace) y
+`db.go:143-161` (`Remove` borra el enlace, no el destino)
+
+**Qué se rompe.** `os.ReadDir` devuelve `DirEntry` con el tipo del **enlace**, no del destino: para
+un symlink a un directorio, `e.IsDir()` es `false`. Así que:
+
+- `List()` **no muestra** la base enlazada → no aparece en `db list`, ni en `search --db all`
+  (`internal/service/engine.go:205` usa `List()`), ni cuenta para la regla de superposición.
+- `Get("enlace")` **sí** la encuentra: `os.ReadFile` sigue el enlace.
+- `Remove("enlace")` llama `os.RemoveAll(<root>/enlace)`, que borra **el enlace**, no el
+  directorio destino. El `meta.json` y el `manifest.db` reales quedan en disco.
+
+Verificado: `List` devuelve 0 bases y `Get("enlace")` funciona; `Remove("enlace")` borra el
+enlace y el `meta.json` del destino sigue ahí.
+
+**Por qué importa.** `db rm` (`main.go:1864-1908`) hace `Get` → borra la colección → `Remove`:
+
+- La colección que se borra es la de la base real (el `meta.json` viene por el enlace).
+- El directorio que se borra es el enlace, no el de la base real.
+- Queda una base **a medias**: directorio y `meta.json` en disco apuntando a una colección que
+  ya no existe. `search` contra ella falla con un error de Qdrant de colección inexistente.
+
+**Cómo se verifica:** `TestListSkipsSymlinkedBaseButGetFindsIt`,
+`TestRemoveDeletesTheSymlinkNotTheTarget` (`db_regresion_test.go`).
+
+---
+
+## MEDIUM — `within("/a", "/")` es falso: una base sobre `/` no se superpone con sus subcarpetas
+
+**Archivo:** `db.go:164-170` (`within`)
+
+```go
+func within(child, parent string) bool {
+	if child == parent { return true }
+	return strings.HasPrefix(child, parent+string(filepath.Separator))
+}
+```
+
+**Qué se rompe.** Con `parent = "/"`, el prefijo buscado es `"//"`, que ningún path absoluto
+empieza. Entonces `within("/a", "/")` es `false` — y también `within("/", "/a")`.
+
+Verificado: con una base cuyo `Source` es `/`, `Create` de una base sobre `/tmp/.../corpus`
+**se acepta**. `/` contiene ese directorio, pero la regla no lo ve.
+
+**Por qué importa.** La regla de superposición existe para que dos bases no cubran el mismo
+árbol. Una base sobre `/` (o sobre cualquier ancestro) cubre todo lo que hay debajo, y la
+regla deja de detectar los subárboles: los mismos documentos se indexan dos veces, con
+embeddings duplicados y **duplicados en la búsqueda**. Es el mismo daño que la regla previene,
+entrando por un hueco de la implementación.
+
+**Cómo se verifica:** `TestRootSourceDoesNotOverlapWithSubdir` (`db_regresion_test.go`).
+
+---
+
+## MEDIUM — `within(child, "")` es `true`: una base con `source` vacío bloquea todas las creadas
+
+**Archivo:** `db.go:164-170` (`within`) + `db.go:106` (el check)
+
+**Qué se rompe.** Con `parent = ""`, el prefijo buscado es `"/"`, y `strings.HasPrefix("/cualquier/cosa", "/")`
+es `true`: **todo path absoluto queda "dentro" de la source vacía**. El `Source` vacío se lee del
+`meta.json` sin validarlo (`Get` no valida nada del contenido).
+
+Verificado: una base con `{"name":"fantasma","source":""}` en disco hace que **todo** `Create`
+posterior falle con `db: <source> se superpone con la base fantasma ()`.
+
+**Por qué importa.** Una sola base con el `source` vacío (un `meta.json` a mano, uno de una
+versión vieja de Argos, un `{}` o un `"source": null`) **deshabilita la creación de bases** para
+todo el usuario. Y el mensaje es confuso: dice "se superpone con la base fantasma ()", que no
+aparece en `db list` con ese nombre.
+
+**Cómo se verifica:** `TestEmptySourceInAMetaBlocksEveryNewBase` (`db_regresion_test.go`).
+
+---
+
+## MEDIUM — El nombre dentro de `meta.json` puede no coincidir con el directorio: `db rm` deja la base a medias
+
+**Archivo:** `db.go:45-55` (`Get` devuelve el `meta.json` tal cual) + `cmd/argosctl/main.go:1903`
+(`mgr.Remove(meta.Name)` — se pasa el nombre del **archivo**, no el del directorio)
+
+**Qué se rompe.** La identidad de una base está en dos sitios: el **directorio** (`<root>/<dir>/`)
+y el campo `name` del `meta.json`. `Get` devuelve el del archivo. Si no coinciden:
+
+- `Get("<dir>")` funciona, pero devuelve `Meta.Name` = el otro nombre.
+- `db rm <dir>` → `Get` OK → borra la colección de Qdrant → `mgr.Remove(meta.Name)` busca
+  **otro** directorio → falla con `db <nombre>: no such file or directory`.
+
+Verificado: un `meta.json` con `"name":"otro"` dentro de `<root>/realname/meta.json` →
+`Remove("otro")` falla con `no such file or directory`, y `<root>/realname/` sigue en disco.
+
+**Por qué importa.** `db rm` **ya borró la colección** antes de fallar en el paso 3. Queda una
+base en `db list` cuyo `meta.json` apunta a una colección inexistente, y que no se puede borrar
+por el mismo comando. Y `db list` muestra el nombre del archivo, así que el usuario ve un
+nombre que `db rm` no puede usar.
+
+**Cómo se verifica:** `TestMetaNameDifferentFromDirectoryLeavesTheBaseHalfRemoved`
+(`db_regresion_test.go`).
+
+---
+
+## LOW — Dos bases pueden compartir la misma colección si se pasa `Collection` explícita
+
+**Archivo:** `db.go:114-116` (no hay ninguna comprobación de unicidad de la colección)
+
+**Qué se rompe.** `Meta.Collection` se acepta tal cual, sin verificar que ninguna otra base la
+use. `Create(Meta{Name:"a", Collection:"compartida"})` y
+`Create(Meta{Name:"b", Collection:"compartida"})` crean dos bases sobre la misma colección.
+
+Verificado: las dos se crean, `List()` devuelve 2 bases con la misma colección, y
+`Remove("a")` deja a `b` apuntando a una colección que ya no existe.
+
+**Por qué importa.** Mismo daño que el caso de arriba: `db rm` de una base destruye el índice de
+la otra. Hoy solo lo dispara un caller que pase `Collection` a mano (`db reindex`), pero la API
+lo permite sin ninguna advertencia.
+
+**Cómo se verifica:** `TestTwoBasesCanShareTheSameCollection` (`db_regresion_test.go`).
+
+---
+
+## LOW — `unique()` usa `os.Stat` (sigue symlinks): un symlink colgante hace fallar `Create` y no se puede quitar
+
+**Archivo:** `db.go:174` y `db.go:181` (`os.Stat` en `unique`) vs `db.go:144` (`os.Stat` en `Remove`)
+
+**Qué se rompe.** `unique()` decide que un nombre está libre con `os.Stat`, que **sigue** el
+enlace. Un symlink colgante (`enlace -> /destino/inexistente`) da `ENOENT`, o sea
+`os.IsNotExist(err)` es `true` → `unique()` devuelve el nombre tal cual → `os.MkdirAll` falla
+con `mkdir <root>/enlace: file exists`.
+
+Verificado: `Create(Meta{Name:"enlace"})` sobre un symlink colgante falla con
+`file exists`, y ese error no dice qué nombre es el problema.
+
+**Por qué importa.** El nombre queda ocupado de forma permanente y no hay forma de liberarlo
+por la API: `Remove("enlace")` llama `os.Stat` sobre el mismo enlace → `ENOENT` → falla con
+`no such file or directory` antes de llegar al `RemoveAll`. Solo `rm` a mano.
+
+**Cómo se verifica:** `TestUniqueTreatsADanglingSymlinkAsFree` (`db_regresion_test.go`).
+
+---
+
+## LOW — El corpus puede contener la raíz de bases: la base se indexa a sí misma
+
+**Archivo:** `db.go:96-109` (no hay ninguna regla que lo impida)
+
+**Qué se rompe.** Nada impide que el `Source` sea un ancestro de `<root>`: `Create` lo acepta
+sin mirar. Con el root por defecto (`<HOME>/dbs`), `db create ~` crea una base cuyo corpus
+contiene el directorio de todas las bases.
+
+**Por qué importa.** El indexador camina el corpus y encuentra `<root>/<base>/meta.json` y
+`<root>/<base>/manifest.db`. No son formatos indexables (`meta.json` no es `.md`/`.txt`/
+`.pdf`/`.docx`/`.epub`/`.html`, `manifest.db` es bbolt), así que hoy no entra texto al índice —
+pero el `manifest.db` se **reescribe durante el indexado**, o sea que la base ve cambiar su
+propio contenido mientras lo indexa. Con un corpus grande es ruido de I/O y una fuente de
+confusión; con un parser nuevo que sí entienda `.json`, el `meta.json` entra al índice.
+
+**Cómo se verifica:** `TestCorpusContainingTheRootIsAccepted` (`db_regresion_test.go`).
 
 ---
 
 ## MEDIUM — La superposición se compara por path léxico, no por path resuelto
 
-**Archivo:** `db.go:106` + `db.go:144-149` (`within`)
+**Archivo:** `db.go:106` + `db.go:164-170` (`within`)
 
 ```go
 func within(child, parent string) bool {
@@ -87,58 +423,6 @@ responde) la desactiva por completo y **sin ningún mensaje**: el usuario cree q
 aplicó.
 
 **Test:** `TestOverlapCheckIsSkippedWhenListFails` (reproduce el bug con un root a `0o300`).
-
----
-
-## MEDIUM — El nombre único y la colección se pueden desalinear
-
-**Archivo:** `db.go:113-116`
-
-```go
-meta.Name = m.unique(meta.Name)          // puede cambiar "v2" → "v2-b63a"
-if meta.Collection == "" {
-	meta.Collection = "argos_" + meta.Name
-}
-```
-
-**Qué se rompe.** `unique()` corre **antes** de derivar la colección, así que el caso normal
-está bien. Pero si el caller pasa `Collection` explícita y el nombre cambia por colisión,
-la derivación no se recalcula: la base se llama `v2-b63a` y su colección se llama `argos_v2`.
-Base y colección se contradicen.
-
-Hoy solo lo dispara `db reindex` (`cmd/argosctl/main.go:2673` pasa `Collection: "argos_" +
-baseName` a mano), y ahí el nombre ya está elegido para estar libre, así que no llega a
-colisionar. Es una bomba de tiempo en la API, no un bug que muerda hoy.
-
-**Por qué importa.** El invariante "una base ⇔ una colección" es la base de todo el
-razonamiento de `db list`, `search --db` y `db rm`. Si se rompe, `db rm` borra una colección
-que no es de la base que dice borrar.
-
-**Test:** `TestExplicitCollectionDoesNotFollowTheUniqueName`.
-
----
-
-## MEDIUM — El nombre de la base no se sanea: un `..` escapa del root
-
-**Archivo:** `db.go:37` (`Dir`) + `db.go:110-113` (`create`)
-
-```go
-func (m *Manager) Dir(name string) string { return filepath.Join(m.Root, name) }
-```
-
-**Qué se rompe.** `Name` se usa tal cual para armar el path del directorio. `filepath.Join`
-normaliza, pero `../` sube: `Name: "../escapada"` escribe el `meta.json` **fuera** de
-`<home>/dbs`, en `<home>/escapada/`. La base no aparece en `List()` (que solo mira el root) y
-queda invisible para todo el sistema.
-
-**Por qué importa.** `db create --name` toma el nombre de la línea de comandos. No hay
-validación de que el nombre sea un identificador. El caso realista es benigno (el usuario se
-equivoca y la base desaparece), pero el caso patológico es `Remove` con un nombre que
-contenga `..`: `os.RemoveAll(m.Dir(name))` borra un árbol **fuera** del root de bases. Hoy
-`Get` lo frena (el `meta.json` tiene que existir y ser JSON válido), así que no es
-arbitrario — pero la barrera es accidental, no deliberada.
-
-**Test:** `TestNameIsNotSanitized`.
 
 ---
 
@@ -212,7 +496,7 @@ viejo como si fuera válido.
 
 ## LOW — `Slugify` pierde los acentos
 
-**Archivo:** `db.go:168-189`
+**Archivo:** `db.go:189-210`
 
 **Qué se rompe.** Solo pasan `[a-z0-9]`; los demás caracteres se descartan. `"Árbol"` →
 `"rbol"`, `"Ñandú"` → `"nandu"`. Dos carpetas distintas que colapsan al mismo slug (por
@@ -228,8 +512,15 @@ no son reproducibles: crear la misma base dos veces da nombres distintos.
 
 ## Fuera del módulo (para el que lo arregle)
 
-`cmd/argosctl/main.go:1803-1810` — en `db create`, si `EnsureCollection` tiene éxito pero
-`EnsurePayloadIndexes` falla, el `mgr.Remove(meta.Name)` de rollback borra el `meta.json`
-pero **deja la colección de Qdrant creada**. Base sin metadato, colección con vectors: el
-mismo huérfano que describe el primer bug, pero del lado de Qdrant. No es `internal/db`,
-así que queda anotado y no se toca.
+- **`cmd/argosctl/main.go:1803-1810`** — en `db create`, si `EnsureCollection` tiene éxito pero
+  `EnsurePayloadIndexes` falla, el `mgr.Remove(meta.Name)` de rollback borra el `meta.json`
+  pero **deja la colección de Qdrant creada**. Base sin metadato, colección con vectores: el
+  mismo huérfano que describe R-1, pero del lado de Qdrant. No es `internal/db`, así que queda
+  anotado y no se toca.
+- **`cmd/argosctl/main.go:2663-2669`** — el loop de nombres de `db reindex` usa `Get` para
+  preguntar "¿este nombre está libre?". Debería preguntar por la **existencia del directorio**
+  (`os.Stat`), que es lo que mira `unique()`. Con `Get`, un `meta.json` roto hace que el loop
+  se detenga en un nombre ya ocupado (ver el HIGH de arriba).
+- **`cmd/argosctl/main.go:1903`** — `mgr.Remove(meta.Name)` debería usar el **directorio** que
+  se leyó (`positional[0]`), no el campo `name` del `meta.json`: si difieren, el paso 3 falla
+  después de que el paso 2 ya borró la colección.
