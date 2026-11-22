@@ -103,7 +103,8 @@ equivocado se desvía 1024x, un campo equivocado, gigabytes.
 |---|---|
 | `TestAvailableRAMMBContract` | El contrato completo: sin `/proc/meminfo` → `0`; sin línea `MemAvailable` (kernel < 3.14) → `0`; con ella → el valor de `MemAvailable` en MB dentro de la ventana, nunca más que el RAM total, y con la conversión `kb / 1024` **entera** (el remanente del floor es menor de 1 MB) |
 | `TestAvailableRAMMBIsStableAcrossCalls` | El número es un **snapshot vivo**, no un valor aleatorio ni una constante cacheada al inicio. Las dos llamadas tienen que caer dentro de la ventana de lecturas tomadas alrededor |
-| `TestAvailableRAMMBCountsCacheAsAvailable` | El número incluye la caché reclamable (`>= MemFree`), no es `MemFree` puro, y nunca excede `MemTotal`. Registra en el log que un `memory.max` de cgroup presente **no** cambia el resultado: el módulo no mira cgroups (BUG-02 de `bugs.md`) |
+| `TestAvailableRAMMBCountsCacheAsAvailable` | El número incluye la caché reclamable (`>= MemFree`), no es `MemFree` puro, y nunca excede `MemTotal`. Registra en el log que un `memory.max` de cgroup presente **no** cambia el resultado: el módulo no mira cgroups (BUG-02 de `bugs.md`). **Ojo: esta aserción es la que falla dentro de un contenedor con `--memory`** (ver `bugs.md`, BUG-16) |
+| `detect_cgroup_test.go` (nuevo en `4233140`) | El cgroup manda cuando es más estricto que el host; `max` en v2 = sin límite; v1; sin nada legible = 0. **Todos con rutas falsas**: el módulo nunca ve el cgroup real del proceso (**BUG-10**) |
 
 ### `detect_ram_fakeproc_test.go` (nuevo)
 

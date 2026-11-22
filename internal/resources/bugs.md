@@ -64,7 +64,7 @@ paquetes** y solo uno de los dos sabe por qué falló.
 
 ## BUG-02 — El guard lee la RAM del host, no la del contenedor
 
-**Estado:** ✅ **arreglado** — `AvailableRAMMB` lee el límite de cgroup (v2 `memory.max`/`memory.current`, v1 `limit_in_bytes`/`usage_in_bytes`) y lo usa cuando es menor que `MemAvailable` del host. En un contenedor, el host ya no puede aprobar una carga que el kernel va a matar. 5 tests con archivos falsos en `detect_cgroup_test.go`.
+**Estado:** ⚠️ **arreglado a medias** — `AvailableRAMMB` lee el límite de cgroup (v2 `memory.max`/`memory.current`, v1 `limit_in_bytes`/`usage_in_bytes`) y lo usa cuando es menor que `MemAvailable` del host. 5 tests con archivos falsos en `detect_cgroup_test.go`. **Pero** lee las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (ver **BUG-10**). Además el `0` de "cgroup agotado" se confunde con el `0` de "desconocido" (**BUG-11**).
 **Severidad:** HIGH
 **Archivo:** `internal/resources/detect.go:107-124`
 
@@ -428,3 +428,411 @@ las funciones puras están separadas y son fáciles de verificar. La mitad de
 RAM no: la lectura es una ruta fija, el 0 es ambiguo y el consumidor tiene
 que adivinar la política. La mitad de GPU es la que otras secciones del
 README pueden citar como modelo.
+
+---
+
+# Revisión 2026-11-19 — regresión con contexto cero
+
+Pasada con la que se hizo este encargo: **sin saber qué se había tocado**. El
+historial dice que lo último fue `4233140 fix(resources): el guard de RAM mira
+el cgroup, no solo el host`. Todo lo de abajo se reprodujo contra el código
+de hoy en esta máquina (CachyOS, kernel 7.3.3-1-cachyos, Go 1.27.3), en
+contenedores reales de Docker y en un scope de systemd con `MemoryMax=`.
+
+Cada hallazgo dice **cómo se verifica** con comandos que se pueden repetir.
+
+---
+
+## BUG-10 — HIGH — El cgroup se lee en la RAÍZ de la jerarquía, no en el del proceso: el arreglo no funciona fuera de Docker
+
+**Archivo:** `internal/resources/detect.go:110-116` (las cuatro rutas
+hardcodeadas), `detect.go:155-171` (`cgroupMemoryMB`)
+
+`AvailableRAMMB()` lee cuatro rutas fijas:
+
+```go
+return availableRAMMB(
+    "/proc/meminfo",
+    "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/current",
+    "/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+)
+```
+
+Las cuatro son **raíces de la jerarquía**. El cgroup que gobierna a este
+proceso está en la ruta que dice `/proc/self/cgroup`, y el módulo nunca lo
+consulta.
+
+**Verificado en esta máquina** (systemd + cgroup v2 unificado):
+
+```
+$ cat /proc/self/cgroup
+0::/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service
+
+$ ls /sys/fs/cgroup | grep '^memory\.'
+memory.numa_stat  memory.pressure  memory.reclaim  memory.stat  memory.zswap.writeback
+```
+
+El cgroup **del proceso** sí tiene `memory.max`; la **raíz** no lo tiene. Los
+archivos de límite "existen en cgroups no-root" (kernel doc,
+`Documentation/admin-guide/cgroup-v2.rst`: *"A read-write single value file
+which exists on non-root cgroups"*). Es decir: la ruta que el módulo lee
+**no existe** en un host normal.
+
+Consecuencia medida, con un scope de systemd de verdad:
+
+```
+$ systemd-run --user --wait -p MemoryMax=256M --unit=argos-cg6 --collect /bin/bash /tmp/probe2.sh
+  /sys/fs/cgroup/user.slice/.../argos-cg6.service/memory.max = 268435456
+  /sys/fs/cgroup/user.slice/.../argos-cg6.service/memory.current = 2293760
+  /sys/fs/cgroup/memory.max = cat: /sys/fs/cgroup/memory.max: No such file or directory
+  AvailableRAMMB() = 2930            <-- el valor del HOST, el límite de 256 MB ignorado
+```
+
+El mismo código **sí** funciona en Docker, y por eso el arreglo parece
+correcto cuando se prueba en un contenedor:
+
+```
+$ docker run --rm --memory=256m alpine:3 sh -c 'cat /proc/self/cgroup; cat /sys/fs/cgroup/memory.max'
+0::/
+268435456
+```
+
+En Docker el cgroup del contenedor **es** la raíz del montaje (namespace de
+cgroup), así que la ruta hardcodeada acierta por casualidad.
+
+**Por qué importa:** el despliegue que el repo documenta
+(`docs/systemd/argosd.service`) recibe **cero** protección. El usuario pone
+`MemoryMax=2G` en la unit, el guard lee los 7,8 GB del host, aprueba la
+carga de 1,6 GB y el OOM killer del cgroup la mata. El BUG-02 figura como
+"✅ arreglado" en este mismo archivo, y para la mitad de los despliegues no
+lo está.
+
+**Arreglo:** resolver `/proc/self/cgroup` → la línea `0::<path>` →
+`/sys/fs/cgroup/<path>/memory.max` (v2) y el path del controlador `memory`
+en la jerarquía v1. Usar la raíz solo cuando el path es `/`.
+
+---
+
+## BUG-11 — HIGH — cgroup agotado devuelve 0, y 0 significa "desconocido, no bloquear": el guard se desactiva justo cuando el OOM es inminente
+
+**Archivo:** `internal/resources/detect.go:121-129` (el `free` y el `0`),
+`internal/service/engine.go:805` (el consumidor)
+
+```go
+free := limit - used
+if free < 0 { free = 0 }
+if host == 0 || free < host { return free }
+```
+
+Cuando el cgroup está **lleno** (`used >= limit`), `free` es 0 y el módulo
+devuelve 0. El consumidor interpreta ese 0 como *"no sé, no bloquees"*:
+
+```go
+if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {   // engine.go:805
+```
+
+`available > 0` es falso → **no bloquea** → Argos carga el modelo de 1,6 GB en
+un cgroup sin memoria → OOM kill. Justo lo contrario de lo que el arreglo
+buscaba.
+
+**Verificado** (archivos falsos, `availableRAMMB` con `memory.max` = 2 GiB y
+`memory.current` = 2 GiB):
+
+```
+cgroup lleno (used == limit): availableRAMMB = 0
+=> el guard (available > 0) lo trata como 'desconocido' y NO bloquea
+```
+
+El mismo 0 aparece por el **redondeo a MB**, y ahí es un bug por sí solo:
+
+```
+memory.max=0        => availableRAMMB = 0    (límite legal en v2: "cero bytes")
+memory.max=1        => availableRAMMB = 0
+memory.max=1048575  => availableRAMMB = 0    (1 MiB - 1 byte)
+memory.max=1048576  => availableRAMMB = 1
+```
+
+`int(limit / (1 << 20))` trunca: cualquier límite por debajo de 1 MiB se
+convierte en 0 MB, y 0 es el centinela de "desconocido". Con el límite del
+host el 0 casi nunca ocurría (`MemAvailable` no baja de 0 en la práctica);
+con cgroups el 0 es un valor **legítimo y frecuente**.
+
+**Por qué importa:** el centinela "0 = desconocido, no bloquear" era inocuo
+cuando el 0 solo podía significar "no pude leer". Con el cgroup el 0
+significa dos cosas distintas —"no sé" y "no hay ni un byte"— y el guard
+resuelve la ambigüedad siempre en la dirección que **deja pasar** la carga.
+
+**Arreglo:** separar "desconocido" de "cero disponible" (un valor centinela
+distinto, o devolver `(int, error)`), y que el guard bloquee cuando el
+cgroup dice cero.
+
+---
+
+## BUG-12 — MEDIUM — La precedencia v2/v1 se resuelve por "el primero que exista", no por el mínimo
+
+**Archivo:** `internal/resources/detect.go:155-171`
+
+```go
+if limit, ok := readBytes(cg2Max); ok {          // v2 gana siempre
+    ...
+    return ..., true
+}
+if limit, ok := readBytes(cg1Limit); ok && limit < 1<<60 {   // v1 solo si no hay v2
+```
+
+Si la jerarquía v2 tiene un `memory.max` legible, **v1 no se mira nunca**,
+aunque el límite de v1 sea más estricto. En un sistema **híbrido** (v2 para
+cpu/io y v1 para memory, que todavía es común) las dos jerarquías limitan al
+mismo proceso y el límite efectivo es el **mínimo**.
+
+**Verificado** con archivos falsos (v2 = 4 GiB, v1 = 512 MiB):
+
+```
+v2 limit=4GiB, v1 limit=512MiB => 3012 MB   <-- el límite de v1 se ignoró por completo
+```
+
+Además la guarda de "infinito" es asimétrica: la rama v1 filtra el centinela
+con `limit < 1<<60`, la rama v2 no tiene equivalente (v2 usa la cadena
+"max", así que hoy se salva, pero la asimetría es una bomba de tiempo si
+algún kernel escribe un número gigante).
+
+**Por qué importa:** en un host híbrido el guard lee el número de la
+jerarquía equivocada y cree que hay más memoria de la que hay.
+
+**Arreglo:** leer las dos jerarquías y quedarse con el **mínimo** de los
+límites aplicables.
+
+---
+
+## BUG-13 — MEDIUM — Lectura parcial: si `memory.current` es ilegible, `used = 0` y el módulo reporta el límite ENTERO como libre
+
+**Archivo:** `internal/resources/detect.go:157-160` y `detect.go:164-167`
+
+```go
+used, useOK := readBytes(cg2Current)
+if !useOK {
+    used = 0          // <-- "no sé cuánto se usa" se convierte en "se usa 0"
+}
+```
+
+**Verificado** (`memory.max` legible, `memory.current` inexistente):
+
+```
+memory.max legible, memory.current ILEGIBLE => 2048
+(reporta todo el limite como libre)
+```
+
+El módulo devuelve **2048 MB libres** cuando en realidad el cgroup puede
+estar casi lleno. La respuesta a "no pude leer el uso" debería ser
+"desconocido", no "el límite entero está libre".
+
+**Por qué importa:** es el modo de falla más optimista posible ante un error
+de I/O, y ocurre con un cambio de permisos o una lectura transitoria.
+
+**Arreglo:** si el uso no se puede leer, devolver el centinela de
+"desconocido" en vez de asumir 0.
+
+---
+
+## BUG-14 — MEDIUM — El cgroup descuenta page cache reclamable que la ruta del host cuenta como disponible: las dos ramas miden cosas distintas
+
+**Archivo:** `internal/resources/detect.go:120-129`
+
+`memory.current` **incluye** la page cache file-backed, que el kernel puede
+reclamar. `MemAvailable` (la rama del host) explícitamente la cuenta como
+**disponible**. Son dos convenciones opuestas para la misma magnitud, y el
+módulo se queda con la **menor** (`free < host`).
+
+**Verificado** en un contenedor real, escribiendo 150 MB:
+
+```
+--- despues de escribir 150MB ---
+current=160563200
+anon 122880
+file 158781440        <-- casi todo es page cache reclamable
+```
+
+Con un límite de 2 GiB y `current` de 1,55 GiB (678 MiB de ellos cache
+reclamable):
+
+```
+cgroup 2GiB, current 1.55GiB (678MiB de cache reclamable) => 466 MB (pesimista)
+  la ruta del host (MemAvailable) SI cuenta la cache como disponible
+```
+
+El módulo dice 466 MB cuando en realidad hay ~1,4 GB asignables.
+
+**Por qué importa:** produce un **"RAM insuficiente" falso** para cargas que
+entrarían, y el número se mueve según el cache de página, así que el mismo
+modelo a veces carga y a veces no.
+
+**Arreglo:** comparar la misma magnitud. Del lado del cgroup, la magnitud
+análoga a `MemAvailable` es `memory.current` **menos** lo reclamable, o
+usar `memory.high`/`memory.max` con la semántica de "puede asignar todavía".
+
+---
+
+## BUG-15 — MEDIUM — El snapshot no reserva: dos cargas concurrentes se aprueban contra la misma cifra
+
+**Archivo:** `internal/resources/detect.go:110` (la medición),
+`internal/service/engine.go:691` y `engine.go:753` (las dos decisiones),
+`engine.go:665` y `engine.go:729` (las dos claves de lock)
+
+`checkRAM` lee el número **una vez**, en el momento de decidir, y la carga
+ocurre mucho después (el propio repo mide `models_load` en **14,66 s**). El
+módulo no ofrece forma de reservar nada.
+
+Peor: embed y rerank **cargan bajo locks distintos**:
+
+```go
+key := fmt.Sprintf("embed:%s/%d", t.ModelID, t.Dims)   // engine.go:665
+key := "rerank:" + id                                   // engine.go:729
+```
+
+Así que las dos cargas corren en paralelo, cada una evalúa **la misma**
+cifra libre, cada una approve y las dos suman: 1600 + 800 MB contra un
+cgroup que quizá tenía 2000 MB libres.
+
+**Por qué importa:** el guard se puede superar por construcción: dos
+consumidores legítimos del mismo número. Con el host era un bug benigno
+(el host tenía de sobra); con un cgroup es la diferencia entre "funciona" y
+"OOM kill".
+
+**Arreglo:** un lock de admission global en el service (no por modelo), o
+que el módulo exponga una reserva.
+
+---
+
+## BUG-16 — HIGH — La suite del módulo queda roja dentro de un contenedor con límite de memoria: regresión de `4233140`
+
+**Archivo:** `internal/resources/detect_ram_test.go:93-99` y `:142-144`
+(las aserciones), `internal/resources/tests.md:106` y
+`internal/resources/README.md:161` (la documentación que quedó vieja)
+
+Los tests del módulo fijan el contrato viejo: *"AvailableRAMMB ≈ MemAvailable
+del host"*. Con el arreglo, dentro de un contenedor con límite, el módulo
+devuelve el valor del **cgroup**, que es legítimamente distinto. Los tests
+no se actualizaron.
+
+**Verificado** — el mismo binario de test, en el mismo contenedor, antes y
+después del arreglo:
+
+```
+$ docker run --rm --memory=256m -v /tmp/res.test:/res.test:ro alpine:3 /res.test -test.v
+--- FAIL: TestAvailableRAMMBContract
+    detect_ram_test.go:98: AvailableRAMMB() = 251 MB (257024 kB), outside the window [3179589, 3196996] kB
+--- FAIL: TestAvailableRAMMBIsStableAcrossCalls
+--- FAIL: TestAvailableRAMMBCountsCacheAsAvailable
+    detect_ram_test.go:143: AvailableRAMMB() = 251 MB is below MemFree 1011472 kB: it must count cache as available
+```
+
+Con el binario compilado de `4233140^` (antes del arreglo), **los tres
+pasan** en el mismo contenedor:
+
+```
+$ docker run --rm --memory=256m -v /tmp/res_pre.test:/res.test:ro alpine:3 /res.test -test.v
+--- PASS: TestAvailableRAMMBContract
+--- PASS: TestAvailableRAMMBCountsCacheAsAvailable
+```
+
+O sea: **el arreglo rompió la suite en el despliegue que el arreglo
+targets**.
+
+**Por qué importa:** `make test` queda rojo en Docker, que es el
+entorno de despliegue documentado. Y el contrato del módulo ahora es
+ambiguo por partida doble: qué número entrega y qué significa.
+
+**Además:** `README.md:161` dice *"**No lee cgroup.** Cero conocimiento de
+`memory.max`..."* y `tests.md:106` dice *"el módulo no mira cgroups"* — las
+dos afirmaciones quedaron falsas con el arreglo y nadie las actualizó.
+
+**Arreglo:** actualizar las aserciones al contrato nuevo (el número es el
+mínimo entre host y cgroup) y corregir el README y el tests.md.
+
+---
+
+## BUG-17 — LOW — `GPU.Name` nunca se llena en la práctica: `product_name` no existe en sysfs salvo en tarjetas servidor de amdgpu
+
+**Archivo:** `internal/resources/detect.go:67`
+
+```go
+Name: readTrim(filepath.Join(device, "product_name")),
+```
+
+**Verificado en esta máquina** (card Intel i915):
+
+```
+$ ls /sys/class/drm/card1/device/ | grep -E '^(vendor|product_name|label|uevent)$'
+uevent
+vendor
+
+$ find /sys/class/drm -maxdepth 3 -name product_name
+(nada)
+```
+
+El driver **amdgpu** documenta `product_name`, pero *"only available for
+certain server cards"*. NVIDIA no lo expone ahí (su nombre vive en
+`/proc/driver/nvidia/gpus/<pci-id>/information`) y i915 tampoco.
+
+Los fixtures de `detect_gpu_test.go` **crean** el archivo, así que los tests
+dan una confianza falsa.
+
+**Por qué importa:** `argosctl resources` imprime la GPU sin modelo:
+`gpu ✓ card1 intel integrada · driver i915 · OpenVINO`. No rompe nada, pero
+el campo es decorativo y el README lo presenta como el nombre del device.
+
+---
+
+## BUG-18 — MEDIUM — `GPU.Index` es el número de tarjeta DRM y se consume como `device_id` de CUDA: dos espacios de índices distintos
+
+**Archivo:** `internal/resources/detect.go:55-57` (de dónde sale el índice),
+`internal/embed/ort.go:229` y `internal/rerank/rerank.go:388` (dónde se usa)
+
+El índice sale del **nombre del directorio** (`cardN`). Los consumidores lo
+pasan como `device_id` de CUDA:
+
+```go
+so.AppendExecutionProvider("CUDAExecutionProvider", map[string]string{
+    "device_id": strconv.Itoa(gpu.Index),
+})
+```
+
+El `device_id` de CUDA es el **ordinal de enumeración de CUDA**, que por
+defecto ordena por `CUDA_DEVICE_ORDER=FASTEST_FIRST` (doc de CUDA §5.2) y
+además **solo enumera GPUs NVIDIA**. Una iGPU Intel en `card0` consume el
+índice DRM 0 pero **ningún** índice CUDA, así que la NVIDIA en `card1` es el
+device CUDA **0** mientras el módulo dice `Index: 1`.
+
+El mismo flujo mezcla los dos sentidos de "índice": `embed/ort.go:216`
+trata `opts.GPUIndex` como **posición en el slice**, mientras `GPU.Index` es
+el número de tarjeta.
+
+**Estado:** el desajuste está verificado leyendo los dos lados y la doc de
+ordenamiento de CUDA; **no se reprodujo en runtime** porque esta máquina no
+tiene GPU NVIDIA.
+
+**Por qué importa:** en el caso típico de un portátil (Intel iGPU + NVIDIA
+dGPU), `Best()` elige la NVIDIA con `Index: 1` y se le pide el device CUDA
+**1**, que no existe (solo hay un device CUDA visible) → el EP no
+inicializa → cae a CPU en silencio, o falla con `device=gpu`.
+
+**Arreglo:** `GPU.Index` debería exponer el índice **de CUDA** (o ninguno:
+dejar que ORT elija), no el número de tarjeta DRM. Alternativamente, los
+consumidores deberían dejar de pasar `device_id`.
+
+---
+
+## Notas de la misma pasada (no son bugs)
+
+- **Redondeo a MB, verificado:** 1,5 GiB (`1610612736`) → **1536** exactos;
+  `1048576` → 1; `1048575` → 0. La conversión del **límite** es correcta en
+  el caso redondo; el problema es solo el 0 (BUG-11).
+- **Swap, extensión de BUG-03:** cgroup v2 expone `memory.swap.max` y
+  `memory.swap.current` y el módulo no mira ninguno. Con
+  `--memory=256m --memory-swap=768m` el presupuesto real del contenedor es
+  `memory.max` **más** el techo de swap, pero el módulo solo ve `memory.max`.
+- **Precisión de `used`:** `used` también se trunca a MB, así que el `free`
+  puede desviarse 1 MB. Irrelevante al lado de lo anterior.
+- **`readBytes` y el centinela "max":** en v2 "max" significa "sin límite" y
+  se maneja bien (`detect.go:179`). En v1 el centinela de "infinito" es un
+  número gigante y se filtra con `limit < 1<<60`, que también está bien.
