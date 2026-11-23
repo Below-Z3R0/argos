@@ -79,13 +79,31 @@ func parseMarkdownLines(lines []string, path, rel string) (Document, error) {
 }
 
 // splitFrontmatter removes a leading YAML block and returns its fields.
+//
+// The opening "---" is looked up in the first non-empty line and a BOM is
+// tolerated: the frontmatter used to be detected only on the very first
+// line, so one blank line or one BOM left the YAML inside the body, where
+// it contaminates the embedding (BUG-03).
 func splitFrontmatter(lines []string) ([]string, map[string]any) {
 	meta := map[string]any{}
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+	if len(lines) == 0 {
+		return lines, meta
+	}
+	if strings.HasPrefix(lines[0], "\ufeff") {
+		stripped := make([]string, len(lines))
+		copy(stripped, lines)
+		stripped[0] = strings.TrimPrefix(stripped[0], "\ufeff")
+		lines = stripped
+	}
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	if start >= len(lines) || strings.TrimSpace(lines[start]) != "---" {
 		return lines, meta
 	}
 	end := -1
-	for i := 1; i < len(lines); i++ {
+	for i := start + 1; i < len(lines); i++ {
 		if strings.TrimSpace(lines[i]) == "---" {
 			end = i
 			break
@@ -94,7 +112,7 @@ func splitFrontmatter(lines []string) ([]string, map[string]any) {
 	if end < 0 {
 		return lines, meta
 	}
-	block := strings.Join(lines[1:end], "\n")
+	block := strings.Join(lines[start+1:end], "\n")
 	var parsed map[string]any
 	if err := yaml.Unmarshal([]byte(block), &parsed); err != nil {
 		// BUG-01: the error used to be dropped with `_`. The document is
@@ -109,7 +127,10 @@ func splitFrontmatter(lines []string) ([]string, map[string]any) {
 	for k, v := range parsed {
 		meta[k] = v
 	}
-	return lines[end+1:], meta
+	out := make([]string, 0, len(lines))
+	out = append(out, lines[:start]...)
+	out = append(out, lines[end+1:]...)
+	return out, meta
 }
 
 // splitSections builds the heading tree. Content before the first heading
