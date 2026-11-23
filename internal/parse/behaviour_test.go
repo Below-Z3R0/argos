@@ -115,8 +115,10 @@ func TestBehaviourEPUBOrderIsAlphabetical(t *testing.T) {
 	}
 }
 
-// BUG-12: invalid UTF-8 is copied verbatim into the chunk body.
-func TestBehaviourInvalidUTF8ReachesTheBody(t *testing.T) {
+// BUG-12 (fixed): invalid UTF-8 does not reach the chunk body. A tokenizer
+// that cannot decode the input returns a vector that does not represent the
+// content, and the file is indexed as if it were fine.
+func TestBehaviourInvalidUTF8IsReplaced(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "bad.md")
 	if err := os.WriteFile(p, []byte("# T\n\n\xff\xfe invalido\n"), 0o644); err != nil {
@@ -126,8 +128,11 @@ func TestBehaviourInvalidUTF8ReachesTheBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if utf8.ValidString(doc.Sections[0].Body()) {
-		t.Fatal("the body is valid UTF-8: the bug is fixed, update bugs.md")
+	if !utf8.ValidString(doc.Sections[0].Body()) {
+		t.Fatalf("the body is not valid UTF-8: %q", doc.Sections[0].Body())
+	}
+	if !strings.Contains(doc.Sections[0].Body(), "invalido") {
+		t.Fatalf("the text was lost: %q", doc.Sections[0].Body())
 	}
 }
 

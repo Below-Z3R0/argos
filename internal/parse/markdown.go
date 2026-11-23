@@ -56,6 +56,12 @@ func parseMarkdownLines(lines []string, path, rel string) (Document, error) {
 		path = rel
 	}
 	doc := Document{Path: path, Rel: rel, Meta: map[string]string{}}
+	// BUG-12: invalid UTF-8 used to be copied verbatim into the chunk body.
+	// A tokenizer that cannot decode the input returns a vector that does
+	// not represent the content, so the broken bytes are replaced here.
+	for i, line := range lines {
+		lines[i] = strings.ToValidUTF8(line, "\uFFFD")
+	}
 	lines, meta := splitFrontmatter(lines)
 	for k, v := range meta {
 		doc.Meta[k] = fmt.Sprint(v)
