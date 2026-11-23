@@ -393,9 +393,34 @@ func TestPDFCorruptFileFails(t *testing.T) {
 		}
 		return
 	}
-	_, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
-	if err == nil || !strings.Contains(err.Error(), "pdftotext") {
+	// BUG-08: without poppler there is no error: the document is flagged
+	// for OCR instead of being left out of the index.
+	doc, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
+	if err != nil {
 		t.Fatalf("err = %v", err)
+	}
+	if doc.Meta["needs_ocr"] != "true" {
+		t.Fatalf("meta = %v", doc.Meta)
+	}
+}
+
+// BUG-08: without poppler the parser cannot read the text layer, but the
+// document must not fail: the indexer sends it to docling. Before the fix
+// the error aborted the file and the PDF never reached the OCR route.
+func TestPDFWithoutPopplerIsFlaggedForOCR(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	doc, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
+	if err != nil {
+		t.Fatalf("the parse failed instead of flagging the document: %v", err)
+	}
+	if doc.Meta["needs_ocr"] != "true" {
+		t.Fatalf("meta = %v", doc.Meta)
+	}
+	if len(doc.Sections) != 0 {
+		t.Fatalf("sections = %+v", doc.Sections)
+	}
+	if doc.Title != "x" {
+		t.Fatalf("title = %q", doc.Title)
 	}
 }
 
