@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // ---------- HTML ----------
@@ -142,6 +143,24 @@ func TestTextEmptyFile(t *testing.T) {
 	}
 	if doc.Sections[0].Body() != "" {
 		t.Fatalf("body = %q", doc.Sections[0].Body())
+	}
+}
+
+func TestTextInvalidUTF8IsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "bad.txt")
+	if err := os.WriteFile(p, []byte("caf\xe9 roto\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Text{}.Parse(context.Background(), p, "bad.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(doc.Sections[0].Body()) {
+		t.Fatalf("the body is not valid UTF-8: %q", doc.Sections[0].Body())
+	}
+	if !strings.Contains(doc.Sections[0].Body(), "roto") {
+		t.Fatalf("the text was lost: %q", doc.Sections[0].Body())
 	}
 }
 
