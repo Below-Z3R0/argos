@@ -95,7 +95,17 @@ func splitFrontmatter(lines []string) ([]string, map[string]any) {
 		return lines, meta
 	}
 	block := strings.Join(lines[1:end], "\n")
-	_ = yaml.Unmarshal([]byte(block), &meta)
+	var parsed map[string]any
+	if err := yaml.Unmarshal([]byte(block), &parsed); err != nil {
+		// BUG-01: the error used to be dropped with `_`. The document is
+		// still indexed, but the operator has to see that the frontmatter
+		// was not parsed, so the reason travels in the metadata.
+		meta["frontmatter_error"] = err.Error()
+		return lines[end+1:], meta
+	}
+	for k, v := range parsed {
+		meta[k] = v
+	}
 	return lines[end+1:], meta
 }
 

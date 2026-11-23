@@ -116,10 +116,15 @@ func TestFrontmatterAfterBlankLineIsNotFrontmatter(t *testing.T) {
 	}
 }
 
-func TestInvalidYAMLFrontmatterIsDroppedSilently(t *testing.T) {
-	doc, err := Markdown{}.Parse(context.Background(), write(t, "---\n: : :\n\tbad\n---\n\ncuerpo\n"), "n.md")
+// BUG-01: un frontmatter con YAML invalido no puede perder su error en
+// silencio: el documento se indexaba sin title, lang ni tags y sin aviso.
+func TestInvalidYAMLFrontmatterIsReported(t *testing.T) {
+	doc, err := Markdown{}.Parse(context.Background(), write(t, "---\n: : :\n	bad\n---\n\ncuerpo\n"), "n.md")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if doc.Meta["frontmatter_error"] == "" {
+		t.Fatalf("the YAML error was dropped: meta = %v", doc.Meta)
 	}
 	if doc.Title != "n" {
 		t.Fatalf("title = %q, the metadata was lost", doc.Title)
