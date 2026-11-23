@@ -129,14 +129,16 @@ func TestInvalidYAMLFrontmatterIsReported(t *testing.T) {
 	if doc.Title != "n" {
 		t.Fatalf("title = %q, the metadata was lost", doc.Title)
 	}
-	if strings.Contains(doc.Sections[0].Body(), "bad") {
-		t.Fatalf("frontmatter should still be stripped: %q", doc.Sections[0].Body())
+	// BUG-02: a block that is not valid YAML is not frontmatter, so it stays
+	// in the body instead of disappearing from the index.
+	if !strings.Contains(doc.Sections[0].Body(), "bad") {
+		t.Fatalf("the invalid block must stay in the body: %q", doc.Sections[0].Body())
 	}
 }
 
-func TestHorizontalRuleAtTheTopSwallowsTheBody(t *testing.T) {
-	// A document that starts with a thematic break (---) and has another one
-	// later is read as frontmatter: everything in between is dropped.
+// BUG-02: un `---` al principio del archivo no puede comerse el cuerpo. Si
+// el bloque entre los dos `---` no es YAML valido, es texto y se queda.
+func TestHorizontalRuleAtTheTopKeepsTheBody(t *testing.T) {
 	doc, err := Markdown{}.Parse(context.Background(), write(t, "---\n\nPARRAFO PERDIDO\n\n---\n\ndespues\n"), "n.md")
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +147,8 @@ func TestHorizontalRuleAtTheTopSwallowsTheBody(t *testing.T) {
 	for _, sec := range doc.Sections {
 		body += sec.Body() + "\n"
 	}
-	if strings.Contains(body, "PARRAFO PERDIDO") {
-		t.Fatalf("the paragraph should have been swallowed: %q", body)
+	if !strings.Contains(body, "PARRAFO PERDIDO") {
+		t.Fatalf("the paragraph was swallowed: %q", body)
 	}
 }
 
