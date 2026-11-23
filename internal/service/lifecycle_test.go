@@ -474,11 +474,9 @@ func TestResolveUnknownBase(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for an unknown base")
 	}
-	// BUG-5: el error no lleva centinela, así que el API lo responde 500.
-	if errors.Is(err, ErrInvalidRequest) {
-		t.Log("BUG-5 corregido: el error ya es ErrInvalidRequest")
-	} else {
-		t.Log("BUG-5 reproducido: el error no es ErrInvalidRequest, el API lo mapea a 500")
+	// BUG-5: una base inexistente es un pedido invalido (400), no un 500.
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("error = %v, want ErrInvalidRequest", err)
 	}
 }
 
@@ -749,6 +747,30 @@ func TestEmbedderRAMErrorIsModelUnavailable(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Cobertura de config
 // ---------------------------------------------------------------------------
+
+func TestRAMGuardErrorHasItsOwnSentinel(t *testing.T) {
+	// BUG-18: el guard de RAM tiene su propio centinela: el cliente puede
+	// distinguir "no hay RAM" de "el modelo no existe".
+	cfg := testConfig(t)
+	cat := &registry.Catalog{Models: []registry.Model{
+		{ID: "embed", Name: "E", Task: registry.TaskEmbedding, Specs: registry.Specs{Dims: 2, RAMMB: 2048}},
+	}}
+	e := New(cfg, cat, &fakeStore{}, Factories{
+		Embedder: func(registry.Model, int) (Embedder, error) { return &countingEmbedder{}, nil },
+	})
+	e.ramAvailable = func() int { return 512 }
+	_, err := e.embedderFor(Target{ModelID: "embed", Dims: 2})
+	if err == nil {
+		t.Fatal("expected a RAM error")
+	}
+	if !errors.Is(err, ErrInsufficientRAM) {
+		t.Fatalf("error = %v, want ErrInsufficientRAM", err)
+	}
+	// El API sigue respondiendo 503: el centinela no rompe el mapeo.
+	if !errors.Is(err, ErrModelUnavailable) {
+		t.Fatalf("error = %v, want ErrModelUnavailable too", err)
+	}
+}
 
 func TestNewUsesTheConfiguredHome(t *testing.T) {
 	cfg := config.Default()

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -29,6 +30,12 @@ var (
 	ErrInvalidRequest   = errors.New("invalid request")
 	ErrModelUnavailable = errors.New("model unavailable")
 	ErrStoreUnavailable = errors.New("store unavailable")
+	// ErrInsufficientRAM marks a load refused by the RAM guard. It is a
+	// distinct sentinel so a caller can tell "this machine has no room" from
+	// "the model is broken"; it still satisfies errors.Is(err,
+	// ErrModelUnavailable) so the HTTP layer keeps answering 503 without
+	// knowing about it.
+	ErrInsufficientRAM = errors.New("insufficient ram")
 )
 
 const ramHeadroomMB = 256
@@ -160,7 +167,10 @@ func (e *Engine) Resolve(name string) (Target, error) {
 		modelID := e.cfg.Defaults.Embedding
 		m, err := e.catalog.Get(modelID)
 		if err != nil {
-			return Target{}, err
+			// BUG-11: el modelo configurado por defecto no esta en el
+			// catalogo. Reintentar no lo va a cargar: es un pedido
+			// invalido (400), no una indisponibilidad (503).
+			return Target{}, fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, modelID)
 		}
 		dims := e.cfg.Index.Dims
 		if dims == 0 {
@@ -170,6 +180,11 @@ func (e *Engine) Resolve(name string) (Target, error) {
 	}
 	meta, err := e.dbs.Get(name)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// BUG-5: sin centinela el API respondia 500 por un nombre mal
+			// escrito: una base que no existe es un pedido invalido.
+			return Target{}, fmt.Errorf("%w: la base %q no existe", ErrInvalidRequest, name)
+		}
 		return Target{}, err
 	}
 	return Target{Name: meta.Name, Collection: meta.Collection, ModelID: meta.Model, Dims: meta.Dims}, nil
@@ -687,6 +702,12 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 	start := time.Now()
 
 	m, err := e.catalog.Get(t.ModelID)
+	if err != nil && errors.Is(err, registry.ErrNotFound) {
+		// BUG-11: un id que no esta en el catalogo es un pedido invalido
+		// (400), no una indisponibilidad temporal (503): reintentar no
+		// cambia nada.
+		err = fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, t.ModelID)
+	}
 	if err == nil {
 		err = e.checkRAM(m)
 	}
@@ -713,7 +734,10 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 
 	if err != nil {
 		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "error"})
-		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+		if errors.Is(err, ErrInvalidRequest) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": t.ModelID})
 	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "ready"})
@@ -749,6 +773,10 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 	start := time.Now()
 
 	m, err := e.catalog.Get(id)
+	if err != nil && errors.Is(err, registry.ErrNotFound) {
+		// BUG-11: mismo criterio que en embedderFor.
+		err = fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, id)
+	}
 	if err == nil {
 		err = e.checkRAM(m)
 	}
@@ -775,7 +803,10 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 
 	if err != nil {
 		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "error"})
-		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+		if errors.Is(err, ErrInvalidRequest) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": id})
 	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "ready"})
@@ -803,8 +834,8 @@ func (e *Engine) checkRAM(m registry.Model) error {
 		available = e.ramAvailable()
 	}
 	if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
-		return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
-			m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
+		return fmt.Errorf("%w: RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
+			ErrInsufficientRAM, m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
 	}
 	return nil
 }
