@@ -241,7 +241,11 @@ func TestGenerationKeepsTheOldCollectionOnCollision(t *testing.T) {
 // unique() ve que el directorio existe y renombra, y la colección explícita
 // "argos_<nombre viejo>" se queda: la base nueva queda desalineada y escribe
 // en la colección que la base vieja usaba.
-func TestReindexOnACorruptPreviousGenerationMisalignsNameAndCollection(t *testing.T) {
+// BUG-1 (invertido): antes, CreateGeneration ignoraba la base corrupta,
+// renombraba la generacion nueva y dejaba el mismo nombre apuntando a otra
+// coleccion. Ahora la operacion se rechaza: una base que no se puede leer es
+// una base que no se puede descartar.
+func TestReindexRefusesWhenAPreviousGenerationIsCorrupt(t *testing.T) {
 	m := manager(t)
 	corpus := source(t, "corpus")
 	if _, err := m.Create(Meta{Name: "knowledge", Source: corpus}); err != nil {
@@ -254,26 +258,24 @@ func TestReindexOnACorruptPreviousGenerationMisalignsNameAndCollection(t *testin
 	if err := os.WriteFile(filepath.Join(broken, "meta.json"), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// db reindex cree que "knowledge-v2" está libre porque Get falla.
-	if _, err := m.Get("knowledge-v2"); err == nil {
-		t.Fatal("Get on the corrupt generation should fail")
-	}
-	fresh, err := m.CreateGeneration(Meta{
+	_, err := m.CreateGeneration(Meta{
 		Name:       "knowledge-v2",
 		Source:     corpus,
 		Collection: "argos_knowledge-v2",
 	})
+	if err == nil {
+		t.Fatal("CreateGeneration acepto una generacion nueva con una base ilegible en el medio")
+	}
+	if !strings.Contains(err.Error(), "knowledge-v2") || !strings.Contains(err.Error(), "ilegible") {
+		t.Fatalf("el error no nombra la base ilegible: %v", err)
+	}
+	// El rechazo ocurre antes de escribir: no queda un directorio de mas.
+	entries, err := os.ReadDir(m.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.Name == "knowledge-v2" {
-		t.Fatalf("name %q should have been renamed: the directory exists", fresh.Name)
-	}
-	if fresh.Collection != "argos_knowledge-v2" {
-		t.Fatalf("collection %q", fresh.Collection)
-	}
-	if fresh.Collection == "argos_"+fresh.Name {
-		t.Fatalf("base %q and collection %q are aligned: the bug is gone", fresh.Name, fresh.Collection)
+	if len(entries) != 2 { // knowledge + knowledge-v2
+		t.Fatalf("se crearon directorios de mas: %d entradas", len(entries))
 	}
 }
 
@@ -318,6 +320,11 @@ func TestCorpusContainingTheRootIsAccepted(t *testing.T) {
 
 // List() se salta en silencio la base con meta.json roto, así que create()
 // no la ve y una segunda base sobre el mismo corpus entra sin quejarse.
+//
+// INVERTIDO (HIGH A): la base con el meta.json ilegible es una base, y sin
+// poder leer su corpus la superposición no se puede validar. Create falla
+// cerrado nombrando la base ilegible en vez de dejar pasar la doble
+// indexación.
 func TestCorruptBaseIsInvisibleToTheOverlapCheck(t *testing.T) {
 	m := manager(t)
 	corpus := source(t, "corpus")
@@ -328,9 +335,12 @@ func TestCorruptBaseIsInvisibleToTheOverlapCheck(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// BUG: la base corrupta no bloquea el mismo corpus.
-	if _, err := m.Create(Meta{Name: "nueva", Source: corpus}); err != nil {
-		t.Fatalf("el bug ya no existe: la superposición se detectó (%v) (borrar este bloque)", err)
+	_, err := m.Create(Meta{Name: "nueva", Source: corpus})
+	if err == nil {
+		t.Fatal("Create aceptó una base sobre el mismo corpus que una base ilegible: doble indexación")
+	}
+	if !strings.Contains(err.Error(), "rota") {
+		t.Fatalf("el error no nombra la base ilegible: %v", err)
 	}
 }
 
