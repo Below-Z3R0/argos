@@ -13,19 +13,30 @@
 |---|---|
 | 2026-11-19 (fixes) | `28e139b` + `8de71fc` arreglan `Remove` (no exige `Get` previo; exige `meta.json` presente). El HIGH "una base con meta corrupto no se puede borrar" se marcó como cerrado. |
 | 2026-11-19 (regresión) | Pasada con contexto cero. **El HIGH sigue abierto**: el arreglo está en `Remove`, pero `cmd/argosctl` llama `Get` **antes** de `Remove`. Ver «R-1». Además aparecieron 6 hallazgos nuevos. |
+| 2026-11-23 (R-1) | **R-1 cerrado** en la CLI: `db rm --force` borra una base con `meta.json` ilegible. Se sigue con el nombre pedido y la colección por convención (`argos_<nombre>`); si Qdrant no responde se avisa y la base se borra igual. Con metadata sana el comportamiento no cambia (Qdrant caído ⇒ error y no se borra nada). Test: `cmd/argosctl/db_remove_test.go`. Commit: `fix(db rm): borrar una base con meta.json ilegible (R-1)` (rama `mod/db-r1`). |
 
 ---
 
 ## HIGH — Una base con `meta.json` corrupto no se puede borrar **desde la CLI**
 
-**Estado:** ❌ **sigue abierto** — el fix `28e139b` está en el sitio equivocado.
-**Archivo:** `cmd/argosctl/main.go:1877-1880` (`dbRemove`) — el bug de `internal/db` está arreglado (`db.go:139-162`), el de la CLI no.
+**Estado:** ✅ **arreglado** — la CLI ya no aborta con `meta.json` ilegible (commit de esta
+rama, `mod/db-r1`; el fix de `internal/db` sobre el que se apoya es `28e139b`).
+**Archivo:** `cmd/argosctl/main.go` (`dbRemove`) — arreglado; `internal/db` ya estaba bien
+(`db.go`, `Remove`).
 
 ```go
-// cmd/argosctl/main.go:1877
+// cmd/argosctl/main.go — dbRemove
 meta, err := mgr.Get(positional[0])
+corrupt := false
 if err != nil {
-    return err          // ← corta acá: nunca llega a mgr.Remove
+    // Una base con el meta.json ilegible no se puede leer, pero si
+    // borrar: es justamente la que el operador necesita sacar. Se sigue
+    // con el nombre pedido y la coleccion por convencion.
+    if _, statErr := os.Stat(mgr.Dir(positional[0])); statErr != nil {
+        return err
+    }
+    meta = dbpkg.Meta{Name: positional[0], Collection: "argos_" + positional[0]}
+    corrupt = true
 }
 ```
 
@@ -38,29 +49,32 @@ El orden real de `db rm` es:
 
 | paso | código | con `meta.json` roto |
 |---|---|---|
-| 1. leer la base | `mgr.Get(nombre)` (`main.go:1877`) | **falla → aborta** |
-| 2. borrar la colección | `st.DeleteCollection(meta.Collection)` (`main.go:1898`) | nunca llega |
-| 3. borrar el directorio | `mgr.Remove(meta.Name)` (`main.go:1903`) | nunca llega |
+| 1. leer la base | `mgr.Get(nombre)` | **falla → se sigue** con el nombre pedido y la colección por convención (`argos_<nombre>`) |
+| 2. borrar la colección | `st.DeleteCollection(meta.Collection)` | se intenta; si Qdrant no responde se avisa y la base se borra igual |
+| 3. borrar el directorio | `mgr.Remove(meta.Name)` | se llega y borra |
 
-El arreglo de `internal/db` (`db.go:139-162`) funciona perfecto por API, pero **ningún camino de
-la CLI lo usa para este caso**: `db rm` es el único que borra la colección, y es justamente el
-que aborta antes.
+El arreglo de `internal/db` (`db.go:139-162`) funcionaba perfecto por API, pero **ningún camino
+de la CLI lo usaba para este caso**: `db rm` es el único que borra la colección, y es justamente
+el que abortaba antes. **Arreglado:** `dbRemove` ya no depende de `Get` para borrar.
 
-**Por qué importa.** Es el bug que `28e139b` decía haber cerrado, y no está cerrado:
+**Por qué importa.** Es el bug que `28e139b` decía haber cerrado y que la regresión volvió a
+abrir:
 
 - `db list` **no muestra** la base (`List()` se la salta: `db.go:71-74`).
-- `db rm <base> --force` falla con `db <base>: invalid character ...` — y el error ni siquiera
-  menciona `--force`, porque el `Get` va antes del chequeo de `force` (`main.go:1881`).
-- La **colección de Qdrant sigue viva**: `argos_<nombre>` con todos sus vectores, pagando
-  embeddings que no se pueden limpiar desde la CLI.
-- El directorio queda en disco para siempre.
+- `db rm <base> --force` fallaba con `db <base>: invalid character ...` — y el error ni siquiera
+  menciona `--force`, porque el `Get` va antes del chequeo de `force`. **Arreglado:** con el
+  `meta.json` ilegible la base se borra igual.
+- La **colección de Qdrant seguía viva**: `argos_<nombre>` con todos sus vectores, pagando
+  embeddings que no se podían limpiar desde la CLI.
+- El directorio quedaba en disco para siempre.
 
-El usuario ve un base que no aparece en ningún listado y que no puede borrar. Solo se resuelve a
-mano, editando o borrando el `meta.json`.
+El usuario veía una base que no aparecía en ningún listado y que no podía borrar. Solo se
+resolvía a mano, editando o borrando el `meta.json`.
 
-**Cómo se verifica:** `TestCLISequenceStillFailsOnACorruptBase`
-(`db_regresion_test.go`) — simula los pasos 1 y 3 del comando real. El paso 3 (`Remove`) funciona;
-el paso 1 (`Get`) no.
+**Cómo se verifica:** `TestDBRemoveDeletesABaseWithCorruptMetadata`
+(`cmd/argosctl/db_remove_test.go`) — corre `dbRemove` de verdad sobre una base con
+`meta.json` roto y comprueba que la base desaparece del disco, con Qdrant inaccesible.
+El paso 1 (`Get`) sigue fallando — por eso la CLI ya no depende de él.
 
 ---
 
@@ -93,7 +107,7 @@ justo cuando el sistema está roto:
 3. `db create` sobre el mismo corpus **entra**: segunda base, mismos documentos, embeddings
    duplicados (dinero y CPU), y **duplicados en la búsqueda** — el mismo pasaje aparece dos
    veces con scores distintos.
-4. `db rm` no la borra (ver R-1) → el duplicado **no se puede limpiar desde la CLI**.
+4. `db rm` no la borraba (ver R-1, ya arreglado) → el duplicado no se podía limpiar desde la CLI.
 
 El resultado es un índice con duplicados que el usuario no puede quitar sin ir a mano al disco y
 a la API de Qdrant.
