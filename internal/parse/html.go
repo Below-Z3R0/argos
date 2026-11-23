@@ -47,7 +47,9 @@ func (HTML) Parse(ctx context.Context, path, rel string) (Document, error) {
 }
 
 // sectionsFromHTML walks the token stream, turning h1-h3 into sections.
-// Script and style content is ignored: it is not prose.
+// Script and style content is ignored: it is not prose. Nav, header and
+// footer are ignored too: the boilerplate of a site repeats on every page
+// and is noise inside the embedding (BUG-05).
 //
 // The content of <title> comes back apart: it is the title of the document
 // and not body text, and indexing it twice pollutes the embedding (BUG-04).
@@ -97,7 +99,7 @@ func sectionsFromHTML(r io.Reader) ([]Section, string, error) {
 			name, _ := z.TagName()
 			tag := string(name)
 			switch tag {
-			case "script", "style":
+			case "script", "style", "nav", "header", "footer":
 				inSkip++
 			case "title":
 				inTitle = true
@@ -114,7 +116,7 @@ func sectionsFromHTML(r io.Reader) ([]Section, string, error) {
 			name, _ := z.TagName()
 			tag := string(name)
 			switch tag {
-			case "script", "style":
+			case "script", "style", "nav", "header", "footer":
 				if inSkip > 0 {
 					inSkip--
 				}

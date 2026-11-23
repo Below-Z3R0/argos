@@ -36,19 +36,23 @@ func TestHTMLDropsScriptAndStyle(t *testing.T) {
 	}
 }
 
-func TestHTMLKeepsNavAndFooter(t *testing.T) {
-	// Documented behaviour: only script and style are stripped. The rest of
-	// the boilerplate reaches the embedding.
-	body := `<html><body><nav>Menu</nav><h1>T</h1><footer>Pie</footer></body></html>`
+func TestHTMLDropsNavAndFooter(t *testing.T) {
+	// The boilerplate of a site (menu, header, footer) is the same text on
+	// every page of the same site: it is noise that competes with the real
+	// content in the search by similarity.
+	body := `<html><body><nav>Menu</nav><header>Cabecera</header><h1>T</h1><footer>Pie</footer></body></html>`
 	doc, err := HTML{}.Parse(context.Background(), writeFile(t, "g.html", body), "g.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := allBody(doc)
-	for _, want := range []string{"Menu", "Pie"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("%q was dropped: %q", want, text)
+	for _, unwanted := range []string{"Menu", "Cabecera", "Pie"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("%q reached the body: %q", unwanted, text)
 		}
+	}
+	if len(doc.Sections) != 1 || doc.Sections[0].Heading != "T" {
+		t.Fatalf("sections = %+v", doc.Sections)
 	}
 }
 
