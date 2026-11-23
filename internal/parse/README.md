@@ -112,20 +112,24 @@ embedding de ese chunk.
 
 ## 3. Markdown — el formato que domina el corpus (6737 archivos)
 
-`Markdown.Parse` (`markdown.go:24`) lee el archivo con un `bufio.Scanner` de buffer
-máximo **8 MiB por línea** (líneas más largas → error `bufio.ErrTooLong`). Después llama a
+`Markdown.Parse` (`markdown.go:24`) lee el archivo con un `bufio.Reader`: **no hay límite de
+largo de línea**, así que una línea de 9 MiB no aborta el archivo. Después llama a
 `parseMarkdownLines`, que hace tres cosas.
 
 ### 3.1 Frontmatter: **se descarta del cuerpo**
 
-`splitFrontmatter` (`markdown.go:82`) solo actúa si la **primera línea** es exactamente
-`---` (ignorando espacios). Busca el `---` de cierre; si no lo encuentra, **no toca nada**
-y el bloque queda en el cuerpo. Si lo encuentra:
+`splitFrontmatter` (`markdown.go:82`) busca el `---` de apertura en la **primera línea no
+vacía** (un BOM al principio no rompe la detección). Busca el `---` de cierre; si no lo
+encuentra, **no toca nada** y el bloque queda en el cuerpo. Si lo encuentra, sólo descarta el
+bloque **si es YAML válido**:
 
 ```go
-block := strings.Join(lines[1:end], "\n")
-_ = yaml.Unmarshal([]byte(block), &meta)     // el error se descarta a propósito
-return lines[end+1:], meta                   // ← el frontmatter NO vuelve al cuerpo
+block := strings.Join(lines[start+1:end], "\n")
+if err := yaml.Unmarshal([]byte(block), &parsed); err != nil {
+    meta["frontmatter_error"] = err.Error()   // ← el error se ve
+    return lines, meta                        // ← y el bloque NO se descarta
+}
+return lines[:start] + lines[end+1:], meta    // ← el frontmatter NO vuelve al cuerpo
 ```
 
 Consecuencias, en orden de importancia:
@@ -136,8 +140,9 @@ Consecuencias, en orden de importancia:
 2. Los campos sí se recuperan: `title` → `Title`, `lang` → `Lang`, `tags` → `Tags`, y
    **todos** los campos → `Meta` (como `fmt.Sprint`, así que una lista YAML queda como
    `"[docker redes]"`).
-3. **`yaml.Unmarshal` falla en silencio** (`_ =`). YAML inválido ⇒ `Meta` vacío y
-   contenido perdido. Ver `bugs.md`.
+3. **YAML inválido no se pierde en silencio**: el motivo viaja en
+   `Meta["frontmatter_error"]` y el bloque **se queda en el cuerpo** (un `---` que no abre
+   YAML es texto: un separador horizontal no puede comerse el párrafo de abajo).
 4. Si no hay `title` en el frontmatter, el título sale del **primer heading de nivel 1**
    (`firstHeading`, `markdown.go:193`) y, si tampoco hay, del **nombre del archivo sin
    extensión** (`markdown.go:76`).
@@ -180,14 +185,16 @@ la usa `ingest` cuando docling devuelve Markdown en vez de un archivo
 `HTML.Parse` (`html.go:20`) tokeniza con `golang.org/x/net/html` y convierte
 `h1`–`h6` en secciones (`sectionsFromHTML`, `html.go:49`).
 
-**Limpia:** el contenido de `<script>` y `<style>` (contador `inSkip`, `html.go:93`) — es
-código, no prosa. También colapsa el whitespace: cada línea se recorta y las líneas en
-blanco se normalizan a una sola (`trimLines`, `html.go:138`).
+**Limpia:** el contenido de `<script>`, `<style>`, `<nav>`, `<header>` y `<footer>`
+(contador `inSkip`, `html.go:93`) — es código o boilerplate, no prosa. El boilerplate de un
+sitio es el mismo texto en cada página y compite con el contenido real en la búsqueda por
+similitud. También colapsa el whitespace: cada línea se recorta y las líneas en blanco se
+normalizan a una sola (`trimLines`, `html.go:138`).
 
-**Conserva:** todo lo demás. En particular **no** descarta `<nav>`, `<header>`,
-`<footer>`, `<aside>`, `<menu>` ni `<form>`: la navegación y el boilerplate **entran al
-embedding**. El `<title>` tampoco se usa como título (el título sale del primer `h1` o del
-nombre del archivo) y su texto sí queda en el cuerpo.
+El `<title>` **es el título del documento** y su texto **no** va al cuerpo. Prioridad del
+título: `<title>` → primer `h1` → nombre del archivo.
+
+**Conserva:** todo lo demás. En particular **no** descarta `<aside>`, `<menu>` ni `<form>`.
 
 Las entidades HTML se decodifican (el tokenizador devuelve texto, no markup).
 
@@ -206,25 +213,37 @@ de whitespace contra 19–35 %, y ~10 % menos tokens para el mismo texto.
   registra en el manifiesto (`ingest.go:189`).
 - **PDF con capa de texto**: una sola sección, nivel 0, con el texto completo partido por
   líneas. Sin headings, sin estructura.
-- **Si `pdftotext` no está instalado**: error explícito `pdf: pdftotext (poppler) is not
-  installed` (`pdf.go:28`). Es un error duro: el indexado del archivo falla.
+- **Si `pdftotext` no está instalado**: **no** es un error duro. El parser devuelve el
+  documento con `Meta["needs_ocr"] = "true"` y sin secciones, que es exactamente lo que
+  hace con un PDF sin capa de texto: el indexador lo manda a docling. Sin poppler, un PDF
+  ya no queda afuera del índice.
 - **Si `pdftotext` falla** (PDF corrupto): el error incluye el stderr de poppler.
+- **Si `pdftotext` se cuelga**: tiene timeout propio (`pdftotextTimeout`, 30 s), corto e
+  independiente del timeout del indexado. El error dice `pdftotext timed out after 30s`.
 
 ---
 
 ## 6. DOCX y EPUB
 
-**DOCX** (`docx.go:45`): abre el ZIP, busca `word/document.xml` y decodifica el `w:body`.
-Cada `w:p` es un párrafo; el texto sale de `w:r/w:t` **y de los runs dentro de
-`w:hyperlink`** (si no, cada enlace de Word desaparecería del índice, `docx.go:34`). Un
-párrafo con `w:pStyle` que matchea `^(heading|t[ií]?tulo|title)\s*([1-6])?$` abre sección;
-el texto del heading es el del propio párrafo. `Ttulo2` (el id que Word genera en
-español) también matchea. Si falta `word/document.xml` → error explícito.
+**DOCX** (`docx.go:45`): abre el ZIP, busca `word/document.xml` y recorre el `w:body`
+**elemento por elemento** (`xml.Decoder`), para respetar el orden del documento. Cada `w:p`
+es un párrafo; el texto sale de `w:r/w:t` **y de los runs dentro de `w:hyperlink`** (si no,
+cada enlace de Word desaparecería del índice, `docx.go:34`). Un párrafo con `w:pStyle` que
+matchea `^(heading|t[ií]?tulo|title)\s*([1-6])?$` abre sección; el texto del heading es el
+del propio párrafo. `Ttulo2` (el id que Word genera en español) también matchea. Si falta
+`word/document.xml` → error explícito.
 
-**EPUB** (`epub.go:22`): abre el ZIP y procesa **todos** los `.xhtml`/`.html`/`.htm`, en
-orden de nombre (`sort.Strings`). No es un lector OPF completo: no lee el spine, no lee la
-metainformación del contenedor. Con un EPUB sin capítulos XHTML → error. El título del
-documento es el primer heading que aparezca.
+Las **tablas** (`w:tbl`) también se parsean: cada fila es una línea del cuerpo con las
+celdas separadas por ` | `. Sin esto, en informes y documentación técnica se perdía el dato
+principal.
+
+**EPUB** (`epub.go:22`): abre el ZIP y procesa **todos** los `.xhtml`/`.html`/`.htm`, en el
+**orden del spine del OPF** (`META-INF/container.xml` → `content.opf` → `manifest` + `spine`),
+que es el orden del libro: `chapter2.xhtml` va antes que `chapter10.xhtml` si el spine lo
+dice. Sin container, OPF o spine legible se cae al **orden por nombre** (`sort.Strings`), que
+es lo de siempre. No es un lector OPF completo: no lee la metainformación del contenedor. Con
+un EPUB sin capítulos XHTML → error. El título del documento es el primer heading que
+aparezca, y si no hay, el `<title>` del primer capítulo.
 
 ---
 
@@ -234,7 +253,8 @@ Cliente HTTP de **docling-serve** (`http://host:5001`). No es necesario para ind
 `LayoutURL` configurado, el pipeline funciona con `pdftotext` y marca lo que necesita OCR.
 
 - `New(baseURL)` (`client.go:27`): normaliza la URL (quita `/` final) y usa un
-  `http.Client` con **timeout de 10 minutos**.
+  `http.Client` con **timeout de 5 minutos** (`layout.DefaultTimeout`), el presupuesto de un
+  archivo dentro de un lote. El llamador puede ajustarlo con `Client.Timeout`.
 - `Convert(ctx, path)` (`client.go:32`): sube el archivo como multipart `files` con los
   campos `to_formats=md`, `do_ocr=true`, `table_mode=fast`,
   `image_export_mode=placeholder`, a `POST /v1/convert/file`.
@@ -245,7 +265,8 @@ Cliente HTTP de **docling-serve** (`http://host:5001`). No es necesario para ind
   4. Cualquier otra cosa → error `layout: response has no markdown content`.
 - **Errores**: sin URL configurada → `layout: no docling URL configured`. Estado != 200 →
   `layout: docling returned <status>: <cuerpo truncado a 200 bytes>`. Fallo de red → error
-  envuelto.
+  envuelto y **clasificado**: `layout.ErrUnavailable` (docling caído) o `layout.ErrTimeout`
+  (docling lento), para que el indexador pueda distinguirlos con `errors.Is`.
 
 El resultado se mete por `parse.MarkdownString`, o sea que **el Markdown que devuelve
 docling pasa por el mismo parser** que los `.md` del vault: mismo frontmatter, mismos
@@ -257,7 +278,6 @@ headings, mismas reglas de sección.
 
 - No resuelve wikilinks ni referencias Obsidian.
 - No normaliza tablas, listas ni citas.
-- No limpia boilerplate de HTML (`nav`, `footer`, `header`).
-- No valida ni repara UTF-8: los bytes inválidos se copian tal cual al texto.
+- No limpia todo el boilerplate de HTML: `<aside>`, `<menu>` y `<form>` llegan al embedding.
 - No extrae imágenes ni figuras de PDF (eso es `layout`/docling).
 - No chunkifica ni embebe: eso es `internal/chunk` e `internal/embed`.
