@@ -3,7 +3,9 @@ package parse
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,13 +34,23 @@ func (Markdown) Parse(ctx context.Context, path, rel string) (Document, error) {
 	defer f.Close()
 
 	var lines []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-	}
-	if err := sc.Err(); err != nil {
-		return Document{}, fmt.Errorf("parse %s: %w", rel, err)
+	// BUG-13: the scanner aborted the whole file when one line was longer
+	// than 8 MiB ("token too long"). A reader has no line limit: the long
+	// line is kept and the file is indexed.
+	br := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, err := br.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimSuffix(line, "\n")
+			line = strings.TrimSuffix(line, "\r")
+			lines = append(lines, line)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return Document{}, fmt.Errorf("parse %s: %w", rel, err)
+		}
 	}
 
 	return parseMarkdownLines(lines, path, rel)

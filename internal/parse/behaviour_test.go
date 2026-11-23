@@ -136,18 +136,22 @@ func TestBehaviourInvalidUTF8IsReplaced(t *testing.T) {
 	}
 }
 
-// BUG-13: one line longer than 8 MiB aborts the whole file.
-func TestBehaviourHugeLineAbortsTheFile(t *testing.T) {
+// BUG-13 (fixed): one line longer than 8 MiB does not abort the whole file.
+// Losing the file is worse than losing the line.
+func TestBehaviourHugeLineIsKept(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "big.md")
 	if err := os.WriteFile(p, []byte(strings.Repeat("x", 9*1024*1024)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Markdown{}.Parse(context.Background(), p, "big.md")
-	if err == nil {
-		t.Fatal("expected an error")
+	doc, err := Markdown{}.Parse(context.Background(), p, "big.md")
+	if err != nil {
+		t.Fatalf("the file was not parsed: %v", err)
 	}
-	if !strings.Contains(err.Error(), "token too long") {
-		t.Fatalf("err = %v", err)
+	if len(doc.Sections) != 1 {
+		t.Fatalf("sections = %d", len(doc.Sections))
+	}
+	if got := len(doc.Sections[0].Body()); got != 9*1024*1024 {
+		t.Fatalf("the long line was lost: %d bytes", got)
 	}
 }
