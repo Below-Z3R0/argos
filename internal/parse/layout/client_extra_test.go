@@ -176,6 +176,39 @@ func TestConvertHasAClientTimeout(t *testing.T) {
 	}
 }
 
+// BUG-10: the sidecar has a per-file budget, and it is not the timeout of
+// the whole index: ten minutes per file blocks the index for hours.
+func TestConvertUsesTheConfiguredTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL)
+	c.Timeout = 100 * time.Millisecond
+	c.HTTP.Timeout = 100 * time.Millisecond
+
+	start := time.Now()
+	_, err := c.Convert(context.Background(), tempPDF(t))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("the request ignored the timeout: %v", elapsed)
+	}
+}
+
+// BUG-10: the default budget is five minutes, not ten.
+func TestDefaultTimeoutIsNotTenMinutes(t *testing.T) {
+	c := New("http://localhost:5001")
+	if c.Timeout != 5*time.Minute {
+		t.Fatalf("timeout = %v, want 5m", c.Timeout)
+	}
+	if c.HTTP.Timeout != c.Timeout {
+		t.Fatalf("http timeout = %v, want %v", c.HTTP.Timeout, c.Timeout)
+	}
+}
+
 func TestNewTrimsTrailingSlash(t *testing.T) {
 	if got := New("http://host:5001/").BaseURL; got != "http://host:5001" {
 		t.Fatalf("base URL = %q", got)
