@@ -167,7 +167,10 @@ func (e *Engine) Resolve(name string) (Target, error) {
 		modelID := e.cfg.Defaults.Embedding
 		m, err := e.catalog.Get(modelID)
 		if err != nil {
-			return Target{}, err
+			// BUG-11: el modelo configurado por defecto no esta en el
+			// catalogo. Reintentar no lo va a cargar: es un pedido
+			// invalido (400), no una indisponibilidad (503).
+			return Target{}, fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, modelID)
 		}
 		dims := e.cfg.Index.Dims
 		if dims == 0 {
