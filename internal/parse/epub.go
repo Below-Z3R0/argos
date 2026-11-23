@@ -3,16 +3,21 @@ package parse
 import (
 	"archive/zip"
 	"context"
+	"encoding/xml"
 	"fmt"
+	"io"
+	"net/url"
+	zpath "path"
 	"sort"
 	"strings"
 )
 
 // EPUB reads the XHTML chapters of an EPUB container.
 //
-// Chapter order comes from the file names inside the archive. It is not a full
-// OPF spine reader: for note-style EPUBs that is enough, and it avoids parsing
-// three more XML layers for a marginal gain.
+// The order of the chapters is the spine of the OPF: chapter10.xhtml goes
+// before chapter2.xhtml when the book says so (BUG-07). Without a readable
+// spine the order falls back to the file names, which is enough for
+// note-style EPUBs and does not fail the whole book.
 type EPUB struct{}
 
 // Extensions implements Parser.
@@ -40,6 +45,7 @@ func (EPUB) Parse(ctx context.Context, path, rel string) (Document, error) {
 	if len(names) == 0 {
 		return Document{}, fmt.Errorf("epub %s: no XHTML chapters", rel)
 	}
+	names = spineOrder(zr, names)
 
 	var sections []Section
 	var chapterTitle string
@@ -66,4 +72,121 @@ func (EPUB) Parse(ctx context.Context, path, rel string) (Document, error) {
 		title = chapterTitle
 	}
 	return Document{Path: path, Rel: rel, Title: title, Meta: map[string]string{}, Sections: sections}, nil
+}
+
+// spineOrder returns the chapters in the order of the spine of the OPF. The
+// chapters that the spine does not mention keep their alphabetical order,
+// at the end.
+func spineOrder(zr *zip.ReadCloser, names []string) []string {
+	opf := opfPath(zr)
+	if opf == "" {
+		return names
+	}
+	raw, err := readFromZip(zr, opf)
+	if err != nil {
+		return names
+	}
+	var pkg struct {
+		Manifest struct {
+			Items []struct {
+				ID   string `xml:"id,attr"`
+				Href string `xml:"href,attr"`
+			} `xml:"item"`
+		} `xml:"manifest"`
+		Spine struct {
+			Items []struct {
+				IDRef string `xml:"idref,attr"`
+			} `xml:"itemref"`
+		} `xml:"spine"`
+	}
+	if err := xml.Unmarshal(raw, &pkg); err != nil {
+		return names
+	}
+	hrefs := make(map[string]string, len(pkg.Manifest.Items))
+	for _, item := range pkg.Manifest.Items {
+		hrefs[item.ID] = item.Href
+	}
+	dir := zpath.Dir(opf)
+	inSpine := make(map[string]bool, len(names))
+	ordered := make([]string, 0, len(names))
+	for _, ref := range pkg.Spine.Items {
+		href, ok := hrefs[ref.IDRef]
+		if !ok {
+			continue
+		}
+		name := resolveHref(dir, href)
+		if name == "" || inSpine[name] || !containsName(names, name) {
+			continue
+		}
+		inSpine[name] = true
+		ordered = append(ordered, name)
+	}
+	for _, name := range names {
+		if !inSpine[name] {
+			ordered = append(ordered, name)
+		}
+	}
+	return ordered
+}
+
+// opfPath returns the path of the OPF inside the container.
+func opfPath(zr *zip.ReadCloser) string {
+	raw, err := readFromZip(zr, "META-INF/container.xml")
+	if err != nil {
+		return ""
+	}
+	var container struct {
+		Rootfiles []struct {
+			FullPath  string `xml:"full-path,attr"`
+			MediaType string `xml:"media-type,attr"`
+		} `xml:"rootfiles>rootfile"`
+	}
+	if err := xml.Unmarshal(raw, &container); err != nil {
+		return ""
+	}
+	for _, rf := range container.Rootfiles {
+		if rf.FullPath == "" {
+			continue
+		}
+		if rf.MediaType == "" || strings.Contains(rf.MediaType, "oebps-package+xml") {
+			return rf.FullPath
+		}
+	}
+	return ""
+}
+
+// resolveHref turns the href of a manifest item into the name of the file
+// inside the archive.
+func resolveHref(dir, href string) string {
+	if i := strings.IndexAny(href, "#?"); i >= 0 {
+		href = href[:i]
+	}
+	if unescaped, err := url.PathUnescape(href); err == nil {
+		href = unescaped
+	}
+	if href == "" {
+		return ""
+	}
+	if dir == "." || dir == "" {
+		return href
+	}
+	return zpath.Join(dir, href)
+}
+
+func readFromZip(zr *zip.ReadCloser, name string) ([]byte, error) {
+	f, err := zr.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+func containsName(names []string, name string) bool {
+	for _, n := range names {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }

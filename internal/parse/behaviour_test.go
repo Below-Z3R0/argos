@@ -96,8 +96,9 @@ func TestBehaviourDOCXTableContentIsKept(t *testing.T) {
 	}
 }
 
-// BUG-07: EPUB chapters are ordered alphabetically, not by spine.
-func TestBehaviourEPUBOrderIsAlphabetical(t *testing.T) {
+// BUG-07 (fixed): the chapters follow the spine of the OPF. Without a spine
+// the order falls back to the file names.
+func TestBehaviourEPUBOrderFallsBackToAlphabetical(t *testing.T) {
 	path := writeEPUBFiles(t, map[string]string{
 		"chapter2.xhtml":  "<html><body><h1>chapter2.xhtml</h1></body></html>",
 		"chapter10.xhtml": "<html><body><h1>chapter10.xhtml</h1></body></html>",
@@ -111,7 +112,39 @@ func TestBehaviourEPUBOrderIsAlphabetical(t *testing.T) {
 		t.Fatalf("sections = %+v", doc.Sections)
 	}
 	if doc.Sections[0].Heading != "chapter10.xhtml" {
-		t.Fatalf("order = %q: the spine is being read, the bug is fixed", doc.Sections[0].Heading)
+		t.Fatalf("order = %q: without a spine the names decide", doc.Sections[0].Heading)
+	}
+}
+
+// BUG-07 (fixed): with a spine the chapters follow the order of the book:
+// chapter2.xhtml goes before chapter10.xhtml, the other way around.
+func TestBehaviourEPUBOrderFollowsTheSpine(t *testing.T) {
+	path := writeEPUBFiles(t, map[string]string{
+		"META-INF/container.xml": `<?xml version="1.0"?>` +
+			`<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">` +
+			`<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>` +
+			`</container>`,
+		"OEBPS/content.opf": `<?xml version="1.0"?>` +
+			`<package xmlns="http://www.idpf.org/2007/opf" version="3.0">` +
+			`<manifest>` +
+			`<item id="c2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>` +
+			`<item id="c10" href="chapter10.xhtml" media-type="application/xhtml+xml"/>` +
+			`</manifest>` +
+			`<spine><itemref idref="c2"/><itemref idref="c10"/></spine>` +
+			`</package>`,
+		"OEBPS/chapter2.xhtml":  "<html><body><h1>chapter2.xhtml</h1></body></html>",
+		"OEBPS/chapter10.xhtml": "<html><body><h1>chapter10.xhtml</h1></body></html>",
+	})
+
+	doc, err := EPUB{}.Parse(context.Background(), path, "b.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Sections) != 2 {
+		t.Fatalf("sections = %+v", doc.Sections)
+	}
+	if doc.Sections[0].Heading != "chapter2.xhtml" || doc.Sections[1].Heading != "chapter10.xhtml" {
+		t.Fatalf("order = %+v", doc.Sections)
 	}
 }
 
