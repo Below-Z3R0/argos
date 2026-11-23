@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // PDF extracts text with poppler's pdftotext, without -layout.
@@ -22,6 +23,11 @@ type PDF struct{}
 // Extensions implements Parser.
 func (PDF) Extensions() []string { return []string{".pdf"} }
 
+// pdftotextTimeout bounds one run of poppler. The context of the index has
+// a timeout of 30 minutes, so a single pathological PDF could block the
+// whole index for that long (BUG-09).
+var pdftotextTimeout = 30 * time.Second
+
 // Parse implements Parser.
 func (PDF) Parse(ctx context.Context, path, rel string) (Document, error) {
 	title := strings.TrimSuffix(baseName(rel), extOf(rel))
@@ -37,8 +43,13 @@ func (PDF) Parse(ctx context.Context, path, rel string) (Document, error) {
 			Meta:  map[string]string{"needs_ocr": "true"},
 		}, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, pdftotextTimeout)
+	defer cancel()
 	out, err := exec.CommandContext(ctx, "pdftotext", "-q", path, "-").Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return Document{}, fmt.Errorf("pdf %s: pdftotext timed out after %s", rel, pdftotextTimeout)
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			return Document{}, fmt.Errorf("pdf %s: pdftotext failed: %s", rel, strings.TrimSpace(string(exit.Stderr)))

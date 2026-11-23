@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -421,6 +422,36 @@ func TestPDFWithoutPopplerIsFlaggedForOCR(t *testing.T) {
 	}
 	if doc.Title != "x" {
 		t.Fatalf("title = %q", doc.Title)
+	}
+}
+
+// BUG-09: pdftotext has its own timeout. A PDF that hangs poppler used to
+// block the whole index until the timeout of the index (30 minutes).
+func TestPDFTimesOutOnAHangingPdftotext(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pdftotext")
+	// exec: the shell is replaced by sleep, so the process killed by the
+	// timeout is the one holding the pipes open.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The fake comes first in the PATH; the rest is kept so the shell finds
+	// sleep.
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := pdftotextTimeout
+	pdftotextTimeout = 100 * time.Millisecond
+	defer func() { pdftotextTimeout = old }()
+
+	start := time.Now()
+	_, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
+	if err == nil {
+		t.Fatal("expected a timeout error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("the parse took %s", elapsed)
 	}
 }
 
