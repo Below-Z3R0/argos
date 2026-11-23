@@ -224,6 +224,26 @@ func TestDOCXTitleStyleIsLevelOne(t *testing.T) {
 	}
 }
 
+func TestDOCXTableRowsAreKept(t *testing.T) {
+	body := `<w:tbl>` +
+		`<w:tr><w:tc><w:p><w:r><w:t>Columna A</w:t></w:r></w:p></w:tc>` +
+		`<w:tc><w:p><w:r><w:t>Columna B</w:t></w:r></w:p></w:tc></w:tr>` +
+		`<w:tr><w:tc><w:p><w:r><w:t>Fila 2</w:t></w:r></w:p></w:tc>` +
+		`<w:tc><w:p><w:r><w:t>Valor 2</w:t></w:r></w:p></w:tc></w:tr>` +
+		`</w:tbl>`
+	path := writeDOCXFiles(t, map[string]string{"word/document.xml": strings.Replace(docxEnvelope, "%s", body, 1)})
+	doc, err := DOCX{}.Parse(context.Background(), path, "doc.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := allBody(doc)
+	for _, want := range []string{"Columna A", "Columna B", "Fila 2", "Valor 2"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%q was lost: %q", want, text)
+		}
+	}
+}
+
 func TestDOCXEmptyParagraphIsDropped(t *testing.T) {
 	body := `<w:p></w:p><w:p><w:r><w:t>texto</w:t></w:r></w:p>`
 	path := writeDOCXFiles(t, map[string]string{"word/document.xml": strings.Replace(docxEnvelope, "%s", body, 1)})

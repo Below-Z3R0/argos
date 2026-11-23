@@ -74,8 +74,9 @@ func TestBehaviourHTMLNavIsStripped(t *testing.T) {
 	}
 }
 
-// BUG-06: the paragraphs inside a Word table are not parsed.
-func TestBehaviourDOCXTableContentIsLost(t *testing.T) {
+// BUG-06 (fixed): the paragraphs inside a Word table are parsed: the table
+// is often the main information of a report.
+func TestBehaviourDOCXTableContentIsKept(t *testing.T) {
 	path := writeDOCXFiles(t, map[string]string{
 		"word/document.xml": `<w:document xmlns:w="x"><w:body>` +
 			`<w:p><w:r><w:t>FUERA</w:t></w:r></w:p>` +
@@ -87,8 +88,8 @@ func TestBehaviourDOCXTableContentIsLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(allBody(doc), "DENTRO DE TABLA") {
-		t.Fatal("the table content was parsed: the bug is fixed, update bugs.md")
+	if !strings.Contains(allBody(doc), "DENTRO DE TABLA") {
+		t.Fatalf("the table content was lost: %q", allBody(doc))
 	}
 	if !strings.Contains(allBody(doc), "FUERA") {
 		t.Fatalf("the paragraph outside the table was lost: %q", allBody(doc))
