@@ -24,8 +24,18 @@ func (PDF) Extensions() []string { return []string{".pdf"} }
 
 // Parse implements Parser.
 func (PDF) Parse(ctx context.Context, path, rel string) (Document, error) {
+	title := strings.TrimSuffix(baseName(rel), extOf(rel))
 	if _, err := exec.LookPath("pdftotext"); err != nil {
-		return Document{}, errors.New("pdf: pdftotext (poppler) is not installed")
+		// BUG-08: without poppler the parser used to fail, and the error
+		// took the file out of the index even when docling was available
+		// and working. The document is flagged for OCR instead: the
+		// indexer sends it to the sidecar.
+		return Document{
+			Path:  path,
+			Rel:   rel,
+			Title: title,
+			Meta:  map[string]string{"needs_ocr": "true"},
+		}, nil
 	}
 	out, err := exec.CommandContext(ctx, "pdftotext", "-q", path, "-").Output()
 	if err != nil {
@@ -39,7 +49,6 @@ func (PDF) Parse(ctx context.Context, path, rel string) (Document, error) {
 	text = strings.ReplaceAll(text, "\f", "\n")
 	text = strings.TrimSpace(text)
 
-	title := strings.TrimSuffix(baseName(rel), extOf(rel))
 	doc := Document{Path: path, Rel: rel, Title: title, Meta: map[string]string{}}
 	if text == "" {
 		// No text layer: the indexer marks it as needing OCR instead of
