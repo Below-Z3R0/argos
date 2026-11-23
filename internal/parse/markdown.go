@@ -101,7 +101,10 @@ func splitFrontmatter(lines []string) ([]string, map[string]any) {
 		// still indexed, but the operator has to see that the frontmatter
 		// was not parsed, so the reason travels in the metadata.
 		meta["frontmatter_error"] = err.Error()
-		return lines[end+1:], meta
+		// BUG-02: the block used to be dropped even when it was not YAML,
+		// so a thematic break at the top of the file ate the body. An
+		// unparsable block is text: it stays where it is.
+		return lines, meta
 	}
 	for k, v := range parsed {
 		meta[k] = v
