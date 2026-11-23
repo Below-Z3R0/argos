@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -17,10 +18,19 @@ type DOCX struct{}
 // Extensions implements Parser.
 func (DOCX) Extensions() []string { return []string{".docx"} }
 
-type docxDocument struct {
-	Body struct {
-		Paragraphs []docxParagraph `xml:"p"`
-	} `xml:"body"`
+// docxTable is a Word table: its paragraphs live one level below the body,
+// so a struct that only matches the direct children of <w:body> never saw
+// them (BUG-06).
+type docxTable struct {
+	Rows []docxRow `xml:"tr"`
+}
+
+type docxRow struct {
+	Cells []docxCell `xml:"tc"`
+}
+
+type docxCell struct {
+	Paragraphs []docxParagraph `xml:"p"`
 }
 
 type docxParagraph struct {
@@ -67,11 +77,6 @@ func (DOCX) Parse(ctx context.Context, path, rel string) (Document, error) {
 	}
 	defer body.Close()
 
-	var doc docxDocument
-	if err := xml.NewDecoder(body).Decode(&doc); err != nil {
-		return Document{}, fmt.Errorf("docx %s: %w", rel, err)
-	}
-
 	var sections []Section
 	var stack []Section
 	var current *Section
@@ -94,31 +99,71 @@ func (DOCX) Parse(ctx context.Context, path, rel string) (Document, error) {
 		current = &Section{Level: level, Heading: text, Path: path}
 	}
 
-	for _, p := range doc.Body.Paragraphs {
-		var text strings.Builder
-		for _, r := range p.Runs {
-			text.WriteString(r.Text)
-		}
-		for _, link := range p.Links {
-			for _, r := range link.Runs {
-				text.WriteString(r.Text)
-			}
-		}
-		value := strings.TrimSpace(text.String())
-		if level, heading, ok := headingFromStyle(p.Style.Val); ok {
-			start(level, firstNonEmpty(heading, value))
-			continue
-		}
-		if value == "" {
-			if current != nil {
-				current.Lines = append(current.Lines, "")
-			}
-			continue
-		}
+	appendLine := func(line string) {
 		if current == nil {
 			current = &Section{}
 		}
-		current.Lines = append(current.Lines, value)
+		current.Lines = append(current.Lines, line)
+	}
+
+	// The body is walked element by element instead of being decoded into a
+	// struct: `xml:"p"` only matches the paragraphs that are direct children
+	// of <w:body>, so the content of the tables was lost (BUG-06).
+	dec := xml.NewDecoder(body)
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return Document{}, fmt.Errorf("docx %s: %w", rel, err)
+		}
+		open, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch open.Name.Local {
+		case "p":
+			var p docxParagraph
+			if err := dec.DecodeElement(&p, &open); err != nil {
+				return Document{}, fmt.Errorf("docx %s: %w", rel, err)
+			}
+			value := paragraphText(p)
+			if level, heading, ok := headingFromStyle(p.Style.Val); ok {
+				start(level, firstNonEmpty(heading, value))
+				continue
+			}
+			if value == "" {
+				if current != nil {
+					current.Lines = append(current.Lines, "")
+				}
+				continue
+			}
+			appendLine(value)
+		case "tbl":
+			var tbl docxTable
+			if err := dec.DecodeElement(&tbl, &open); err != nil {
+				return Document{}, fmt.Errorf("docx %s: %w", rel, err)
+			}
+			for _, row := range tbl.Rows {
+				cells := make([]string, 0, len(row.Cells))
+				for _, cell := range row.Cells {
+					parts := make([]string, 0, len(cell.Paragraphs))
+					for _, p := range cell.Paragraphs {
+						if v := paragraphText(p); v != "" {
+							parts = append(parts, v)
+						}
+					}
+					if len(parts) > 0 {
+						cells = append(cells, strings.Join(parts, " "))
+					}
+				}
+				if len(cells) == 0 {
+					continue
+				}
+				appendLine(strings.Join(cells, " | "))
+			}
+		}
 	}
 	flush()
 
@@ -127,6 +172,20 @@ func (DOCX) Parse(ctx context.Context, path, rel string) (Document, error) {
 		title = sections[0].Heading
 	}
 	return Document{Path: path, Rel: rel, Title: title, Meta: map[string]string{}, Sections: sections}, nil
+}
+
+// paragraphText joins the runs and the hyperlinks of a paragraph.
+func paragraphText(p docxParagraph) string {
+	var text strings.Builder
+	for _, r := range p.Runs {
+		text.WriteString(r.Text)
+	}
+	for _, link := range p.Links {
+		for _, r := range link.Runs {
+			text.WriteString(r.Text)
+		}
+	}
+	return strings.TrimSpace(text.String())
 }
 
 func headingFromStyle(style string) (int, string, bool) {
