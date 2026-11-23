@@ -209,6 +209,37 @@ func TestDefaultTimeoutIsNotTenMinutes(t *testing.T) {
 	}
 }
 
+// BUG-11: a docling that is down is not a docling that is slow. The
+// indexer needs to tell them apart to know whether the file can be
+// retried later.
+func TestConvertReportsAnUnreachableSidecar(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close() // nobody is listening anymore
+
+	_, err := New(url).Convert(context.Background(), tempPDF(t))
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable", err)
+	}
+}
+
+// BUG-11: a docling that does not answer within the budget is a timeout.
+func TestConvertReportsATimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL)
+	c.Timeout = 100 * time.Millisecond
+	c.HTTP.Timeout = 100 * time.Millisecond
+
+	_, err := c.Convert(context.Background(), tempPDF(t))
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want ErrTimeout", err)
+	}
+}
+
 func TestNewTrimsTrailingSlash(t *testing.T) {
 	if got := New("http://host:5001/").BaseURL; got != "http://host:5001" {
 		t.Fatalf("base URL = %q", got)
