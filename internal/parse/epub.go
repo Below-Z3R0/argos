@@ -42,22 +42,28 @@ func (EPUB) Parse(ctx context.Context, path, rel string) (Document, error) {
 	}
 
 	var sections []Section
+	var chapterTitle string
 	for _, name := range names {
 		f, err := zr.Open(name)
 		if err != nil {
 			return Document{}, err
 		}
-		chapter, err := sectionsFromHTML(f)
+		chapter, htmlTitle, err := sectionsFromHTML(f)
 		f.Close()
 		if err != nil {
 			return Document{}, fmt.Errorf("epub %s: %s: %w", rel, name, err)
 		}
 		sections = append(sections, chapter...)
+		if chapterTitle == "" {
+			chapterTitle = htmlTitle
+		}
 	}
 
 	title := strings.TrimSuffix(baseName(rel), extOf(rel))
 	if len(sections) > 0 && sections[0].Heading != "" {
 		title = sections[0].Heading
+	} else if chapterTitle != "" {
+		title = chapterTitle
 	}
 	return Document{Path: path, Rel: rel, Title: title, Meta: map[string]string{}, Sections: sections}, nil
 }

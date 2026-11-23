@@ -36,19 +36,22 @@ func TestBehaviourBOMDoesNotHideFrontmatter(t *testing.T) {
 	}
 }
 
-// BUG-04: the <title> of an HTML page is indexed as body text and the
-// document title falls back to the file name.
-func TestBehaviourHTMLTitleGoesToTheBody(t *testing.T) {
+// BUG-04 (fixed): the <title> of an HTML page is the title of the document
+// and it is not indexed as body text.
+func TestBehaviourHTMLTitleIsTheDocumentTitle(t *testing.T) {
 	body := `<html><head><title>EL TITULO</title></head><body><p>texto</p></body></html>`
 	doc, err := HTML{}.Parse(context.Background(), writeFile(t, "g.html", body), "g.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.Title != "g" {
-		t.Fatalf("title = %q, the <title> is used", doc.Title)
+	if doc.Title != "EL TITULO" {
+		t.Fatalf("title = %q, the <title> was not used", doc.Title)
 	}
-	if !strings.Contains(allBody(doc), "EL TITULO") {
-		t.Fatalf("the <title> should be in the body: %q", allBody(doc))
+	if strings.Contains(allBody(doc), "EL TITULO") {
+		t.Fatalf("the <title> is still in the body: %q", allBody(doc))
+	}
+	if !strings.Contains(allBody(doc), "texto") {
+		t.Fatalf("the body was lost: %q", allBody(doc))
 	}
 }
 
