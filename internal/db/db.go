@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -54,6 +56,49 @@ func (m *Manager) Get(name string) (Meta, error) {
 	return meta, nil
 }
 
+// baseInfo is a base directory under the root: its name, its metadata, and
+// the error that made it unreadable (nil when the metadata parsed).
+type baseInfo struct {
+	name string
+	meta Meta
+	err  error
+}
+
+// bases lists every base under the root, including the ones whose metadata
+// cannot be read.
+//
+// A directory with a meta.json is a base even when that file is corrupt: the
+// overlap rule cannot be built on a list that skips them, because a base we
+// cannot see is a base we cannot rule out. Directories without a meta.json
+// are not bases and are skipped, same as List does.
+func (m *Manager) bases() ([]baseInfo, error) {
+	entries, err := os.ReadDir(m.Root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []baseInfo
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		meta, err := m.Get(name)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // no meta.json: not a base
+			}
+			out = append(out, baseInfo{name: name, err: err})
+			continue
+		}
+		out = append(out, baseInfo{name: name, meta: meta})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out, nil
+}
+
 // List returns every base, sorted by name.
 func (m *Manager) List() ([]Meta, error) {
 	entries, err := os.ReadDir(m.Root)
@@ -96,19 +141,32 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 	if st, err := os.Stat(meta.Source); err != nil || !st.IsDir() {
 		return Meta{}, fmt.Errorf("db: source %s is not a directory", meta.Source)
 	}
-	// Two bases must not cover the same tree: indexing a folder twice wastes
-	// embeddings and makes search return duplicates.
-	existing, _ := m.List()
-	for _, other := range existing {
-		if allowSameSource && other.Source == meta.Source {
-			continue // generation of the same corpus
-		}
-		if within(meta.Source, other.Source) || within(other.Source, meta.Source) {
-			return Meta{}, fmt.Errorf("db: %s se superpone con la base %s (%s)", meta.Source, other.Name, other.Source)
-		}
-	}
 	if meta.Name == "" {
 		meta.Name = Slugify(filepath.Base(meta.Source))
+	}
+	// Two bases must not cover the same tree: indexing a folder twice wastes
+	// embeddings and makes search return duplicates.
+	//
+	// The comparison runs against every base, including the ones whose
+	// metadata is corrupt: a base we cannot read is a base we cannot rule
+	// out, and letting it through is how the same corpus gets indexed twice.
+	existing, err := m.bases()
+	if err != nil {
+		// The root itself could not be read: nothing to compare against.
+		// Historical behavior, tracked as a MEDIUM in bugs.md.
+		existing = nil
+	}
+	for _, other := range existing {
+		if other.err != nil {
+			return Meta{}, fmt.Errorf("db: no se puede validar la superposición: la base %s tiene el meta.json ilegible: %w",
+				other.name, other.err)
+		}
+		if allowSameSource && other.meta.Source == meta.Source {
+			continue // generation of the same corpus
+		}
+		if within(meta.Source, other.meta.Source) || within(other.meta.Source, meta.Source) {
+			return Meta{}, fmt.Errorf("db: %s se superpone con la base %s (%s)", meta.Source, other.meta.Name, other.meta.Source)
+		}
 	}
 	meta.Name = m.unique(meta.Name)
 	if meta.Collection == "" {
