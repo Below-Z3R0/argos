@@ -55,18 +55,22 @@ func TestBehaviourHTMLTitleIsTheDocumentTitle(t *testing.T) {
 	}
 }
 
-// BUG-05: nav and footer are not stripped, only script and style are.
-func TestBehaviourHTMLNavIsNotStripped(t *testing.T) {
+// BUG-05 (fixed): nav, header and footer are stripped with script and
+// style: the boilerplate of a site is noise inside the embedding.
+func TestBehaviourHTMLNavIsStripped(t *testing.T) {
 	body := `<html><body><nav>Menu</nav><h1>T</h1><footer>Pie</footer></body></html>`
 	doc, err := HTML{}.Parse(context.Background(), writeFile(t, "g.html", body), "g.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := allBody(doc)
-	for _, want := range []string{"Menu", "Pie"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("%q was stripped: the bug is fixed, update bugs.md", want)
+	for _, unwanted := range []string{"Menu", "Pie"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("%q reached the body: %q", unwanted, text)
 		}
+	}
+	if len(doc.Sections) != 1 || doc.Sections[0].Heading != "T" {
+		t.Fatalf("sections = %+v", doc.Sections)
 	}
 }
 
