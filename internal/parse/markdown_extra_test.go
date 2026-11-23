@@ -106,13 +106,18 @@ func TestMarkdownStringNormalizesCRLF(t *testing.T) {
 	}
 }
 
-func TestFrontmatterAfterBlankLineIsNotFrontmatter(t *testing.T) {
+// BUG-03: el frontmatter se detecta despues de una linea en blanco: el YAML
+// no puede quedar en el cuerpo, que contamina el embedding.
+func TestFrontmatterAfterBlankLineIsFrontmatter(t *testing.T) {
 	doc, err := Markdown{}.Parse(context.Background(), write(t, "\n---\ntitle: x\n---\n\ncuerpo\n"), "n.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(doc.Sections[0].Body(), "title: x") {
-		t.Fatalf("expected the block to stay in the body: %q", doc.Sections[0].Body())
+	if doc.Title != "x" {
+		t.Fatalf("title = %q, the frontmatter was not detected", doc.Title)
+	}
+	if strings.Contains(doc.Sections[0].Body(), "title: x") {
+		t.Fatalf("the frontmatter leaked into the body: %q", doc.Sections[0].Body())
 	}
 }
 

@@ -15,9 +15,9 @@ import (
 // They are named TestBehaviour* and not TestBug* on purpose: a bug that gets
 // fixed should turn its test red, which is the signal to update bugs.md.
 
-// BUG-03: a byte order mark before the frontmatter hides it, and the YAML
-// then lands in the body of the chunk.
-func TestBehaviourBOMHidesFrontmatter(t *testing.T) {
+// BUG-03 (fixed): a byte order mark before the frontmatter no longer hides
+// it: the YAML is parsed and does not land in the body of the chunk.
+func TestBehaviourBOMDoesNotHideFrontmatter(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "bom.md")
 	body := "\ufeff---\ntitle: Con BOM\n---\n\ncuerpo\n"
@@ -28,11 +28,11 @@ func TestBehaviourBOMHidesFrontmatter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.Title == "Con BOM" {
-		t.Fatal("the frontmatter was detected: the bug is fixed, update bugs.md")
+	if doc.Title != "Con BOM" {
+		t.Fatalf("title = %q, the frontmatter was not detected", doc.Title)
 	}
-	if !strings.Contains(doc.Sections[0].Body(), "title: Con BOM") {
-		t.Fatalf("expected the YAML to stay in the body: %q", doc.Sections[0].Body())
+	if strings.Contains(doc.Sections[0].Body(), "title: Con BOM") {
+		t.Fatalf("the YAML leaked into the body: %q", doc.Sections[0].Body())
 	}
 }
 
