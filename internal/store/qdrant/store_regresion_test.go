@@ -64,9 +64,9 @@ func startNamedVectorStore(t *testing.T, vectorName string) *Store {
 // its vector "text" as ErrCollectionNotFound. The sentinel promises "the
 // collection is not there", so a caller cannot tell the two apart.
 //
-// When the bug is fixed this test must assert that the error is NOT
+// Fixed: the collection exists, so the error is ErrCollectionSchema and NOT
 // ErrCollectionNotFound.
-func TestCollectionDimExistingCollectionWithOtherVectorNameIsNotFound(t *testing.T) {
+func TestCollectionDimExistingCollectionWithOtherVectorNameIsNotCollectionNotFound(t *testing.T) {
 	s := startNamedVectorStore(t, "text")
 
 	dim, err := s.CollectionDim(context.Background(), "argos_exists")
@@ -74,8 +74,14 @@ func TestCollectionDimExistingCollectionWithOtherVectorNameIsNotFound(t *testing
 	if dim != 0 {
 		t.Errorf("dim = %d, want 0 alongside the error", dim)
 	}
-	if !errors.Is(err, ErrCollectionNotFound) {
-		t.Fatalf("the bug is gone: err = %v, want it to still be ErrCollectionNotFound", err)
+	if err == nil {
+		t.Fatal("CollectionDim accepted a collection without a dense vector, want an error")
+	}
+	if errors.Is(err, ErrCollectionNotFound) {
+		t.Fatalf("err = %v, want it NOT to be ErrCollectionNotFound: the collection exists", err)
+	}
+	if !errors.Is(err, ErrCollectionSchema) {
+		t.Errorf("err = %v, want it to be ErrCollectionSchema", err)
 	}
 	if !strings.Contains(err.Error(), "no dense vector") {
 		t.Errorf("error does not mention the vector name: %v", err)
