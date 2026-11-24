@@ -153,7 +153,15 @@ func (s Splitter) pack(prefix, body string) []string {
 		n := s.Counter(piece)
 		if used > 0 && used+n > budget {
 			flush()
-			current = overlapTail(current, s.Overlap, s.Counter)
+			// El overlap es texto repetido: tiene que entrar en el presupuesto
+			// del chunk que lo recibe, junto a la pieza que provoco el flush.
+			// Sin esto el chunk mide overlap + pieza y pasa MaxTokens (B-11).
+			room := budget - n
+			overlap := s.Overlap
+			if overlap > room {
+				overlap = room
+			}
+			current = overlapTail(current, overlap, s.Counter)
 			used = 0
 			for _, p := range current {
 				used += s.Counter(p)
