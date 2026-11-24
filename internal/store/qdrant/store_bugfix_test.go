@@ -145,3 +145,49 @@ func TestEnsureCollectionRejectsASparseVectorWithoutIDF(t *testing.T) {
 		t.Errorf("the error does not name the modifier: %v", err)
 	}
 }
+
+// BUG-M8 (MEDIUM): the in-process fake stored any point id, while the real
+// Qdrant parses it as a UUID and answers InvalidArgument when it cannot.
+// The contract tests used ids like "id-1" that no production upsert could
+// ever store, so the whole suite passed green with ids the server rejects.
+//
+// Fix: the fake rejects the ids the server rejects.
+func TestTheFakeRejectsThePointIDsTheServerRejects(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_test", 512, true)
+
+	err := s.Upsert(ctx, "argos_test", []Point{{
+		ID:      "id-1",
+		Vector:  []float32{0.1},
+		Payload: map[string]any{"path": "a.md"},
+	}})
+	if err == nil {
+		t.Fatal("the fake accepted a point id the server rejects, want an error")
+	}
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("the error is not InvalidArgument: %v", err)
+	}
+	if !strings.Contains(err.Error(), "id-1") {
+		t.Errorf("the error does not name the id: %v", err)
+	}
+}
+
+// BUG-M8b: the ids the production pipeline produces are UUIDs, and those
+// the fake accepts.
+func TestTheFakeAcceptsUUIDPointIDs(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_test", 512, true)
+
+	id := "11111111-1111-1111-1111-111111111111"
+	if err := s.Upsert(ctx, "argos_test", []Point{{
+		ID:     id,
+		Vector: []float32{0.1},
+	}}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	if got := f.pointCount("argos_test"); got != 1 {
+		t.Errorf("got %d points, want 1", got)
+	}
+}

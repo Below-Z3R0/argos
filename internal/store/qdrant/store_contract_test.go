@@ -3,7 +3,7 @@ package qdrant
 import (
 	"context"
 	"errors"
-	"strconv"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -221,8 +221,8 @@ func TestUpsertWritesPointsAndPayload(t *testing.T) {
 	f.seed("argos_test", 512, true)
 
 	points := []Point{
-		{ID: "id-1", Vector: []float32{0.1, 0.2}, Payload: map[string]any{"path": "a.md", "tokens": 42}},
-		{ID: "id-2", Vector: []float32{0.3, 0.4}, SparseIndices: []uint32{7}, SparseValues: []float32{1}},
+		{ID: "11111111-1111-1111-1111-111111111111", Vector: []float32{0.1, 0.2}, Payload: map[string]any{"path": "a.md", "tokens": 42}},
+		{ID: "22222222-2222-2222-2222-222222222222", Vector: []float32{0.3, 0.4}, SparseIndices: []uint32{7}, SparseValues: []float32{1}},
 	}
 	if err := s.Upsert(ctx, "argos_test", points); err != nil {
 		t.Fatalf("Upsert: %v", err)
@@ -231,7 +231,7 @@ func TestUpsertWritesPointsAndPayload(t *testing.T) {
 	if len(c.points) != 2 {
 		t.Fatalf("got %d points, want 2", len(c.points))
 	}
-	p1 := c.points["id-1"]
+	p1 := c.points["11111111-1111-1111-1111-111111111111"]
 	if p1 == nil {
 		t.Fatal("id-1 was not stored")
 	}
@@ -241,7 +241,7 @@ func TestUpsertWritesPointsAndPayload(t *testing.T) {
 	if got := p1.GetPayload()["tokens"].GetIntegerValue(); got != 42 {
 		t.Errorf("payload tokens = %d, want 42", got)
 	}
-	p2 := c.points["id-2"]
+	p2 := c.points["22222222-2222-2222-2222-222222222222"]
 	if p2 == nil {
 		t.Fatal("id-2 was not stored")
 	}
@@ -372,7 +372,7 @@ func TestSearchReturnsHitsWithPayload(t *testing.T) {
 	ctx := context.Background()
 	f.seed("argos_test", 512, true)
 	f.queryHits = []*qdrant.ScoredPoint{
-		{Id: qdrant.NewID("id-1"), Score: 0.91, Payload: qdrant.NewValueMap(map[string]any{"path": "a.md"})},
+		{Id: qdrant.NewID("11111111-1111-1111-1111-111111111111"), Score: 0.91, Payload: qdrant.NewValueMap(map[string]any{"path": "a.md"})},
 	}
 
 	hits, err := s.Search(ctx, "argos_test", []float32{0.1}, 5, nil)
@@ -382,7 +382,7 @@ func TestSearchReturnsHitsWithPayload(t *testing.T) {
 	if len(hits) != 1 {
 		t.Fatalf("got %d hits, want 1", len(hits))
 	}
-	if hits[0].ID != "id-1" {
+	if hits[0].ID != "11111111-1111-1111-1111-111111111111" {
 		t.Errorf("hit id = %q, want id-1", hits[0].ID)
 	}
 	if hits[0].Score != 0.91 {
@@ -399,7 +399,11 @@ func TestDeleteByPayloadContract(t *testing.T) {
 	s, f := startFake(t)
 	ctx := context.Background()
 	f.seed("argos_test", 512, true)
-	for i, h := range []string{"a", "b", "c"} {
+	for i, h := range []string{
+		"aaaaaaaa-1111-1111-1111-111111111111",
+		"bbbbbbbb-2222-2222-2222-222222222222",
+		"cccccccc-3333-3333-3333-333333333333",
+	} {
 		p := Point{ID: h, Vector: []float32{0.1}, Payload: map[string]any{"file_hash": h}}
 		if i != 2 {
 			p.Payload["file_hash"] = "other"
@@ -415,7 +419,7 @@ func TestDeleteByPayloadContract(t *testing.T) {
 	if len(c.points) != 1 {
 		t.Fatalf("got %d points, want 1", len(c.points))
 	}
-	if _, ok := c.points["c"]; !ok {
+	if _, ok := c.points["cccccccc-3333-3333-3333-333333333333"]; !ok {
 		t.Error("the point that did not match was deleted")
 	}
 }
@@ -426,19 +430,19 @@ func TestDeleteByIDs(t *testing.T) {
 	s, f := startFake(t)
 	ctx := context.Background()
 	f.seed("argos_test", 512, true)
-	for _, id := range []string{"id-1", "id-2", "id-3"} {
+	for _, id := range []string{"11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333"} {
 		if err := s.Upsert(ctx, "argos_test", []Point{{ID: id, Vector: []float32{0.1}}}); err != nil {
 			t.Fatalf("Upsert: %v", err)
 		}
 	}
-	if err := s.DeleteByIDs(ctx, "argos_test", []string{"id-1", "id-3"}); err != nil {
+	if err := s.DeleteByIDs(ctx, "argos_test", []string{"11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333"}); err != nil {
 		t.Fatalf("DeleteByIDs: %v", err)
 	}
 	c := mustCollection(t, f, "argos_test")
 	if len(c.points) != 1 {
 		t.Fatalf("got %d points, want 1", len(c.points))
 	}
-	if _, ok := c.points["id-2"]; !ok {
+	if _, ok := c.points["22222222-2222-2222-2222-222222222222"]; !ok {
 		t.Error("the point that was not listed was deleted")
 	}
 }
@@ -467,7 +471,7 @@ func TestDeleteByIDsChunksLargeLists(t *testing.T) {
 
 	ids := make([]string, 600)
 	for i := range ids {
-		ids[i] = "id-" + strconv.Itoa(i)
+		ids[i] = fmt.Sprintf("%08x-1111-1111-1111-111111111111", i)
 	}
 	if err := s.DeleteByIDs(ctx, "argos_test", ids); err != nil {
 		t.Fatalf("DeleteByIDs: %v", err)
@@ -483,7 +487,7 @@ func TestCountAppliesTheFilter(t *testing.T) {
 	s, f := startFake(t)
 	ctx := context.Background()
 	f.seed("argos_test", 512, true)
-	for _, id := range []string{"id-1", "id-2"} {
+	for _, id := range []string{"11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"} {
 		if err := s.Upsert(ctx, "argos_test", []Point{{ID: id, Vector: []float32{0.1}, Payload: map[string]any{"lang": "es"}}}); err != nil {
 			t.Fatalf("Upsert: %v", err)
 		}
