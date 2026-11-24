@@ -171,7 +171,7 @@ for _, st := range all {
         continue
     }
     // borra por id de chunk; si la entrada no tiene ids (es de una versión
-    // vieja), cae a DeleteByPayload por file_hash
+    // vieja), cae a DeleteByPayload por path
 ```
 
 El borrado es **por id de chunk**, no por `file_hash`: el manifiesto guarda el `ChunkRef.ID` de
@@ -183,6 +183,22 @@ El detalle está en `bugs.md`.
 El prune borra en dos pasos, y el orden importa: primero el store, después `manifest.Delete` (el
 estado local). Si el primero falla, el archivo sigue en el manifiesto y se reintenta en la
 próxima corrida.
+
+La entrada vieja (sin ids de chunk) se borra por **`path`**, no por `file_hash`: el hash es el
+del *contenido*, así que dos archivos con el mismo contenido comparten valor y podar uno se
+llevaba los puntos del otro (BUG-8). `path` es único por archivo.
+
+### Lo que la corrida deja a medias
+
+Una corrida **no** es transaccional: cada archivo se aplica por separado y un error no detiene
+los demás. Para que un archivo fallido no deje basura en el índice, el pipeline hace dos cosas:
+
+- **El upsert que falla a mitad se revierte.** El upsert va por lotes: si el segundo falla, el
+  primero ya escribió puntos cuyos ids no están en ninguna entrada del manifiesto. Esos puntos no
+  los puede borrar el prune nunca, así que el contenido del archivo sobreviviría al archivo.
+  `rollbackUntracked` los borra y deja el store como estaba.
+- **El prune no toca lo que falló.** El prune compara el manifiesto contra la lista de archivos
+  que recibió, así que un archivo que falló sigue en esa lista: el prune no lo borra.
 
 **Ojo:** `present` es la lista que recibió `Run`, no el disco. Por eso el prune sólo es válido
 cuando esa lista es el corpus entero. `Options.Partial` lo dice: cuando está en `true`, el prune

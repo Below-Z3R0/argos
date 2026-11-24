@@ -187,6 +187,8 @@ afirman el comportamiento correcto.
 | `TestEmptyFileReportsTheManifestPutError` | **BUG-14 (MEDIUM, arreglado)**: la ruta de archivo vacío **propaga** el error del `manifest.Put` (`_ =` → `if err := ...; err != nil`): `Stats.Errors` lista `a.md` y el manifiesto sigue con los chunks que ya no existen (el `Put` falló). |
 | `TestEmptiedFileIsReportedAsUpdated` | **BUG-15 (LOW, arreglado)**: vaciar un archivo se reporta como `updated` (`Updated: 1, Skipped: 0`), no como "sin cambios", aunque sus puntos se acabaron de borrar. |
 | `TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` | **BUG-16 (MEDIUM, arreglado)**: un archivo cuyo contenido cambió pero conserva el `mtime` y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo) **se reindexa**: el índice deja de llevar el texto viejo. |
+| `TestAFailedUpsertLeavesNoUntrackedPoints` | **BUG-8 (MEDIUM, arreglado)**: un upsert que falla a mitad se revierte — el store queda como antes, sin puntos cuyos ids no están en el manifiesto (esos puntos no los puede borrar el prune nunca). |
+| `TestPruneOfALegacyEntryDoesNotTakeThePointsOfASibling` | **BUG-8 (MEDIUM, arreglado)**: el prune de una entrada del manifiesto sin ids de chunk borra por `path`, no por `file_hash` — el hermano con el mismo contenido conserva sus puntos. |
 
 ## 2 ter. El indexado parcial (`ingest_partial_test.go`)
 

@@ -219,6 +219,7 @@ De paso, la acción devuelta debería ser `"updated"` (o una acción nueva tipo 
 ## BUG-8 — El prune borra antes de que el upsert termine para archivos con el mismo hash
 
 **Severidad:** MEDIUM
+**Estado:** ✅ **arreglado** — commit `fix(ingest): la corrida fallida no deja puntos sin rastrear (BUG-8)`
 **Dónde:** `internal/ingest/ingest.go:322-343` (`prune`) y `ingest.go:265-269` (`DeleteByIDs`)
 
 ### Qué se rompe
@@ -245,9 +246,19 @@ automática. Hay que tocar el archivo o correr `--full`.
 
 ### Cómo se verifica
 
-No hay test que lo dispare de forma aislada (haría falta un store que mezclase un prune exitoso
-con un upsert fallido para el mismo archivo, lo que BUG-5 ya impide). Se documenta por lectura
-del orden de `Run`: `indexFile` (que hace el upsert) para todos los archivos, y `prune` después.
+`TestAFailedUpsertLeavesNoUntrackedPoints` (`ingest_prune_test.go`):
+
+1. Se indexa el fixture: `a.md` tiene puntos y una entrada en el manifiesto.
+2. El contenido de `a.md` cambia entero y la corrida usa `BatchSize: 1`, así que cada chunk es
+   un lote.
+3. El store falla el **segundo** lote (`stubStore.failUpsertAfter`): el primero ya escribió.
+4. El test verifica que el store quedó **igual que antes**: ningún punto del texto nuevo, los
+   mismos puntos de `a.md` que había, y el manifiesto con el hash viejo.
+
+`TestPruneOfALegacyEntryDoesNotTakeThePointsOfASibling` (`ingest_prune_test.go`) cubre el otro
+lado: una entrada del manifiesto **sin ids de chunk** (de una versión vieja) no puede borrarse por
+id, así que el prune cae a `DeleteByPayload`. El test verifica que esa entrada se borra **por
+`path`** y que el hermano con el **mismo contenido** conserva sus puntos.
 
 ### Qué se espera
 
@@ -261,6 +272,29 @@ falló (ya es el caso: el error sale antes del `Put`, `ingest.go:257-259`), y qu
 borre entradas del manifiesto que **no** están en `present` **y** cuyo `file_hash` no fue escrito
 en esta corrida. Como el `Put` no se ejecutó, la entrada vieja sigue en el manifiesto con el
 hash viejo — y el prune la borraría igual. Por eso hace falta la lista explícita de errores.
+
+### El arreglo (aplicado)
+
+Dos.defectos distintos, ambos con test:
+
+**1. El prune de una entrada vieja borraba por hash de contenido.** El prune borra por id de
+chunk; una entrada escrita antes de que el manifiesto guardara los ids no tiene ids, así que
+caía a `DeleteByPayload` por **`file_hash`**. El hash es el del *contenido*: dos archivos con el
+mismo contenido lo comparten, así que podar uno se llevaba los puntos del otro. Ahora cae a
+`DeleteByPayload` por **`path`**, que es único por archivo. (El `path` ya está indexado como
+keyword en `internal/store/qdrant`.)
+
+**2. Un upsert que falla a mitad dejaba puntos que nadie podía borrar.** El upsert va por lotes:
+si el segundo falla, el primero ya escribió puntos. Esos ids no están en ninguna entrada del
+manifiesto (el `Put` no se ejecutó), así que el prune — que borra por los ids del manifiesto —
+nunca los alcanza: el contenido de un archivo sobreviviría al archivo. `rollbackUntracked` los
+borra al detectar el fallo del upsert y deja el store como estaba.
+
+Lo que **no** cambia: `Run` sigue acumulando los errores por archivo y sigue con los demás. Una
+corrida con 500 archivos buenos y 1 malo es un buen día. Lo que se arregla es que el archivo
+malo no deja basura: ni puntos sin rastrear, ni un hermano sin puntos.
+
+Efecto colateral: un upsert fallido cuesta un `DeleteByIDs` extra.
 
 ---
 
@@ -855,7 +889,7 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-5 | HIGH | `ingest.go:333` | ✅ arreglado: el prune borra por `file_hash`: dos archivos con contenido idéntico se pisan y uno desaparece del índice |
 | BUG-6 | HIGH | `ingest.go:215` | ✅ arreglado: cambiar de modelo re-embebe los chunks (antes: el manifiesto declaraba el modelo nuevo, los vectores eran del viejo) |
 | BUG-7 | MEDIUM | `ingest.go:189-195` | ✅ arreglado: vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
-| BUG-8 | MEDIUM | `ingest.go:322-343` | el prune borra archivos cuyo upsert falló: una corrida fallida deja el índice peor |
+| BUG-8 | MEDIUM | `ingest.go:322-343` | ✅ arreglado: la corrida fallida dejaba puntos sin rastrear (el upsert a medias no se revertía) y el prune de una entrada vieja borraba por hash de contenido, llevándose los puntos del hermano con el mismo contenido |
 | BUG-9 | LOW | `ingest.go:89-91` | `resources.batch` no controla el lote de upsert: `argosctl index` manda un `64` hardcodeado |
 | BUG-10 | LOW | `ingest.go:284-286` | un `manifest.Put` fallido deja el archivo indexado sin estado (se recupera en la corrida siguiente) |
 | BUG-11 | LOW | `ingest.go:116-120` | la corrida no es transaccional: el prune no sabe qué archivos fallaron |
