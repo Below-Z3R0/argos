@@ -207,7 +207,11 @@ quitar el encabezado del chunk que se va a fusionar (o usar solo el primero).
 
 ## B-13 — Los separadores `\n\n` entre piezas no están en el presupuesto
 
-**Severidad:** media · **Archivo:** `chunk.go:131` (presupuesto),
+**Estado:** ✅ **ARREGLADO** (2026-11-24) · **Test (invertido):**
+`TestSeparatorsAreBudgeted` · **Arreglo:** el presupuesto se lleva la cuenta
+como el costo del texto **unido**: cada separador `\n\n` entre piezas suma
+(`sep = Counter("\n\n")`), tanto en el `used` del chunk como en el overlap que
+se reinyecta. · **Severidad:** media · **Archivo:** `chunk.go:131` (presupuesto),
 `chunk.go:149` (unión de piezas), `chunk.go:158-160` (`used` recalculado)
 
 El presupuesto se calcula como `MaxTokens - Counter(prefix + "\n\n")`: se

@@ -95,10 +95,9 @@ func TestCharacterization_MergedChunkExceedsMaxTokens(t *testing.T) {
 	}
 }
 
-// B-13: los separadores "\n\n" entre piezas no estan en el presupuesto: el
-// presupuesto es la suma de los conteos por pieza, y el texto real lleva los
-// separadores encima.
-func TestCharacterization_SeparatorsAreNotBudgeted(t *testing.T) {
+// B-13: los separadores "\n\n" entre piezas cuentan contra el presupuesto:
+// el presupuesto es el del texto unido, no la suma de los conteos por pieza.
+func TestSeparatorsAreBudgeted(t *testing.T) {
 	runes := func(t string) int { return len([]rune(t)) }
 	body := strings.Repeat(repWords(5)+"\n\n", 10)
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
@@ -109,12 +108,18 @@ func TestCharacterization_SeparatorsAreNotBudgeted(t *testing.T) {
 	if len(chunks) == 0 {
 		t.Fatal("expected chunks")
 	}
-	if chunks[0].Tokens <= 60 {
-		t.Fatalf("expected the separators to push the chunk over MaxTokens, got %d tokens",
-			chunks[0].Tokens)
+	for i, c := range chunks {
+		if c.Tokens > 60 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 60", i, c.Tokens)
+		}
 	}
-	if chunks[0].Tokens != 67 {
-		t.Fatalf("tokens = %d, want 67", chunks[0].Tokens)
+	// Los diez parrafos entran: ningun texto se pierde por el recorte.
+	var words int
+	for _, c := range chunks {
+		words += strings.Count(c.Text, "w")
+	}
+	if words != 50 {
+		t.Fatalf("words = %d, want 50", words)
 	}
 }
 

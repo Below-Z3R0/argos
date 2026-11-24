@@ -160,6 +160,9 @@ func (s Splitter) pack(prefix, body string) []string {
 		budget = s.MaxTokens
 	}
 	pieces := splitPieces(body, budget, s.Counter)
+	// Las piezas se unen con "\n\n": el separador tambien es texto del
+	// chunk y cuenta contra el presupuesto (bugs.md B-13).
+	sep := s.Counter("\n\n")
 
 	var out []string
 	var current []string
@@ -173,21 +176,27 @@ func (s Splitter) pack(prefix, body string) []string {
 
 	for _, piece := range pieces {
 		n := s.Counter(piece)
-		if used > 0 && used+n > budget {
+		if len(current) > 0 && used+sep+n > budget {
 			flush()
 			// El overlap es texto repetido: tiene que entrar en el presupuesto
 			// del chunk que lo recibe, junto a la pieza que provoco el flush.
 			// Sin esto el chunk mide overlap + pieza y pasa MaxTokens (B-11).
-			room := budget - n
+			room := budget - sep - n
 			overlap := s.Overlap
 			if overlap > room {
 				overlap = room
 			}
-			current = overlapTail(current, overlap, s.Counter)
+			current = overlapTail(current, overlap, sep, s.Counter)
 			used = 0
-			for _, p := range current {
+			for i, p := range current {
+				if i > 0 {
+					used += sep
+				}
 				used += s.Counter(p)
 			}
+		}
+		if len(current) > 0 {
+			used += sep
 		}
 		current = append(current, piece)
 		used += n
@@ -196,19 +205,23 @@ func (s Splitter) pack(prefix, body string) []string {
 	return out
 }
 
-// overlapTail keeps the last pieces whose total fits in the overlap budget.
-func overlapTail(pieces []string, budget int, count Counter) []string {
+// overlapTail keeps the last pieces whose joined text fits in the overlap
+// budget. The pieces are joined with "\n\n", so the separators count too.
+func overlapTail(pieces []string, budget, sep int, count Counter) []string {
 	if budget <= 0 {
 		return nil
 	}
 	total := 0
 	start := len(pieces)
 	for i := len(pieces) - 1; i >= 0; i-- {
-		n := count(pieces[i])
-		if total+n > budget {
+		add := count(pieces[i])
+		if start < len(pieces) {
+			add += sep
+		}
+		if total+add > budget {
 			break
 		}
-		total += n
+		total += add
 		start = i
 	}
 	if start == len(pieces) {
