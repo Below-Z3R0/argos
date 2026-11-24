@@ -238,6 +238,12 @@ func (m *Manager) Remove(name string) error {
 
 // within reports whether child is parent or lives under it.
 func within(child, parent string) bool {
+	// An empty path is not a directory: it contains nothing and is not
+	// contained by anything. Without this guard a base whose meta.json has
+	// "source": "" would look like the ancestor of every path on disk.
+	if child == "" || parent == "" {
+		return false
+	}
 	if child == parent {
 		return true
 	}
