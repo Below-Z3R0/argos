@@ -728,20 +728,41 @@ func TestUnknownRouteIs404(t *testing.T) {
 	}
 }
 
-// TestSearchIgnoresTrailingGarbage pins the current behavior: the decoder
-// reads one JSON value and never looks at what follows, so
-// `{"query":"x"} <basura>` is accepted with 200. See bugs.md, BUG-006.
-func TestSearchIgnoresTrailingGarbage(t *testing.T) {
-	eng := &stubEngine{}
-	srv := httptest.NewServer(New(eng).Handler())
-	defer srv.Close()
-
-	resp := post(t, srv, "/v1/search", `{"query":"hola"} basura que no es json`)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status %d, want 200 (trailing data is not validated)", resp.StatusCode)
+// TestSearchRejectsTrailingGarbage pins the fix for BUG-006. The assertion of
+// the old test is inverted: the decoder read ONE JSON value and never looked
+// at what followed, so `{"query":"x"} <basura>` was accepted with 200 and the
+// garbage was dropped on the floor. Now the body has to be exactly one JSON
+// value: trailing data is a 400 and the engine is never called.
+func TestSearchRejectsTrailingGarbage(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"trailing garbage", `{"query":"hola"} basura que no es json`},
+		{"trailing json object", `{"query":"hola"} {"query":"otro"}`},
+		{"trailing number", `{"query":"hola"} 42`},
+		{"trailing whitespace is fine", `{"query":"hola"}   `},
 	}
-	if eng.lastReq.Query != "hola" {
-		t.Fatalf("query %q", eng.lastReq.Query)
+	for _, tc := range cases {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+
+		resp := post(t, srv, "/v1/search", tc.body)
+		want := http.StatusBadRequest
+		if tc.name == "trailing whitespace is fine" {
+			want = http.StatusOK
+		}
+		if resp.StatusCode != want {
+			t.Fatalf("%s: status %d, want %d", tc.name, resp.StatusCode, want)
+		}
+		if want == http.StatusBadRequest {
+			if eng.searchCalls != 0 {
+				t.Fatalf("%s: engine called %d times, want 0", tc.name, eng.searchCalls)
+			}
+		} else if eng.lastReq.Query != "hola" {
+			t.Fatalf("%s: query %q", tc.name, eng.lastReq.Query)
+		}
+		srv.Close()
 	}
 }
 

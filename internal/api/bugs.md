@@ -219,19 +219,59 @@ BUG-001.
 ## BUG-006 — El decoder acepta basura después del primer valor JSON
 
 **Severidad:** LOW
-**Archivo:** `server.go:59`
-**Estado:** verificado — `TestSearchIgnoresTrailingGarbage`
+**Archivo:** `server.go` — helper `decodeJSON`
+**Estado:** ✅ **arreglado** — `decodeJSON` exige que el body sea **exactamente un
+valor JSON**: después del primer `Decode` hace un segundo y tiene que dar `io.EOF`.
+Si no, es 400. Test: `TestSearchRejectsTrailingGarbage` (4 casos) — el test viejo
+`TestSearchIgnoresTrailingGarbage` **afirmaba el bug**: se invirtió la aserción, no
+se borró.
 
-**Qué se rompe.** `json.Decoder.Decode` lee **un** valor JSON y deja el resto del
-stream sin mirar. `{"query":"hola"} esto no es json` se procesa con 200 y la basura
-se ignora silenciosamente.
+**Qué se rompía.** `json.Decoder.Decode` leía **un** valor JSON y dejaba el resto del
+stream sin mirar. `{"query":"hola"} esto no es json` se procesaba con 200 y la basura
+se ignoraba silenciosamente.
 
-**Por qué importa.** Bajo, pero es la clase de cosa que después se convierte en
+**Por qué importaba.** Bajo, pero es la clase de cosa que después se convierte en
 "aceptamos requests duplicados" o "el body tenía dos objetos y el segundo se
-perdió". El `decoder.More()` / segundo `Decode` contra `io.EOF` lo detectaría.
+perdió".
 
-**Refactor sugerido.** Después del primer `Decode`, un `dec.Decode(&struct{}{})` debe
-devolver `io.EOF`; si no, es 400.
+**Arreglo (aplicado).** `decodeJSON(w, r, limit, v)` encapsula el patrón:
+
+```go
+dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+if err := dec.Decode(v); err != nil {
+    return err
+}
+var extra json.RawMessage
+err := dec.Decode(&extra)
+switch {
+case errors.Is(err, io.EOF):
+    return nil        // un valor y nada más: es el caso normal
+case err != nil:
+    return err        // la basura no es JSON
+default:
+    return errTrailingJSON  // hay un segundo valor JSON
+}
+```
+
+Aplica a `/v1/search` (1 MiB) y a `/v1/models/*` (64 KiB), que compartían el mismo
+patrón. **El espacio en blanco al final sí se acepta**: el segundo `Decode` se come
+los espacios y recién ahí da `io.EOF`.
+
+**Contrato: antes / después.**
+
+| body | antes | después |
+|---|---|---|
+| `{"query":"hola"}` | 200 | 200 (sin cambio) |
+| `{"query":"hola"}` + espacios | 200 | 200 (sin cambio) |
+| `{"query":"hola"} basura` | **200** (basura ignorada) | **400** `JSON inválido: ...` |
+| `{"query":"hola"} {"query":"otro"}` | **200** (el segundo se perdía) | **400** `JSON inválido: el cuerpo tiene más de un valor JSON` |
+| `{"query":"hola"} 42` | **200** | **400** |
+
+**Quién lo ve.** `argosctl` y el tool MCP mandan **un** objeto JSON construido con
+`json.Marshal` (`cmd/argosctl/main.go:2206`, `internal/mcp/daemon/client.go:48`):
+no hay trailing data, así que no cambian. El que podría mandarla es un cliente a
+mano con `curl -d '...'`; para ese, un 400 honesto es mejor que un 200 que se
+come la mitad del body.
 
 ---
 

@@ -37,6 +37,9 @@ Decodifica `service.SearchRequest`. Los campos que existen:
 El resto se reenvía al motor tal cual; la validación de dominio (`mode`, `rerank`, `k`)
 es del motor, y vuelve como `ErrInvalidRequest` → 400.
 
+El body tiene que ser **exactamente un valor JSON**: si viene algo más después
+(basura o un segundo objeto), la respuesta es **400**.
+
 La respuesta es `service.SearchResponse`: `query`, `db`, `collection`, `model`, `mode`,
 `elapsed_ms`, `hits[]`, `warnings[]`. Cada hit lleva `db`, `path`, `heading`, `text`,
 `score`, `tokens`, `chunk_index`.
