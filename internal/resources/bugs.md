@@ -712,6 +712,10 @@ puedo medir el uso".
 
 ## BUG-14 — MEDIUM — El cgroup descuenta page cache reclamable que la ruta del host cuenta como disponible: las dos ramas miden cosas distintas
 
+**Estado:** ✅ **arreglado** — la cache reclamable del cgroup se vuelve a sumar (desde `memory.stat`,
+que vive al lado del archivo de límite), así que las dos ramas contestan la misma pregunta: cuánta
+memoria se puede entregar sin ir a swap. El tmpfs (`shmem`) se resta: es cache por nombre pero el
+kernel no puede tirarla sin swapearla.
 **Archivo:** `internal/resources/detect.go:120-129`
 
 `memory.current` **incluye** la page cache file-backed, que el kernel puede
@@ -742,9 +746,32 @@ El módulo dice 466 MB cuando en realidad hay ~1,4 GB asignables.
 entrarían, y el número se mueve según el cache de página, así que el mismo
 modelo a veces carga y a veces no.
 
-**Arreglo:** comparar la misma magnitud. Del lado del cgroup, la magnitud
-análoga a `MemAvailable` es `memory.current` **menos** lo reclamable, o
-usar `memory.high`/`memory.max` con la semántica de "puede asignar todavía".
+**Arreglo (aplicado):** `reclaimableBytes` lee `memory.stat` (el archivo que
+vive **al lado** del de límite) y devuelve la page cache reclamable: en v2 la
+clave `file` menos `shmem`, en v1 la clave `cache`. Esa cifra se suma al
+`free` del cgroup, así que las dos ramas miden lo mismo.
+
+El tmpfs se resta a propósito: `shmem` es page cache por nombre, pero el
+kernel **no puede tirarla** sin swapearla, así que no es memoria que se pueda
+entregar. Contarla como disponible sería optimismar en el lado peligroso.
+
+Si `memory.stat` no se puede leer, la respuesta es 0 y la rama del cgroup
+**sigue siendo conservadora**: el módulo no inventa memoria.
+
+**Aserciones:** la de `TestRegresionCgroupCountsPageCacheAsUsed` se
+**invirtió** — el valor esperado pasó de 466 MB (la cache contada como usada)
+a **1143 MB** (la cache contada como disponible). Dos tests nuevos fijan los
+bordes: `TestRegresionCgroupWithoutMemoryStatStaysConservative` (sin
+`memory.stat` el módulo sigue siendo conservador: 466 MB) y
+`TestRegresionCgroupSubtractsShmemFromReclaimable` (el tmpfs no cuenta).
+
+RED verificado: con el código viejo los dos tests dan `availableRAMMB = 466
+MB`.
+
+**Lo que se pierde:** la cifra es una **estimación** de lo que el kernel
+puede reclamar, no una promesa. Bajo presión de memoria el reclaim puede
+fallar y el OOM killer puede actuar igual. La alternativa —contar la cache
+como usada— es la que ya existía y produce el "RAM insuficiente" falso.
 
 ---
 

@@ -106,15 +106,18 @@ func TestRegresionUnreadableUsageFallsBackToTheHost(t *testing.T) {
 }
 
 // TestRegresionCgroupCountsPageCacheAsUsed pins BUG-14 (MEDIUM): the cgroup
-// branch subtracts memory.current, which includes reclaimable file-backed
+// branch subtracted memory.current, which includes reclaimable file-backed
 // page cache, while the host branch (MemAvailable) counts that same cache as
-// available. The two branches measure different things and the module keeps
-// the smaller one, so the cgroup branch wins and the number is pessimistic.
+// available. The two branches measured different things and the module kept
+// the smaller one, so the cgroup branch won and the number was pessimistic.
 //
 // The figures are the ones measured on this machine: anon 630 MiB, file 678
 // MiB, kernel 209 MiB out of a 1.55 GiB memory.current.
 //
-// When BUG-14 is fixed, this test must change.
+// Closed: the reclaimable page cache is added back (from memory.stat, next
+// to the limit file), so both branches answer the same question. The
+// assertion was inverted: the expected value went from 466 MB (the cache
+// counted as used) to 1144 MB (the cache counted as available).
 func TestRegresionCgroupCountsPageCacheAsUsed(t *testing.T) {
 	dir := t.TempDir()
 	meminfo := write(t, dir, "meminfo", "MemTotal: 7623000 kB\nMemAvailable: 3085000 kB\n")
@@ -122,9 +125,49 @@ func TestRegresionCgroupCountsPageCacheAsUsed(t *testing.T) {
 	cgCur := write(t, dir, "memory.current", "1659469824\n") // 1.55 GiB, 678 MiB de ellos cache
 	missing := filepath.Join(dir, "nope")
 
-	// 2048 - 1582 = 466 MB, aunque ~1,4 GB eran asignables.
+	// La cache reclamable se cuenta como disponible, igual que en la rama
+	// del host: 2048 - 1582 + 677 = 1143 MB (la conversion a MB trunca).
+	write(t, dir, "memory.stat", "anon 630000000\nfile 710000000\nshmem 0\nkernel 209000000\n")
+
+	if got := availableRAMMB(meminfo, cgMax, cgCur, missing, missing); got != 1143 {
+		t.Fatalf("availableRAMMB = %d MB, want 1143 (la cache reclamable cuenta como disponible)", got)
+	}
+}
+
+// TestRegresionCgroupWithoutMemoryStatStaysConservative pins the other half
+// of BUG-14's fix: without a readable memory.stat there is no way to know
+// how much of the usage is reclaimable cache, so the module does NOT invent
+// memory and keeps the pessimistic figure.
+func TestRegresionCgroupWithoutMemoryStatStaysConservative(t *testing.T) {
+	dir := t.TempDir()
+	meminfo := write(t, dir, "meminfo", "MemTotal: 7623000 kB\nMemAvailable: 3085000 kB\n")
+	cgMax := write(t, dir, "memory.max", "2147483648\n")     // 2 GiB
+	cgCur := write(t, dir, "memory.current", "1659469824\n") // 1.55 GiB
+	missing := filepath.Join(dir, "nope")
+
+	// Sin memory.stat: 2048 - 1582 = 466 MB, sin inventar memoria.
 	if got := availableRAMMB(meminfo, cgMax, cgCur, missing, missing); got != 466 {
-		t.Fatalf("availableRAMMB = %d MB, want 466 (la cache reclamable se cuenta como usada)", got)
+		t.Fatalf("availableRAMMB = %d MB, want 466 (sin memory.stat el módulo es conservador)", got)
+	}
+}
+
+// TestRegresionCgroupSubtractsShmemFromReclaimable pins that the tmpfs is
+// NOT counted as available: it is page cache by name, but the kernel cannot
+// drop it without swapping it out.
+func TestRegresionCgroupSubtractsShmemFromReclaimable(t *testing.T) {
+	dir := t.TempDir()
+	meminfo := write(t, dir, "meminfo", "MemTotal: 7623000 kB\nMemAvailable: 3085000 kB\n")
+	cgMax := write(t, dir, "memory.max", "2147483648\n")     // 2 GiB
+	cgCur := write(t, dir, "memory.current", "1659469824\n") // 1.55 GiB
+	missing := filepath.Join(dir, "nope")
+
+	// file = 710000000 (677 MiB), shmem = 100000000 (95 MiB): solo los
+	// 581 MiB de cache de archivo son reclamables.
+	write(t, dir, "memory.stat", "anon 630000000\nfile 710000000\nshmem 100000000\n")
+
+	// 2048 - 1582 + 581 = 1047 MB.
+	if got := availableRAMMB(meminfo, cgMax, cgCur, missing, missing); got != 1047 {
+		t.Fatalf("availableRAMMB = %d MB, want 1047 (el tmpfs no es reclamable)", got)
 	}
 }
 
