@@ -732,6 +732,11 @@ que el módulo exponga una reserva.
 
 ## BUG-16 — HIGH — La suite del módulo queda roja dentro de un contenedor con límite de memoria: regresión de `4233140`
 
+**Estado:** ✅ **arreglado** — las tres aserciones que fijaban el contrato viejo ("AvailableRAMMB ≈
+MemAvailable del host") ahora miden **las dos ramas** que el módulo puede tomar: la del host y la
+del cgroup. El valor tiene que caer dentro de **alguna** de las ventanas medidas alrededor de la
+llamada. Verificado con RED real: el binario viejo falla 3 tests en un contenedor de 256 MB y el
+nuevo pasa los 8.
 **Archivo:** `internal/resources/detect_ram_test.go:93-99` y `:142-144`
 (las aserciones), `internal/resources/tests.md:106` y
 `internal/resources/README.md:161` (la documentación que quedó vieja)
@@ -747,34 +752,59 @@ después del arreglo:
 ```
 $ docker run --rm --memory=256m -v /tmp/res.test:/res.test:ro alpine:3 /res.test -test.v
 --- FAIL: TestAvailableRAMMBContract
-    detect_ram_test.go:98: AvailableRAMMB() = 251 MB (257024 kB), outside the window [3179589, 3196996] kB
+    detect_ram_test.go:100: AvailableRAMMB() = 248 MB (253952 kB), outside the window [3723501, 3740908] kB
+--- FAIL: TestAvailableRAMMBIsStableAcrossCalls
+    detect_ram_test.go:126: call 1 returned 248 MB (253952 kB), outside the window [3723501, 3740908] kB
+--- FAIL: TestAvailableRAMMBCountsCacheAsAvailable
+    detect_ram_test.go:145: AvailableRAMMB() = 248 MB is below MemFree 1428928 kB: it must count cache as available
+```
+
+El binario de `b07e336` (antes del arreglo) y el de la rama, en el mismo
+contenedor:
+
+```
+$ docker run --rm --memory=256m -v /tmp/res_old.test:/res.test:ro alpine:3 /res.test -test.v
+--- FAIL: TestAvailableRAMMBContract
 --- FAIL: TestAvailableRAMMBIsStableAcrossCalls
 --- FAIL: TestAvailableRAMMBCountsCacheAsAvailable
-    detect_ram_test.go:143: AvailableRAMMB() = 251 MB is below MemFree 1011472 kB: it must count cache as available
-```
 
-Con el binario compilado de `4233140^` (antes del arreglo), **los tres
-pasan** en el mismo contenedor:
-
-```
-$ docker run --rm --memory=256m -v /tmp/res_pre.test:/res.test:ro alpine:3 /res.test -test.v
+$ docker run --rm --memory=256m -v /tmp/res_new.test:/res.test:ro alpine:3 /res.test -test.v
 --- PASS: TestAvailableRAMMBContract
+--- PASS: TestAvailableRAMMBIsStableAcrossCalls
 --- PASS: TestAvailableRAMMBCountsCacheAsAvailable
+--- PASS: (los 5 de detect_cgroup_test.go)
 ```
 
 O sea: **el arreglo rompió la suite en el despliegue que el arreglo
-targets**.
+targets**, y el arreglo de este bug la deja verde otra vez.
 
 **Por qué importa:** `make test` queda rojo en Docker, que es el
 entorno de despliegue documentado. Y el contrato del módulo ahora es
 ambiguo por partida doble: qué número entrega y qué significa.
 
-**Además:** `README.md:161` dice *"**No lee cgroup.** Cero conocimiento de
-`memory.max`..."* y `tests.md:106` dice *"el módulo no mira cgroups"* — las
-dos afirmaciones quedaron falsas con el arreglo y nadie las actualizó.
+**Además:** `README.md` y `tests.md` affirmaban que el módulo *"no mira
+cgroups"* — las dos afirmaciones quedaron falsas con el arreglo y nadie las
+actualizó.
 
-**Arreglo:** actualizar las aserciones al contrato nuevo (el número es el
-mínimo entre host y cgroup) y corregir el README y el tests.md.
+**Arreglo (aplicado):** las aserciones miden **las dos ramas**. El helper
+`ramWindows` mide, alrededor de la llamada, la ventana del `MemAvailable` del
+host **y** la de cada cgroup que puede limitar al proceso (la raíz de la
+jerarquía **y** el cgroup del proceso, leído de `/proc/self/cgroup` — que
+también cubre el BUG-10 cuando se arregle). La aserción pasa a ser *"el
+valor cae dentro de **alguna** ventana medida"*, que es el contrato real del
+módulo: el **menor** entre host y cgroup.
+
+La aserción de `TestAvailableRAMMBCountsCacheAsAvailable` se **invirtió**:
+el `>= MemFree` solo se exige cuando la rama del **host** es la que ganó.
+Si ganó la del cgroup, el valor **puede** estar por debajo de `MemFree`
+porque `memory.current` cuenta la page cache como usada, y eso es correcto,
+no un defecto. La versión vieja de esa aserción era justamente la que
+fallaba en el contenedor.
+
+Nota: el helper mide **las dos** rutas del cgroup a propósito. La del
+proceso (`/proc/self/cgroup`) todavía no la lee el módulo — es el **BUG-10**
+— pero el test queda preparado para cuando se arregle, y no depende de que
+el módulo lea una u otra.
 
 ---
 

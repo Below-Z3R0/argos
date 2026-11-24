@@ -196,7 +196,7 @@ está implementado. Este módulo es el lugar natural donde viviría: es el que y
 | `vendorOf`, `driverOf`, `readTrim` | sí, son funciones puras | se testean directo |
 | `GPU.Provider`, `GPU.Dedicated`, `Best` | sí, puras | se testean directo |
 | `Detect()` | **no** (`/sys/class/drm` fijo) | se testea solo que no rompa y que sus entradas sean coherentes, sin asumir qué GPU tiene la máquina |
-| `AvailableRAMMB()` | **no** (`/proc/meminfo` fijo) | se testea con **invariantes**, nunca con un número de RAM concreto: `0 ≤ valor ≤ MemTotal/1024` y cercanía al `MemAvailable` del propio `/proc/meminfo`. Los caminos de error (archivo ausente, campo ausente, `Atoi` inválido) **no son alcanzables** sin tocar producción |
+| `AvailableRAMMB()` | **no** (`/proc/meminfo` fijo) | se testea con **invariantes**, nunca con un número de RAM concreto: `0 ≤ valor ≤ MemTotal/1024` y el valor cae dentro de **alguna** de las ventanas medidas alrededor de la llamada — la del `MemAvailable` del host **o** la del cgroup que limita el proceso. Un test que fijara solo la ventana del host quedaba **rojo dentro de un contenedor con `--memory`**, que es justo donde el módulo existe para servir (**BUG-16**). Los caminos de error (archivo ausente, campo ausente, `Atoi` inválido) **no son alcanzables** sin tocar producción |
 | `availableRAMMB(...)` | **sí**, las cinco rutas son parámetros | es el core testeable del cgroup (`detect_cgroup_test.go`). Ojo: con rutas falsas el módulo **no puede** ver el cgroup real del proceso, que es justo lo que BUG-10 reporta |
 
 Detalle en `tests.md`.
