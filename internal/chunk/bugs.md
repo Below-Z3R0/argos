@@ -736,6 +736,21 @@ solo su contenido.
 
 ## B-9 — El contador de repeticiones depende de la posición del duplicado
 
+**Estado:** 🟡 **PROPUESTA** (2026-11-24) — **no se implementa.** El
+`occurrence` es ordinal: cuenta cuántas veces apareció el texto antes. Insertar
+un duplicado antes desplaza los números de los siguientes y cambia sus `ID`
+aunque su texto no haya cambiado.
+**Opción (la que se propone):** cambiar la semilla a algo que no dependa del
+orden — `rel#hash` solo, dejando que el manifiesto resuelva el duplicado con
+el `Hash` que ya guarda, o `rel#hash#seccion` en vez de `#occurrence` — y
+migrar el manifiesto y los puntos del vault.
+**Por qué no se implementa:** las dos opciones cambian el **formato** del
+`ID`, que es un contrato con el manifiesto (`manifest.ChunkRef{ID, Hash}`) y
+con `ingest`, que reusa por `ID` (`ingest.go:215`). Cambiarlo no es un
+arreglo local: es una migración.
+**Qué se pierde:** hasta que se decida, una edición innocuousa en una parte
+del documento puede cambiar los `ID` de otra.
+
 **Severidad:** baja · **Archivo:** `chunk.go:101-111`
 
 El `occurrence` (`chunk.go:107-108`) cuenta cuántas veces apareció ese texto
