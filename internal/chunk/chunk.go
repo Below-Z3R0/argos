@@ -84,12 +84,34 @@ func (s Splitter) mergeShort(chunks []Chunk) []Chunk {
 		if curTokens < s.MinTokens && curTokens+nextTokens <= s.MaxTokens {
 			cur.Text += "\n\n" + next.Text
 			curTokens += nextTokens
+			// El chunk fusionado ya no es de una sola seccion: su Heading pasa
+			// a ser el camino comun de las dos, para que el payload no apunte
+			// a una seccion que ya no es (bugs.md B-6).
+			if common := commonPath(cur.Heading, next.Heading); common != "" {
+				cur.Heading = common
+			}
 			continue
 		}
 		out = append(out, cur)
 		cur, curTokens = next, nextTokens
 	}
 	return append(out, cur)
+}
+
+// commonPath returns the longest common prefix of two section paths: the
+// section both belong to. It is empty when the paths share nothing.
+func commonPath(a, b string) string {
+	as := strings.Split(a, " > ")
+	bs := strings.Split(b, " > ")
+	n := len(as)
+	if len(bs) < n {
+		n = len(bs)
+	}
+	common := 0
+	for i := 0; i < n && as[i] == bs[i]; i++ {
+		common++
+	}
+	return strings.Join(as[:common], " > ")
 }
 
 // finalize assigns the deterministic identity and position.

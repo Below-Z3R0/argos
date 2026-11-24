@@ -539,6 +539,10 @@ dar negativo en un tokenizer real.
 
 ## B-6 — El `Heading` del chunk fusionado queda desactualizado
 
+**Estado:** ✅ **ARREGLADO** (2026-11-23) · **Test (invertido):**
+`TestMergedChunkHeadingIsTheCommonPath` · **Arreglo:** al fusionar, el `Heading`
+del chunk pasa a ser el camino comun de las dos secciones (`commonPath`); si no
+hay camino comun se conserva el primero. ·
 **Severidad:** media · **Archivo:** `chunk.go:75-93` (conCATenación en
 `chunk.go:85`) · **Consumidor:** `internal/ingest/ingest.go:242-254` (payload)
 

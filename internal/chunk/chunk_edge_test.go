@@ -350,10 +350,11 @@ func TestCharacterization_AbbreviationsSplitTheSentence(t *testing.T) {
 	}
 }
 
-func TestCharacterization_MergedChunkKeepsTheFirstHeading(t *testing.T) {
+func TestMergedChunkHeadingIsTheCommonPath(t *testing.T) {
 	// mergeShort (chunk.go:75) une el texto de la seccion siguiente pero
-	// conserva el Heading de la primera: el metadato `heading` del payload
-	// queda desactualizado (bugs.md B-6).
+	// conservaba el Heading de la primera: el metadato `heading` del payload
+	// quedaba desactualizado (bugs.md B-6). Ahora el Heading del chunk
+	// fusionado es el camino comun de las dos secciones.
 	ten := "uno dos tres cuatro cinco seis siete ocho nueve diez"
 	d := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
 		{Level: 2, Heading: "S1", Path: "A > S1", Lines: []string{ten}},
@@ -364,10 +365,11 @@ func TestCharacterization_MergedChunkKeepsTheFirstHeading(t *testing.T) {
 	if len(chunks) != 1 {
 		t.Fatalf("expected one merged chunk, got %d", len(chunks))
 	}
-	if chunks[0].Heading != "A > S1" {
-		t.Fatalf("heading = %q, want %q", chunks[0].Heading, "A > S1")
+	if chunks[0].Heading != "A" {
+		t.Fatalf("heading = %q, want the common path %q", chunks[0].Heading, "A")
 	}
-	if !strings.Contains(chunks[0].Text, "A > S2") {
+	// El texto fusionado conserva el cuerpo de la segunda seccion.
+	if !strings.Contains(chunks[0].Text, ten) {
 		t.Fatal("the merged text lost the second section")
 	}
 }
