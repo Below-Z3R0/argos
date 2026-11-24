@@ -175,7 +175,7 @@ mergearlo, pero eso esconde el bug en vez de arreglarlo: el default seguro es
 **Severidad:** HIGH
 **Archivo:** `internal/manifest/manifest.go:101-116` (`All`), `manifest.go:65-80` (`Get`),
 consecuencia en `internal/ingest/ingest.go:137` y `internal/ingest/ingest.go:323`
-**Estado:** ✅ **arreglado** — `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas). Lo que quedaba era **BUG-7**: el archivo cuyo registro estaba corrupto quedaba **muerto** (`Get()` fallaba en él, así que no se reindexaba nunca más, y el prune no lo podía borrar). Cerrado en este commit: `Get` trata el registro ilegible como ausente y el `Put` de la corrida siguiente repara la entrada. La distinción de errores que `ErrCorruptValue` promete no se cumple en `Get`: ver **BUG-8** (abierto).
+**Estado:** ✅ **arreglado** — `7767617` `fix(manifest): All saltea los valores ilegibles en vez de bloquear el prune`, y `4f7779b` cierra el resto (BUG-7). `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas). Lo que quedaba era **BUG-7**: el archivo cuyo registro estaba corrupto quedaba **muerto** (`Get()` fallaba en él, así que no se reindexaba nunca más, y el prune no lo podía borrar). Cerrado en este commit: `Get` trata el registro ilegible como ausente y el `Put` de la corrida siguiente repara la entrada. La distinción de errores que `ErrCorruptValue` promete no se cumple en `Get`: ver **BUG-8** (abierto).
 
 `All` aborta en el primer valor que no sea JSON válido:
 
@@ -392,11 +392,10 @@ para fallar de inmediato y que el llamador decida.
 **Archivos:** `internal/manifest/manifest.go:135-153` (`AllWithCorrupt`),
 `internal/manifest/manifest.go:79-94` (`Get`),
 `internal/ingest/ingest.go:155-158` (`indexFile`), `internal/ingest/ingest.go:338` (`prune`)
-**Estado:** ✅ **arreglado** — commit `fix(manifest): Get trata un registro dañado
-como ausente` (este commit; hash corto con `git log --oneline -1`). El arreglo
-de BUG-2 (`7767617`) evitó que un valor corrupto tumbara el prune entero, pero
-creaba un archivo **zombi**: ahora `Get` lo trata como ausente y el `Put` de la
-corrida siguiente repara la entrada.
+**Estado:** ✅ **arreglado** — `4f7779b` `fix(manifest): un registro ilegible se
+trata como ausente (BUG-7)`. El arreglo de BUG-2 (`7767617`) evitó que un valor
+corrupto tumbara el prune entero, pero creaba un archivo **zombi**: ahora `Get`
+lo trata como ausente y el `Put` de la corrida siguiente repara la entrada.
 
 `7767617` arregló BUG-2 haciendo que `All()` salte los valores ilegibles en vez
 de abortar. La mitad del problema estaba resuelta: el prune ya no se cae. Pero
@@ -640,10 +639,10 @@ documentado en ningún lado.
 **Severidad:** HIGH
 **Archivos:** `internal/manifest/manifest.go:145` (`AllWithCorrupt`),
 `internal/ingest/ingest.go:343-370` (`prune`)
-**Estado:** ✅ **arreglado** — la clave es la identidad: `All` y `Get` devuelven el
-`rel` de la **clave**, y la divergencia con el `rel` del valor se reporta con
-`slog.Warn` en vez de pasar en silencio. Hash del commit en la
-[tabla de commits](#commits-de-arreglo).
+**Estado:** ✅ **arreglado** — `ca4e546` `fix(manifest): la clave del bucket es la
+identidad del registro (BUG-9)`. La clave es la identidad: `All` y `Get`
+devuelven el `rel` de la **clave**, y la divergencia con el `rel` del valor se
+reporta con `slog.Warn` en vez de pasar en silencio.
 
 El manifiesto guarda el `rel` **dos veces**: en la clave del bucket y dentro
 del valor JSON. `Get` y `Delete` usan la **clave** (correcto: la clave es la
@@ -1044,6 +1043,14 @@ tests de esta revisión.
   `bugs.md`.
 
 ---
+
+## Commits de arreglo
+
+| Commit | Bug | Qué hizo |
+|---|---|---|
+| `7767617` | BUG-2 | `All` saltea los valores ilegibles en vez de bloquear el prune entero. `AllWithCorrupt` devuelve aparte las claves que no pudo leer. |
+| `ca4e546` | BUG-9 | La clave del bucket es la identidad: `All` y `Get` devuelven el `rel` de la clave, y la divergencia con el valor se reporta con `slog.Warn`. |
+| `4f7779b` | BUG-7 | `Get` trata un registro ilegible como **ausente** (`found == false`, sin error), así que el archivo se reindexa y el `Put` siguiente repara la entrada. `AllWithCorrupt` sigue nombrando la clave. |
 
 ## Resumen
 
