@@ -169,7 +169,10 @@ func (s *Store) EnsurePayloadIndexes(ctx context.Context, collection string) err
 			FieldType:      f.ftype.Enum(),
 			Wait:           ptr(true),
 		})
-		if err != nil && !strings.Contains(err.Error(), "already exists") {
+		// The idempotence check reads the gRPC code, not the message: the
+		// English text of the error is not a contract, and a server error
+		// that happens to contain those words must not be swallowed.
+		if err != nil && status.Code(err) != codes.AlreadyExists {
 			return fmt.Errorf("qdrant: index %s on %s: %w", f.name, collection, err)
 		}
 	}
