@@ -760,8 +760,8 @@ usuario lee para saber si el índice está al día.
 ## BUG-16 — La puerta rápida se come un cambio de contenido si el mtime y el tamaño no cambian
 
 **Severidad:** MEDIUM
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
-**Dónde:** `internal/ingest/ingest.go:162-165`
+**Estado:** ✅ **arreglado** — commit `fix(ingest): el hash del contenido es el único criterio de skip (BUG-16)`
+**Dónde:** `internal/ingest/ingest.go:167-180` (el chequeo de skip de `indexFile`)
 
 ### Qué se rompe
 
@@ -805,13 +805,14 @@ algo que no sabe.
 
 ### Cómo se verifica
 
-`TestFastPathSkipsAFileWhoseContentChanged` (`ingest_regresion_test.go`):
+`TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` (`ingest_regresion_test.go`):
 
 1. `a.md` con un cuerpo de 266 bytes → indexado.
 2. Se reescribe el contenido con **otro** texto del **mismo** tamaño y se le devuelve el mtime
    exacto que tenía al indexarse (`os.Chtimes`).
-3. La corrida da `Skipped: 1, Embed: 0`: el archivo se saltó.
-4. El test verifica que los puntos del store siguen con el texto **viejo**.
+3. La corrida da `Updated: 1, Embed > 0`: el archivo se reindexa.
+4. El test verifica que **ningún** punto del store lleva el texto **viejo** y que todos llevan el
+   **nuevo**.
 
 ### Qué se espera
 
@@ -823,6 +824,27 @@ La puerta rápida tiene que usar una señal que sí cambie con el contenido. Opc
   archivo modificado en los últimos N segundos se hashea siempre. Costo acotado.
 - **Dejar de usar la puerta rápida** y hashear siempre: es lo más simple y lo más caro (un
   `sha256` por archivo por corrida). Para 6737 archivos es el precio de correctness.
+
+### El arreglo (aplicado)
+
+Se eligió la tercera: **el hash del contenido es el único criterio de skip**. La puerta rápida
+por `mtime+size` desapareció de `indexFile`.
+
+El costo está medido sobre el vault real (16 237 archivos; 65 MB de Markdown y 1 GB de PDF):
+leer y hashear todo el corpusindexable son **~1,8 s** por corrida. Contra eso, el índice ya no
+puede mentir sobre el contenido del vault: un cambio con el mismo `mtime` y el mismo tamaño se
+detecta siempre.
+
+Lo que **no** cambió: `mtime` y `size` siguen en el manifiesto (`manifest.FileState`) y en el
+payload. Ya no deciden el skip, pero son datos que el resto del sistema usa y que los tests
+miran. El campo `MTime` del manifiesto quedó con la semántica que tenía (`internal/vault` lo
+produce en segundos y `internal/ingest` lo copia tal cual): cambiarlo a nanosegundos sería un
+arreglo **parcial** — mata el caso del mismo segundo pero no el de `rsync -a`/`cp -p`, que
+restituyen el `mtime` completo. Como la regla dura era no tocar `internal/manifest` ni
+`internal/vault`, la opción que arregla el bug entero sin tocar otros paquetes es la elegida.
+
+Efecto colateral aceptado: un archivo **tocado** pero con el mismo contenido ahora se hashea
+antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el costo.
 
 ---
 
@@ -841,7 +863,7 @@ La puerta rápida tiene que usar una señal que sí cambie con el contenido. Opc
 | **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |
 | BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |
 | BUG-15 | LOW | `ingest.go:201-227` | ✅ arreglado: vaciar un archivo se reportaba como "skipped" — el usuario veía "sin cambios" cuando había perdido contenido del índice |
-| **BUG-16** | **MEDIUM** | `ingest.go:162-165` | **la puerta rápida se come un cambio de contenido** si el mtime y el tamaño no cambian (`rsync -a`, `cp -p`, resolución de un segundo) |
+| **BUG-16** | **MEDIUM** | `ingest.go:167-180` | ✅ arreglado: la puerta rápida se comía un cambio de contenido si el mtime y el tamaño no cambiaban (`rsync -a`, `cp -p`, resolución de un segundo) — ahora decide sólo el hash |
 
 ### Nota sobre el alcance
 

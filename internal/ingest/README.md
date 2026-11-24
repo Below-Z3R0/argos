@@ -25,10 +25,9 @@ vault.Walk ──▶ Run
                 │
                 └─ por cada archivo (secuencial):
                      1. manifest.Get(rel)          → estado previo
-                     2. ¿skip rápido?              → mtime + size + modelo
-                     3. vault.Hash(path)          → hash del contenido
-                     4. ¿skip real?                → hash + modelo
-                     5. parse.Registry.Parse       → parse.Document
+                     2. vault.Hash(path)           → hash del contenido
+                     3. ¿skip?                     → hash + modelo
+                     4. parse.Registry.Parse       → parse.Document
                      6. layout (docling) opcional  → reemplaza el documento
                      7. chunk.Splitter.Split        → []chunk.Chunk
                      8. diff de chunks             → toEmbed / reused / stale
@@ -80,27 +79,17 @@ type Store interface {
 
 ---
 
-## 2. La regla de skip: `mtime+size` es la puerta, `hash+model` es la decisión
+## 2. La regla de skip: el hash del contenido es la única decisión
 
-Es la parte más sutil del módulo y está repartida en dos chequeos dentro de `indexFile`.
+Es la parte más sutil del módulo: decide si un archivo se vuelve a leer, y está en un solo
+chequeo dentro de `indexFile`.
 
-**Chequeo 1 — puerta rápida (`ingest.go:188-191`).** Si el archivo ya estaba en el manifiesto y
-`model` coincide **y** `MTime` coincide **y** `Size` coincide, se saltea sin leer el archivo:
-
-```go
-if !opts.Full && known && prev.Model == opts.Model &&
-    prev.MTime == file.MTime && prev.Size == file.Size {
-    return "skipped", 0, 0, 0, nil
-}
-```
-
-Es una optimización: un archivo intacto no se vuelve a leer ni a hashear en cada indexada. Un
-archivo *tocado* (mtime nuevo) pero con el mismo contenido **cae** al chequeo 2.
-
-**Chequeo 2 — la decisión real (`ingest.go:196-198`).** Se hashea el contenido y se compara:
+**El chequeo (`ingest.go:171-179`).** Se hashea el contenido y se compara con el manifiesto:
 
 ```go
-if !opts.Full && prev.Hash == hash && prev.Model == opts.Model {
+hash, err := vault.Hash(file.Path)
+...
+if !opts.Full && known && prev.Hash == hash && prev.Model == opts.Model {
     return "skipped", 0, 0, 0, nil
 }
 ```
@@ -109,12 +98,28 @@ De ahí se sigue la regla que hay que tener clara:
 
 | cambió el contenido | cambió el modelo | resultado |
 |---|---|---|
-| no | no | **skipped** (por la puerta rápida, sin hashear) |
+| no | no | **skipped** (se hashea el archivo y se descarta) |
 | no | **sí** | el archivo se reprocesa y **se re-embebe** con el modelo nuevo (BUG-6, arreglado) |
 | **sí** | no | reindexa solo los chunks que cambian (los demás se reusan) |
 | **sí** | **sí** | reindexa solo los chunks que cambian |
 
-`Options.Full` (`--full`) desactiva **los dos** chequeos: ignora el manifiesto y re-embebe todo.
+`Options.Full` (`--full`) desactiva el chequeo: ignora el manifiesto y re-embebe todo.
+
+### Por qué no hay puerta rápida por `mtime+size`
+
+Hubo una: si el `MTime` y el `Size` del manifiesto coincidían con los del archivo, se saltaba
+**sin hashear**. Era una optimización con una premisa falsa: `mtime`+tamaño **no** determinan
+el contenido. `rsync -a`, `cp -p` y `tar -x` restauran el `mtime`, y el `mtime` del vault tiene
+resolución de un segundo, así que un archivo editado dentro del mismo segundo y con el mismo
+tamaño final pasaba el filtro. El índice conservaba el texto viejo **para siempre** y no había
+forma de recuperarlo salvo con `--full` (BUG-16).
+
+El costo de hashear siempre es un `sha256` por archivo por corrida. Medido sobre el vault real
+(65 MB de Markdown + 1 GB de PDF): **~1,8 s** de lectura y hashing en total. Es un precio
+aceptable a cambio de no mentir sobre el contenido del vault.
+
+`mtime` y `size` siguen en el manifiesto y en el payload: no deciden nada, pero son datos que
+el resto del sistema usa para diagnóstico.
 Ojo: `Full` no borra el manifiesto previo — se lo conserva a propósito, porque sus `ChunkRef.ID`
 son la única forma de saber qué puntos hay que borrar después del upsert
 (`ingest.go:234-245`).
@@ -357,7 +362,7 @@ Todo con dobles: **sin Qdrant, sin modelo, sin red**. Ver `tests.md` para el det
   payload.
 - **embedder falso**: `fakeEmbedder` con dims fijas, vectores deterministas
   (`v[0] = len(text) % 100`, `v[1] = i`) y un flag `fail` para simular la caída.
-- **archivos reales** en `t.TempDir()`, escritos a disco y recorridos con `vault.Walk` — el
-  `mtime` y el `size` reales son parte de la regla de skip, así que un `vault.File` inventado no
+- **archivos reales** en `t.TempDir()`, escritos a disco y recorridos con `vault.Walk` — la regla
+  de skip hashea el archivo, así que un `vault.File` inventado (sin archivo detrás) no
   serviría.
 - **manifiesto real**: `manifest.Open` sobre un bbolt en `t.TempDir()`. No hace falta fingirlo.

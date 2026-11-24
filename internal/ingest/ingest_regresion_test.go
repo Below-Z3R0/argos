@@ -247,15 +247,15 @@ func TestEmptiedFileIsReportedAsUpdated(t *testing.T) {
 	}
 }
 
-// --- BUG-16: la puerta rápida se come un cambio de contenido ---------------
+// --- BUG-16: el hash es el único criterio de skip --------------------------
 //
-// La puerta rápida compara mtime (en segundos) y tamaño. Un archivo cuyo
+// La puerta rápida comparaba mtime (en segundos) y tamaño. Un archivo cuyo
 // contenido cambió pero conserva el mtime y el tamaño -- el mismo segundo en
-// que se indexó, o una herramienta que restaura el mtime -- se saltea y el
-// índice conserva el texto viejo para siempre.
+// que se indexó, o una herramienta que restaura el mtime (`rsync -a`, `cp -p`,
+// `tar -x`) -- se saltaba y el índice conservaba el texto viejo para siempre.
 //
-// Cuando la puerta rápida verifique el hash, hay que invertir la aserción.
-func TestFastPathSkipsAFileWhoseContentChanged(t *testing.T) {
+// Ahora el hash del contenido es el único criterio: el archivo se reindexa.
+func TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.md")
 	old := "# A\n\n" + strings.Repeat("Texto viejo. ", 20) + "\n"
@@ -286,12 +286,16 @@ func TestFastPathSkipsAFileWhoseContentChanged(t *testing.T) {
 	}
 
 	stats := index(t, walkOne(t, root, ".md"), store, man)
-	if stats.Skipped != 1 || stats.Embed != 0 {
-		t.Fatalf("BUG-16 was fixed: update this test to assert the changed file is re-indexed (%+v)", stats)
+	if stats.Updated != 1 || stats.Embed == 0 {
+		t.Fatalf("the changed file was not re-indexed: %+v", stats)
 	}
 	for _, p := range store.points {
-		if text, _ := p.Payload["text"].(string); strings.Contains(text, "nuevo") {
-			t.Fatal("BUG-16 was fixed: the index carries the new text")
+		text, _ := p.Payload["text"].(string)
+		if strings.Contains(text, "viejo") {
+			t.Fatalf("the index still carries the old text: %q", text)
+		}
+		if !strings.Contains(text, "nuevo") {
+			t.Fatalf("the index does not carry the new text: %q", text)
 		}
 	}
 }
