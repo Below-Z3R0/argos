@@ -97,7 +97,7 @@ func (m *Manager) bases() ([]baseInfo, error) {
 	}
 	var out []baseInfo
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !isBaseDir(filepath.Join(m.Root, e.Name())) {
 			continue
 		}
 		name := e.Name()
@@ -115,6 +115,16 @@ func (m *Manager) bases() ([]baseInfo, error) {
 	return out, nil
 }
 
+// isBaseDir reports whether path is a directory, following symlinks.
+//
+// os.ReadDir reports the type of the link, not of the target: a symlink to a
+// directory is not a directory for DirEntry.IsDir(). Following the link is
+// what makes List() and Get() agree about which bases exist.
+func isBaseDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 // List returns every base, sorted by name.
 func (m *Manager) List() ([]Meta, error) {
 	entries, err := os.ReadDir(m.Root)
@@ -126,7 +136,7 @@ func (m *Manager) List() ([]Meta, error) {
 	}
 	var out []Meta
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !isBaseDir(filepath.Join(m.Root, e.Name())) {
 			continue
 		}
 		meta, err := m.Get(e.Name())
@@ -223,10 +233,17 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 // metadata is corrupt is exactly the one the operator needs to remove, and
 // requiring a valid file made it impossible to delete from the CLI.
 func (m *Manager) Remove(name string) error {
-	if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+	if !validName(name) {
 		return fmt.Errorf("db: invalid name %q", name)
 	}
 	dir := m.Dir(name)
+	link, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("db %s: %w", name, err)
+	}
+	if link.Mode()&os.ModeSymlink != 0 {
+		return m.removeSymlink(name, dir)
+	}
 	info, err := os.Stat(dir)
 	if err != nil {
 		return fmt.Errorf("db %s: %w", name, err)
@@ -245,6 +262,31 @@ func (m *Manager) Remove(name string) error {
 		return fmt.Errorf("db %s: %w", name, err)
 	}
 	return os.RemoveAll(dir)
+}
+
+// removeSymlink removes a base that lives behind a symlink: the directory the
+// link points at (it holds the real meta.json and manifest) and the link.
+//
+// Removing only the link would leave the real base on disk with a meta.json
+// that points to a collection the caller already deleted: a base in halves
+// that no command can clean up anymore.
+func (m *Manager) removeSymlink(name, dir string) error {
+	target, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// A dangling link points nowhere: there is no base behind it, it
+			// only occupies the name. Removing it frees the name.
+			return os.Remove(dir)
+		}
+		return fmt.Errorf("db %s: %w", name, err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "meta.json")); err != nil {
+		return fmt.Errorf("db %s: not a base (no meta.json)", name)
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return fmt.Errorf("db %s: %w", name, err)
+	}
+	return os.Remove(dir)
 }
 
 // realPath returns the path with every symlink resolved, so two names for the
