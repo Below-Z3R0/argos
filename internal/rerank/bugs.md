@@ -63,6 +63,12 @@ tensor: `data[i*width]`, con `width = len(data) / rows`. Y validar que
 
 ## BUG-2 — Cargar el reranker primero deja muerto al embedder para siempre
 
+**Estado:** ✅ **arreglado** — `fff4f07` `fix(rerank): un solo estado de ONNX Runtime en todo el
+proceso`. `internal/rerank` y `internal/embed` llaman a `runtime.InitORT`, que serializa la
+inicialización con un mutex y recuerda el resultado en `ortInitialized`; ya no hay un `sync.Once`
+por paquete ni un error "already initialized" congelado. Cubierto por
+`internal/runtime/ort_test.go` y los tests de `rerank`.
+
 **Severidad:** HIGH
 **Archivo:** `internal/rerank/rerank.go:85-88`
 
