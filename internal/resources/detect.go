@@ -126,11 +126,7 @@ func AvailableRAMMB() int {
 // availableRAMMB is the testable core: every source is a path.
 func availableRAMMB(meminfo, cg2Max, cg2Current, cg1Limit, cg1Usage string) int {
 	host := memAvailableMB(meminfo)
-	if limit, used, ok := cgroupMemoryMB(cg2Max, cg2Current, cg1Limit, cg1Usage); ok {
-		free := limit - used
-		if free < 0 {
-			free = 0 // agotado de verdad, no desconocido
-		}
+	if free, ok := cgroupFreeMB(cg2Max, cg2Current, cg1Limit, cg1Usage); ok {
 		if host < 0 || free < host {
 			return free
 		}
@@ -162,32 +158,60 @@ func memAvailableMB(path string) int {
 	return UnknownRAMMB
 }
 
-// cgroupMemoryMB returns the cgroup memory limit and usage in megabytes.
-// cgroup v2 is tried first (memory.max), then v1. A limit of "max" or a v1
-// value that is effectively infinite means "no limit".
+// cgroupFreeMB returns the free memory of the cgroup, in megabytes.
 //
-// The third return value is false when the cgroup cannot be measured at all:
-// no limit file, or a limit whose usage file is unreadable. "No usage" is not
-// "no usage": reporting the whole limit as free is the most optimistic
-// possible answer to an I/O error (BUG-13).
-func cgroupMemoryMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, int, bool) {
-	if limit, ok := readBytes(cg2Max); ok {
-		used, useOK := readBytes(cg2Current)
-		if !useOK {
-			// No pude leer el uso: no puedo decir cuánto queda libre.
-			return 0, 0, false
+// BOTH hierarchies are read when both are measurable: in a hybrid system
+// (v2 for cpu/io, v1 for memory) the two limit the same process and the
+// effective limit is the minimum, not "the first one that exists" (BUG-12).
+// "max" (v2) and a v1 value that is effectively infinite mean "no limit" and
+// do not count.
+//
+// A hierarchy whose limit is readable but whose usage is NOT is unmeasurable
+// and contributes nothing: reporting the whole limit as free is the most
+// optimistic possible answer to an I/O error (BUG-13). When no hierarchy is
+// measurable the second return value is false and the caller falls back to
+// the host.
+//
+// A negative free is clamped to 0: that is "exhausted for real", not
+// "unknown" (BUG-11).
+func cgroupFreeMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, bool) {
+	free, ok := 0, false
+	for _, h := range []struct{ limit, used string }{
+		{cg2Max, cg2Current},
+		{cg1Limit, cg1Usage},
+	} {
+		l, readable := readLimit(h.limit)
+		if !readable {
+			continue
 		}
-		return int(limit / (1 << 20)), int(used / (1 << 20)), true
-	}
-	if limit, ok := readBytes(cg1Limit); ok && limit < 1<<60 {
-		used, useOK := readBytes(cg1Usage)
-		if !useOK {
+		u, readable := readBytes(h.used)
+		if !readable {
 			// No pude leer el uso: no puedo decir cuánto queda libre.
-			return 0, 0, false
+			continue
 		}
-		return int(limit / (1 << 20)), int(used / (1 << 20)), true
+		f := int(l/(1<<20)) - int(u/(1<<20))
+		if f < 0 {
+			f = 0 // agotado de verdad, no desconocido
+		}
+		if !ok || f < free {
+			free, ok = f, true
+		}
 	}
-	return 0, 0, false
+	return free, ok
+}
+
+// readLimit reads a cgroup limit, rejecting the "no limit" values.
+//
+// v2 spells them "max" and v1 spells them with a number so large that it
+// means the same thing. Both hierarchies are filtered the same way: the
+// asymmetry was a latent bug (the v1 branch had the guard, the v2 branch
+// did not).
+func readLimit(path string) (int64, bool) {
+	n, ok := readBytes(path)
+	if !ok || n >= 1<<60 {
+		return 0, false
+	}
+	return n, true
 }
 
 func readBytes(path string) (int64, bool) {

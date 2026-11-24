@@ -63,14 +63,15 @@ func TestRegresionCgroupLimitUnderOneMegabyteReturnsZero(t *testing.T) {
 	}
 }
 
-// TestRegresionV2WinsOverStricterV1 pins BUG-12 (MEDIUM): when both
-// hierarchies are readable, the module takes v2 and never looks at v1, even
-// when the v1 limit is the stricter one. On a hybrid cgroup setup the
+// TestRegresionStricterHierarchyWins pins BUG-12 (MEDIUM): when both
+// hierarchies are readable, the module used to take v2 and never look at v1,
+// even when the v1 limit was the stricter one. On a hybrid cgroup setup the
 // effective limit is the minimum of the two.
 //
-// When BUG-12 is fixed, this test must change: the expected value becomes
-// the v1 limit (512 MB) instead of the host figure.
-func TestRegresionV2WinsOverStricterV1(t *testing.T) {
+// Closed: both hierarchies are read and the STRICTER one wins. The assertion
+// was inverted: the expected value is the v1 limit (512 MB), not the host
+// figure (3012 MB).
+func TestRegresionStricterHierarchyWins(t *testing.T) {
 	dir := t.TempDir()
 	meminfo := write(t, dir, "meminfo", "MemTotal: 7623000 kB\nMemAvailable: 3085000 kB\n")
 	cgMax := write(t, dir, "memory.max", "4294967296\n") // v2: 4 GiB
@@ -78,9 +79,9 @@ func TestRegresionV2WinsOverStricterV1(t *testing.T) {
 	v1Limit := write(t, dir, "limit_in_bytes", "536870912\n") // v1: 512 MiB (estricto)
 	v1Usage := write(t, dir, "usage_in_bytes", "0\n")
 
-	// El módulo devuelve el host (3012 MB): el límite de v1 se ignoró.
-	if got := availableRAMMB(meminfo, cgMax, cgCur, v1Limit, v1Usage); got != 3012 {
-		t.Fatalf("availableRAMMB = %d MB, want 3012 (el bug ignora el límite de v1)", got)
+	// Las dos jerarquías limitan al mismo proceso: gana la más estricta.
+	if got := availableRAMMB(meminfo, cgMax, cgCur, v1Limit, v1Usage); got != 512 {
+		t.Fatalf("availableRAMMB = %d MB, want 512 (la jerarquía más estricta manda)", got)
 	}
 }
 
