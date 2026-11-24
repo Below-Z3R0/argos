@@ -149,9 +149,9 @@ func TestCutRunesKeepsGraphemeClustersIntact(t *testing.T) {
 	}
 }
 
-// B-15: con MaxTokens < 20 el encabezado no se descuenta del presupuesto:
-// el piso de 20 y el recorte posterior lo borran.
-func TestCharacterization_SmallMaxTokensIgnoresTheHeader(t *testing.T) {
+// B-15: con MaxTokens < 20 el encabezado se descuenta igual del presupuesto:
+// el piso de 20 y el recorte posterior lo borraban.
+func TestSmallMaxTokensStillDiscountsTheHeader(t *testing.T) {
 	doc := parse.Document{Rel: "d.md", Title: "Encabezado Larga", Sections: []parse.Section{
 		{Level: 1, Heading: "Encabezado Larga", Path: "Encabezado Larga",
 			Lines: []string{strings.Repeat("cuerpo ", 50)}},
@@ -162,19 +162,20 @@ func TestCharacterization_SmallMaxTokensIgnoresTheHeader(t *testing.T) {
 		t.Fatal("expected chunks")
 	}
 	for i, c := range chunks {
-		if c.Tokens <= 10 {
+		if c.Tokens > 10 {
 			t.Fatalf("chunk %d has %d tokens, MaxTokens is 10", i, c.Tokens)
 		}
 	}
-	if chunks[0].Tokens != 12 {
-		t.Fatalf("tokens = %d, want 12", chunks[0].Tokens)
+	// 2 del encabezado + 8 del cuerpo.
+	if chunks[0].Tokens != 10 {
+		t.Fatalf("tokens = %d, want 10", chunks[0].Tokens)
 	}
 }
 
-// B-16: la rama `budget > s.MaxTokens` no es rama muerta: con MaxTokens < 20
-// el piso de 20 la deja por encima del tope y el recorte la ejecuta siempre.
-// El presupuesto del cuerpo queda en MaxTokens y el encabezado no se descuenta.
-func TestCharacterization_BudgetClampIsReachableWithANormalCounter(t *testing.T) {
+// B-16: con el encabezado descontado siempre (B-15), la rama
+// `budget > s.MaxTokens` solo se alcanza con un contador patologico: con un
+// contador normal el presupuesto del cuerpo nunca pasa el tope.
+func TestBudgetClampIsUnreachableWithANormalCounter(t *testing.T) {
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
 		{Level: 1, Heading: "A", Path: "A", Lines: []string{repWords(50)}},
 	}}
@@ -184,11 +185,12 @@ func TestCharacterization_BudgetClampIsReachableWithANormalCounter(t *testing.T)
 		t.Fatal("expected chunks")
 	}
 	for i, c := range chunks {
-		if c.Tokens <= 10 {
+		if c.Tokens > 10 {
 			t.Fatalf("chunk %d has %d tokens, MaxTokens is 10", i, c.Tokens)
 		}
 	}
-	if chunks[0].Tokens != 11 {
-		t.Fatalf("tokens = %d, want 11", chunks[0].Tokens)
+	// 1 del encabezado + 9 del cuerpo.
+	if chunks[0].Tokens != 10 {
+		t.Fatalf("tokens = %d, want 10", chunks[0].Tokens)
 	}
 }

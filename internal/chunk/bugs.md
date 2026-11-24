@@ -299,10 +299,22 @@ cortar entre un ZWJ y su vecino, y entre dos indicadores regionales.
 
 ## B-15 — Con `MaxTokens < 20` el encabezado no se descuenta del presupuesto
 
+**Estado:** ✅ **ARREGLADO** (2026-11-24) · **Test (invertido):**
+`TestSmallMaxTokensStillDiscountsTheHeader` y
+`TestLongHeaderNeverPushesTheChunkOverMaxTokens` (este último era
+`TestCharacterization_LongHeaderCanPushTheChunkOverMaxTokens`, la vía (a) de
+B-3) · **Arreglo:** el piso absoluto de 20 desapareció. El presupuesto es
+`MaxTokens - Counter(encabezado)` con un piso de **1** token, y el recorte
+(`budget > MaxTokens`) va **antes** del piso: el encabezado se descuenta
+siempre, con cualquier `MaxTokens`. ·
+**Qué se pierde:** si el heading path es más largo que `MaxTokens`, el
+presupuesto del cuerpo queda en 1 token: el chunk sigue excediendo el tope
+(la limitación de B-3 que queda abierta) y sale en más chunks, muy chicos.
+Es preferible a lo de antes, que se comía el tope entero. ·
 **Severidad:** media · **Archivo:** `chunk.go:131-139` (`pack`) ·
 **Relacionado con:** B-3(a) (el piso de 20 ignora el descuento del
 encabezado) y B-16 ·
-**Reproducir:** `TestCharacterization_SmallMaxTokensIgnoresTheHeader`
+**Reproducir (antes):** `TestCharacterization_SmallMaxTokensIgnoresTheHeader`
 
 `pack` calcula el presupuesto y después lo recorta dos veces, **en el orden
 equivocado**:

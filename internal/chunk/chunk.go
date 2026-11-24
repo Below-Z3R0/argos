@@ -185,13 +185,18 @@ func header(title, sectionPath string) string {
 // pack splits a section body into pieces that fit MaxTokens, with overlap.
 func (s Splitter) pack(prefix, body string) []string {
 	budget := s.MaxTokens - s.Counter(prefix+"\n\n")
-	// A long heading path can eat most of the budget; keep a usable minimum
-	// without ever exceeding the model limit.
-	if budget < 20 {
-		budget = 20
-	}
+	// El encabezado se descuenta SIEMPRE: el recorte va antes del piso. Con el
+	// orden al reves el piso de 20 borraba el descuento y el chunk pasaba
+	// MaxTokens en un 20-30% (bugs.md B-15).
 	if budget > s.MaxTokens {
 		budget = s.MaxTokens
+	}
+	// Un heading mas largo que el tope deja el cuerpo sin presupuesto: el
+	// chunk va a exceder MaxTokens igual (la limitacion que queda de B-3,
+	// documentada en bugs.md), pero el cuerpo entra de a un token en vez de
+	// comerse el tope entero.
+	if budget < 1 {
+		budget = 1
 	}
 	pieces := splitPieces(body, budget, s.Counter)
 	// Las piezas se unen con "\n\n": el separador tambien es texto del
