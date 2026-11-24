@@ -353,23 +353,37 @@ el tool MCP también (`internal/mcp/daemon/client.go:81`), Prometheus scrapea
 ## BUG-008 — Sin límite de concurrencia: N búsquedas compiten por el mismo modelo
 
 **Severidad:** LIMITACIÓN
-**Archivo:** `server.go:37-49` (no hay middleware), `cmd/argosd/main.go:137-145`
+**Archivo:** `server.go` (no hay middleware), `cmd/argosd/main.go:139`
+**Estado:** ✅ **aceptado** — es una **decisión de diseño**, no un bug. Sin cambios
+de código.
 
-**Qué se rompe.** No hay semáforo ni `MaxConns`. N búsquedas simultáneas llegan al
+**Qué se rompía.** No hay semáforo ni `MaxConns`. N búsquedas simultáneas llegan al
 motor. El motor serializa con `e.use.RLock()` (`internal/service/engine.go:241`), así
 que **no hay data race**, pero todas compiten por la misma sesión ONNX: la cola crece
-y el time to first result se dispara. El timeout de 2 min (`server.go:67`) se come
-las peticiones de la cola.
+y el time to first result se dispara. El timeout de 2 min (`server.go`) se come las
+peticiones de la cola.
 
-**Por qué importa.** Con 10 búsquedas concurrentes sobre la misma colección, la
+**Por qué importaba.** Con 10 búsquedas concurrentes sobre la misma colección, la
 última espera ~10× el tiempo de una. El cliente ve 504 y no un 429.
 
-**Por qué no es bug.** El módulo vive en loopback y lo expone el daemon. La
-contención de RAM la maneja el motor (`ramHeadroomMB`, `internal/service/engine.go:34`).
-Un rate limit acá sería una decisión de despliegue, no del módulo.
+**Por qué se acepta (y qué se pierde).** El módulo vive en loopback y lo expone el
+daemon. La convención de RAM la maneja el motor (`ramHeadroomMB`,
+`internal/service/engine.go:34`) y la serialización la hace su lock: **no hay
+corrida de datos**, y el `RWLock` es precisamente el mecanismo que evita que dos
+búsquedas toquen la misma sesión a la vez. Un rate limit en este módulo sería una
+decisión de despliegue, no del módulo: el lugar natural es el `http.Transport` del
+cliente (`MaxConnsPerHost`) o un middleware con semáforo en el daemon, que es donde
+se puede ver quién pidió qué.
 
-**Refactor sugerido.** Si hace falta, un `http.Transport` con `MaxConnsPerHost` en el
-cliente, o un middleware con semáforo en el daemon. No en el módulo.
+**Qué se pierde.** Sin un límite, el cliente que manda 10 búsquedas a la vez ve la
+última tardar ~10× y答题 504 en vez de un 429 que le dijera "esperá". Se pierde la
+**señal de cola**: el 504 dice "timeout", no "estás saturado". El costo es que el
+cliente que puede reintentar no sabe si reintentar sirve.
+
+**Por qué no se arregla acá.** Poner el semáforo en `api` cambiaría el contrato HTTP
+(aparecería un 429 nuevo) y mixingaría dos política de despliegue —cuántas
+búsquedas concurrentes y con qué timeout— en el módulo que sólo traduce HTTP. La
+decisión de cuánto es "mucho" es del que despliega, no del módulo.
 
 ---
 
