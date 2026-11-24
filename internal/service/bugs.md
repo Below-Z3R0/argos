@@ -28,7 +28,7 @@
 | BUG-12 | LOW | `engine.go:461`, `engine.go:485` | `ctx` no se usa en `Load` ni en `LoadModel`: una request cancelada no puede abortar una carga de 14,7 s. |
 | BUG-13 | LOW | `engine.go:416-421` | `Status.embedders_loaded` usa claves `embed:model/dims` y `Status.rerankers_loaded` usa ids pelados: dos formatos en la misma respuesta. |
 | BUG-14 | LOW | `engine.go:456` | `Status.ready` solo mira Qdrant: un daemon "ready" sin embedder responde el primer search en 14,7 s. |
-| BUG-15 | LOW | `engine.go:805` | El guard de RAM es *fail-open*: si no se puede leer la RAM del host (`available <= 0`), se carga igual y sin avisar. |
+| BUG-15 | LOW | `engine.go:840` | El guard de RAM es *fail-open* solo cuando **no se pudo medir** (`available = -1`): se carga igual y sin avisar. Con `available = 0` (agotada) **sí bloquea** |
 | BUG-16 | LOW | `engine.go:126`, `engine.go:153` | `ramAvailable` no es configurable desde afuera del paquete: no hay env var ni campo de config para ajustarlo en producción. |
 | BUG-17 | LOW | `engine.go:827-842` | `str()`/`num()` silencian los tipos de payload inesperados: un `path` ausente o de tipo raro produce un hit con `path` vacío. |
 | BUG-18 | MEDIUM | `engine.go:714-716`, `engine.go:797-810` | El guard de RAM comparte el centinela `ErrModelUnavailable` con el resto de los fallos de carga: el cliente no puede distinguir "no hay RAM" de "el modelo no existe" ni de "la sesión ONNX falló". El mensaje "RAM insuficiente" viaja en el body de un 503. |
@@ -419,18 +419,35 @@ una query ahora".
 
 ### BUG-15 — El guard de RAM falla abierto (LOW)
 
-**Dónde:** `engine.go:805`.
+**Estado:** ⚠️ **arreglado a medias** — el *fail-open* ahora es **explícito** y solo aplica al
+caso "no pude medir". El caso "no hay memoria" (`available = 0`) **bloquea**.
+
+**Dónde:** `engine.go:840`.
 
 ```go
-if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+available := resources.UnknownRAMMB            // -1 = "no pude medir"
+if e.ramAvailable != nil {
+    available = e.ramAvailable()
+}
+if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
 ```
 
-Si `ramAvailable()` devuelve `0` (no se pudo leer la RAM del host, o `e.ramAvailable == nil`), la
-condición es falsa y **el modelo se carga igual**, sin aviso. Un host donde `/proc/meminfo` no es
-legible queda sin protección de memoria.
+Si `ramAvailable()` devuelve `-1` (`resources.UnknownRAMMB`: no se pudo leer la RAM del host, o
+`e.ramAvailable == nil`), la condición es falsa y **el modelo se carga igual**, sin aviso. Un
+host donde `/proc/meminfo` no es legible queda sin protección de memoria.
 
 Es una decisión defendible (preferir funcionar a no funcionar), pero debería ser explícita: hoy
 es indistinguible de "hay RAM de sobra".
+
+**Lo que arregló este cambio.** Antes `0` significaba las dos cosas —"no pude leer" y "no
+queda ni un byte"— y el guard resolvía la ambigüedad en la dirección que dejaba pasar la
+carga: un cgroup **agotado** (`available = 0`) no bloqueaba (**BUG-11** de
+`internal/resources`). Ahora los dos casos son números distintos: `-1` = desconocido (no
+bloquea, política explícita) y `0` = agotado (bloquea). Cubierto por `TestCheckRAM`
+(`internal/service/lifecycle_test.go`).
+
+**Lo que queda abierto.** El `-1` sigue siendo fail-open: si la medición falla, la carga pasa
+sin aviso ni log. Un host con `/proc/meminfo` ilegible queda sin protección de memoria.
 
 ---
 

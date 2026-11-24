@@ -160,8 +160,9 @@ const ramHeadroomMB = 256   // engine.go:34
 
 func (e *Engine) checkRAM(m registry.Model) error {
     if m.Specs.RAMMB <= 0 { return nil }               // modelo sin coste declarado
-    available := e.ramAvailable()                       // inyectable en tests
-    if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+    available := resources.UnknownRAMMB                 // -1 = "no pude medir"
+    if e.ramAvailable != nil { available = e.ramAvailable() }  // inyectable en tests
+    if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
         return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB", ...)
     }
     return nil
