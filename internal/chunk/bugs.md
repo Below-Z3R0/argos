@@ -767,6 +767,22 @@ Verificado por el test de IDs dorados: los dos chunks con el mismo texto reciben
 
 ## B-10 — El overlap es a nivel de pieza: o repite un párrafo entero o no repite nada
 
+**Estado:** 🟡 **PROPUESTA** (2026-11-24) — **no se implementa.** `overlapTail`
+mete las últimas piezas **completas** que entran en el presupuesto de overlap:
+con `Overlap = 10` y párrafos de 10 palabras repite el párrafo entero; con
+párrafos de 50 no repite nada. El overlap no es una cantidad de texto
+predecible.
+**Opción (la que se propone):** cortar el overlap a nivel de palabra (el
+corte por palabra ya existe, `splitWords`) para que la cantidad de texto
+repetido sea exactamente `Overlap`, en vez de «una pieza o nada».
+**Por qué no se implementa:** cambia el texto de los chunks (y con él todos
+los `ID` del vault) y toca el mecanismo que B-11 acaba de dejar con el
+presupuesto bajo control: un overlap parcial tiene que entrar en el
+presupuesto del chunk que lo recibe, y eso es código nuevo en el camino
+crítico del corte.
+**Qué se pierde:** hasta que se decida, el overlap no garantiza nada: es el
+bug de fondo detrás de B-1 (la frase de la frontera se puede perder).
+
 **Severidad:** baja · **Archivo:** `chunk.go:170-188`
 
 `overlapTail` mete las últimas piezas **completas** que entran en el presupuesto
