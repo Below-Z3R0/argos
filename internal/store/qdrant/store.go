@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -75,6 +76,13 @@ func (s *Store) EnsureCollection(ctx context.Context, name string, dim int, quan
 		vectors := params.GetVectorsConfig().GetParamsMap().GetMap()
 		dense, ok := vectors["dense"]
 		if !ok {
+			// Two different situations end up here: the pre-Argos schema
+			// (one unnamed vector) and a named vector that is not called
+			// "dense". The second one has nothing old about it, and the
+			// message has to say which vector the collection really uses.
+			if names := vectorNames(vectors); len(names) > 0 {
+				return false, fmt.Errorf("qdrant: collection %s has no %q vector, it uses %s; drop it or use another collection (index.collection)", name, "dense", strings.Join(names, ", "))
+			}
 			return false, fmt.Errorf("qdrant: collection %s uses the old unnamed schema; drop it or use another collection (index.collection)", name)
 		}
 		if size := int(dense.GetSize()); size != 0 && size != dim {
@@ -420,6 +428,17 @@ func fieldTypeOf(name string) (qdrant.FieldType, bool) {
 // integer is an error. A field the store does not index has no known type, so
 // it gets both matches: the payload may hold it as a string or as a number,
 // and either one has to be found.
+// vectorNames lists the named vectors of a collection, so a diagnosis can
+// name the one the collection really uses.
+func vectorNames(vectors map[string]*qdrant.VectorParams) []string {
+	names := make([]string, 0, len(vectors))
+	for name := range vectors {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func filterFor(fields map[string]string) (*qdrant.Filter, error) {
 	must := make([]*qdrant.Condition, 0, len(fields))
 	for k, v := range fields {
