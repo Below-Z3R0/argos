@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/qdrant/go-client/qdrant"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -227,6 +228,11 @@ func (s *fakePoints) Upsert(_ context.Context, req *qdrant.UpsertPoints) (*qdran
 		return nil, s.f.upsertErr
 	}
 	s.f.upsertReqs = append(s.f.upsertReqs, req)
+	for _, p := range req.GetPoints() {
+		if err := validPointID(p.GetId()); err != nil {
+			return nil, err
+		}
+	}
 	if c := s.f.collections[req.GetCollectionName()]; c != nil {
 		for _, p := range req.GetPoints() {
 			c.points[p.GetId().GetUuid()] = p
@@ -249,6 +255,9 @@ func (s *fakePoints) Delete(_ context.Context, req *qdrant.DeletePoints) (*qdran
 	sel := req.GetPoints()
 	if ids := sel.GetPoints(); ids != nil {
 		for _, id := range ids.GetIds() {
+			if err := validPointID(id); err != nil {
+				return nil, err
+			}
 			delete(c.points, id.GetUuid())
 		}
 	}
@@ -408,5 +417,19 @@ func mustCollection(t *testing.T, f *fakeQdrant, name string) *fakeCollection {
 }
 
 func strPtr(v string) *string { return &v }
+
+// validPointID rejects the point ids the real Qdrant rejects. The server
+// parses the id as a UUID and answers InvalidArgument when it cannot, so a
+// double that accepted "id-1" would let the whole suite pass green with ids
+// that no production upsert could ever store.
+func validPointID(id *qdrant.PointId) error {
+	if id.GetNum() != 0 {
+		return nil
+	}
+	if _, err := uuid.Parse(id.GetUuid()); err != nil {
+		return status.Errorf(codes.InvalidArgument, "Unable to parse UUID: %s", id.GetUuid())
+	}
+	return nil
+}
 
 var _ = fmt.Sprintf
