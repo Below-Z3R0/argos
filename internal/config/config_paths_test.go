@@ -115,6 +115,27 @@ func TestFilePathLivesInsideArgosHome(t *testing.T) {
 	}
 }
 
+func TestFilePathRejectsARelativeArgosHome(t *testing.T) {
+	// BUG-10: a relative ARGOS_HOME used to produce a config path relative
+	// to the working directory: the same value meant two different files
+	// depending on where the binary was run.
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_HOME", "relative/path")
+	if _, err := FilePath(); err == nil {
+		t.Fatal("FilePath must fail when ARGOS_HOME is relative")
+	}
+}
+
+func TestHomeIsEmptyWithARelativeArgosHome(t *testing.T) {
+	// BUG-10: Home() hands out the state root. A relative one is not a
+	// usable root: every path built from it depends on the cwd.
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_HOME", "relative/path")
+	if got := Home(); got != "" {
+		t.Fatalf("Home() = %q, want empty", got)
+	}
+}
+
 func TestFilePathFailsWithoutHome(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("HOME", "")
@@ -123,16 +144,30 @@ func TestFilePathFailsWithoutHome(t *testing.T) {
 	}
 }
 
-func TestDefaultComposePointsAtTheOldRepoPath(t *testing.T) {
-	// BUG-3: the default checkout path no longer exists. The repo moved to
-	// ~/Documents/Github/Argos/argos. The literal is pinned here so the fix
-	// has to update this test on purpose.
+func TestDefaultComposePointsAtAnExistingCheckout(t *testing.T) {
+	// BUG-3: the default used to be a hardcoded path that no longer existed
+	// (~/Documents/Github/argos), so `argosctl init` wrote no .env and said
+	// nothing about it. The default is now the first checkout that really
+	// holds a compose.yaml, and empty when there is none.
 	clearConfigEnv(t)
 	fake := t.TempDir()
 	t.Setenv("HOME", fake)
-	want := filepath.Join(fake, "Documents", "Github", "argos")
-	if got := defaultCompose(); got != want {
-		t.Fatalf("defaultCompose() = %q, want %q", got, want)
+	if got := defaultCompose(); got != "" {
+		t.Fatalf("defaultCompose() = %q, want empty when no checkout exists", got)
+	}
+
+	checkout := filepath.Join(fake, "Documents", "Github", "Argos", "argos")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultCompose(); got != "" {
+		t.Fatalf("defaultCompose() = %q, want empty when the checkout has no compose.yaml", got)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultCompose(); got != checkout {
+		t.Fatalf("defaultCompose() = %q, want %q", got, checkout)
 	}
 }
 
@@ -174,6 +209,70 @@ func TestDefaultVaultAndComposeAreEmptyWithoutUserHome(t *testing.T) {
 	}
 	if got := defaultCompose(); got != "" {
 		t.Fatalf("defaultCompose() = %q, want empty", got)
+	}
+}
+
+func TestLoadExpandsTildeInThePathFields(t *testing.T) {
+	// BUG-9: a leading "~" is expanded when the file is read: "~/Knowledge"
+	// is the natural way to write a path and it used to be rejected as
+	// relative.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+
+	cfg, err := loadConfig(t, "paths:\n  home: ~/Services/argos\n  vault: ~/Knowledge\n  compose: ~/Documents/Github/Argos/argos\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if want := filepath.Join(fake, "Services", "argos"); cfg.Paths.Home != want {
+		t.Fatalf("paths.home = %q, want %q", cfg.Paths.Home, want)
+	}
+	if want := filepath.Join(fake, "Knowledge"); cfg.Paths.Vault != want {
+		t.Fatalf("paths.vault = %q, want %q", cfg.Paths.Vault, want)
+	}
+	if want := filepath.Join(fake, "Documents", "Github", "Argos", "argos"); cfg.Paths.Compose != want {
+		t.Fatalf("paths.compose = %q, want %q", cfg.Paths.Compose, want)
+	}
+}
+
+func TestExpandTildeLeavesTheOtherPathsAlone(t *testing.T) {
+	// Only a leading "~" is expanded: "~user/x" is another user's home and
+	// "a~b" is a plain relative path.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	if got := expandTilde("~user/x"); got != "~user/x" {
+		t.Fatalf("expandTilde(~user/x) = %q, want it unchanged", got)
+	}
+	if got := expandTilde("a~b"); got != "a~b" {
+		t.Fatalf("expandTilde(a~b) = %q, want it unchanged", got)
+	}
+	if got := expandTilde(""); got != "" {
+		t.Fatalf("expandTilde(\"\") = %q, want empty", got)
+	}
+	if got, want := expandTilde("~"), fake; got != want {
+		t.Fatalf("expandTilde(~) = %q, want %q", got, want)
+	}
+}
+
+func TestExpandTildeKeepsThePathWhenTheHomeIsUnknown(t *testing.T) {
+	// Without a home there is nothing to expand to: the path is returned as
+	// it is and Validate() rejects it with its usual message.
+	clearConfigEnv(t)
+	t.Setenv("HOME", "")
+	if got := expandTilde("~/Services/argos"); got != "~/Services/argos" {
+		t.Fatalf("expandTilde = %q, want it unchanged", got)
+	}
+}
+
+func TestDefaultHomeExpandsATilde(t *testing.T) {
+	// BUG-9: the env overrides go through the same expansion as the file.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	t.Setenv("ARGOS_HOME", "~/Services/argos")
+	if want := filepath.Join(fake, "Services", "argos"); Home() != want {
+		t.Fatalf("Home() = %q, want %q", Home(), want)
 	}
 }
 
@@ -337,31 +436,46 @@ func TestLoadFailsOnUnreadablePath(t *testing.T) {
 	}
 }
 
-func TestLoadMissingFileSkipsValidation(t *testing.T) {
-	// BUG-7: a missing file returns the defaults without validating them, so
-	// a relative ARGOS_HOME is accepted here and rejected everywhere else.
+func TestLoadMissingFileValidatesTheDefaults(t *testing.T) {
+	// BUG-7: a missing file returns the defaults, and those defaults are
+	// validated like any other config: a relative ARGOS_HOME fails here
+	// instead of three layers down (or in Save).
 	clearConfigEnv(t)
 	t.Setenv("ARGOS_HOME", "relative/path")
 
-	cfg, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
-	if err != nil {
-		t.Fatalf("load: %v", err)
+	_, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
+	if err == nil {
+		t.Fatal("a relative ARGOS_HOME must fail the load")
 	}
-	if cfg.Paths.Home != "relative/path" {
-		t.Fatalf("paths.home = %q", cfg.Paths.Home)
-	}
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("the defaults themselves must not validate")
+	if !strings.Contains(err.Error(), "paths.home must be absolute") {
+		t.Fatalf("error = %v, want the home validation error", err)
 	}
 }
 
-func TestLoadIgnoresUnknownKeys(t *testing.T) {
-	// BUG-8: a typo in a key is accepted silently.
+func TestLoadRejectsUnknownKeys(t *testing.T) {
+	// BUG-8: a typo in a key was accepted silently: the section kept its
+	// default and the user believed they had configured it.
 	clearConfigEnv(t)
 
-	cfg, err := loadConfig(t, "chuncking:\n  max_tokens: 100\n")
+	_, err := loadConfig(t, "chuncking:\n  max_tokens: 100\n")
+	if err == nil {
+		t.Fatal("an unknown key must fail")
+	}
+	if !strings.Contains(err.Error(), "parse config") {
+		t.Fatalf("error = %v, want a parse error", err)
+	}
+	if !strings.Contains(err.Error(), "chuncking") {
+		t.Fatalf("error = %v, want the offending key in the message", err)
+	}
+}
+
+func TestLoadAcceptsAnEmptyFile(t *testing.T) {
+	// An empty config file is not an error: the defaults stand.
+	clearConfigEnv(t)
+
+	cfg, err := loadConfig(t, "")
 	if err != nil {
-		t.Fatalf("load: %v", err)
+		t.Fatalf("an empty file must load: %v", err)
 	}
 	if cfg.Chunking.MaxTokens != Default().Chunking.MaxTokens {
 		t.Fatalf("chunking.max_tokens = %d, want the default", cfg.Chunking.MaxTokens)
@@ -369,6 +483,88 @@ func TestLoadIgnoresUnknownKeys(t *testing.T) {
 }
 
 // --- save -----------------------------------------------------------------
+
+func TestLoadRejectsTwoDocuments(t *testing.T) {
+	// A config file with two YAML documents is a mistake, not a merge: the
+	// second one would be silently ignored.
+	clearConfigEnv(t)
+
+	_, err := loadConfig(t, "search:\n  hybrid: true\n---\nsearch:\n  hybrid: false\n")
+	if err == nil {
+		t.Fatal("two documents must fail")
+	}
+	if !strings.Contains(err.Error(), "single document") {
+		t.Fatalf("error = %v, want the single-document error", err)
+	}
+}
+
+func TestSaveDoesNotPersistAnEmptyCompose(t *testing.T) {
+	// The empty compose would shadow the detected default: the file wins
+	// over the default, so a "compose: \"\"" saved once would leave the
+	// config without compose forever, even after the checkout appears.
+	clearConfigEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := validConfig(t)
+	cfg.Paths.Compose = ""
+	if err := cfg.Save(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "compose:") {
+		t.Fatalf("an empty compose must not be written:\n%s", data)
+	}
+}
+
+func TestLoadKeepsTheDetectedComposeWhenTheFileHasNone(t *testing.T) {
+	// A file without compose keeps the detected default: the compose is
+	// where the stack is, and the file does not get to freeze it at "no
+	// checkout".
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	checkout := filepath.Join(fake, "Documents", "Github", "Argos", "argos")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadConfig(t, "paths:\n  home: /srv/argos\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Paths.Compose != checkout {
+		t.Fatalf("paths.compose = %q, want the detected %q", cfg.Paths.Compose, checkout)
+	}
+}
+
+func TestLoadFallsBackToTheDetectedComposeWhenTheFileSetsItEmpty(t *testing.T) {
+	// An explicit "compose: \"\"" in the file is "not set": the file wins
+	// over the default everywhere else, but a frozen empty value would
+	// leave the config without compose forever.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	checkout := filepath.Join(fake, "Documents", "Github", "Argos", "argos")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadConfig(t, "paths:\n  compose: \"\"\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Paths.Compose != checkout {
+		t.Fatalf("paths.compose = %q, want the detected %q", cfg.Paths.Compose, checkout)
+	}
+}
 
 func TestSaveCreatesTheDirectory(t *testing.T) {
 	clearConfigEnv(t)
@@ -482,6 +678,9 @@ func TestValidateRejectsEveryBadValue(t *testing.T) {
 	cases := map[string]func(*Config){
 		"empty home":        func(c *Config) { c.Paths.Home = "" },
 		"relative home":     func(c *Config) { c.Paths.Home = "relative/path" },
+		"empty vault":       func(c *Config) { c.Paths.Vault = "" },
+		"relative vault":    func(c *Config) { c.Paths.Vault = "relative/path" },
+		"relative compose":  func(c *Config) { c.Paths.Compose = "relative/path" },
 		"unknown mode":      func(c *Config) { c.Resources.Mode = "turbo" },
 		"empty qdrant url":  func(c *Config) { c.Qdrant.URL = "" },
 		"empty collection":  func(c *Config) { c.Index.Collection = "" },
@@ -506,6 +705,18 @@ func TestValidateRejectsEveryBadValue(t *testing.T) {
 				t.Fatalf("expected a validation error for %q", name)
 			}
 		})
+	}
+}
+
+func TestValidateAcceptsAnAbsoluteVaultAndAnEmptyCompose(t *testing.T) {
+	// BUG-6: the vault is the corpus root and is validated like the home.
+	// An empty compose is legal: it means "no checkout", and `argosctl init`
+	// skips the compose step when it is empty.
+	cfg := validConfig(t)
+	cfg.Paths.Vault = t.TempDir()
+	cfg.Paths.Compose = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("an absolute vault and an empty compose must be accepted: %v", err)
 	}
 }
 
@@ -545,12 +756,20 @@ func TestValidateIgnoresChunkingWhenMaxTokensIsZero(t *testing.T) {
 
 func TestValidateAcceptsTheBoundaries(t *testing.T) {
 	cfg := validConfig(t)
-	cfg.Index.Dims = 8192
+	// BUG-11: 8192 was accepted because the ceiling was a round number, not
+	// a fact about the catalogue: no model in it produces more than 1024.
+	cfg.Index.Dims = 1024
 	cfg.Resources.PauseAtPct = 0
 	cfg.Chunking = Chunking{MaxTokens: 100, MinTokens: 100, Overlap: 99}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("the boundaries must be accepted: %v", err)
 	}
+
+	cfg.Index.Dims = 1025
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("dims above the biggest catalogue model must be rejected")
+	}
+	cfg.Index.Dims = 1024
 
 	cfg.Resources.PauseAtPct = 100
 	cfg.Chunking = Chunking{MaxTokens: 100, MinTokens: 0, Overlap: 0}
@@ -560,8 +779,9 @@ func TestValidateAcceptsTheBoundaries(t *testing.T) {
 }
 
 func TestValidateAcceptsATildePathOnlyAsNonAbsolute(t *testing.T) {
-	// There is no tilde expansion in this module: a "~" path is rejected as
-	// relative, and the message does not mention the tilde.
+	// The expansion happens in Load() and in the path helpers, before the
+	// validation. Validate() receives an already built Config: a "~" path in
+	// it is still relative and is rejected as such.
 	cfg := Default()
 	cfg.Paths.Home = "~/Services/argos"
 	err := cfg.Validate()

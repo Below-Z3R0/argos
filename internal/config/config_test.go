@@ -7,6 +7,8 @@ import (
 )
 
 func TestDefaultIsValid(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("HOME", t.TempDir())
 	cfg := Default()
 	if cfg.Paths.Home == "" {
 		t.Fatal("default home is empty")
@@ -20,6 +22,8 @@ func TestDefaultIsValid(t *testing.T) {
 }
 
 func TestLoadMissingReturnsDefaults(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("HOME", t.TempDir())
 	cfg, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
 	if err != nil {
 		t.Fatalf("missing file must not fail: %v", err)
