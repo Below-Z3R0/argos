@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **47 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **60 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -11,12 +11,12 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 
 | | antes | después |
 |---|---|---|
-| tests | 8 | **47** |
+| tests | 8 | **60** |
 | cobertura | 78.4% | **100.0%** |
 | `ingest_test.go` | 273 líneas | 273 líneas (sin tocar) |
-| `ingest_pipeline_test.go` | — | 929 líneas (nuevo) |
-| `ingest_prune_test.go` | — | 165 líneas (nuevo) |
-| `ingest_regresion_test.go` | — | 296 líneas (nuevo, 2026-11-19) |
+| `ingest_pipeline_test.go` | — | 1002 líneas (nuevo) |
+| `ingest_prune_test.go` | — | 420 líneas (nuevo) |
+| `ingest_regresion_test.go` | — | 301 líneas (nuevo, 2026-11-19) |
 | `ingest_partial_test.go` | — | 124 líneas (nuevo, 2026-11-19) |
 
 ---
@@ -44,6 +44,12 @@ Extiende `fakeStore` con un flag de error por operación (`ensureCollectionErr`,
 `ensurePayloadErr`, `upsertErr`, `deleteByIDsErr`, `deleteByPayloadErr`) y dos registros:
 `calls` (la secuencia de operaciones, para verificar el orden) y `deletedIDs` (qué ids se
 borraron). Es lo que permite ejercitar **cada rama de error** del pipeline sin Qdrant.
+
+Además tiene dos flags que cuentan llamadas, para fallar **una** de un tipo y dejar pasar las
+demás: `failUpsertAfter` (el upsert número N+1 falla) y `failDeleteByIDsCall` (el
+`DeleteByIDs` número N falla). Con el segundo se puede hacer que el borrado de los chunks stale
+falle mientras el rollback que viene después sí pasa — y al revés, que el rollback falle
+mientras el borrado stale pasa.
 
 ### `batchStore` (`ingest_pipeline_test.go`)
 
@@ -136,7 +142,7 @@ sabe de qué chunk vino.
 
 | test | qué fija |
 |---|---|
-| `TestTouchedFileWithSameContentIsSkipped` | un archivo **tocado** (mtime nuevo) pero con el **mismo contenido** se saltea por hash: no se re-embebe. Es el segundo chequeo, el que la puerta rápida no cubre. |
+| `TestTouchedFileWithSameContentIsSkipped` | un archivo **tocado** (mtime nuevo) pero con el **mismo contenido** se saltea por hash: no se re-embebe. |
 | `TestModelChangeReEmbedsChunksWithTheNewModel` | **BUG-6 (arreglado)**: cambiar de modelo **re-embebe** los chunks (el id del chunk no lleva el modelo, así que el reuso exige que el modelo coincida): el embedder vuelve a ser llamado, `Embed > 0`, `Reused == 0`, los vectores guardados son del modelo nuevo y el manifiesto declara el modelo nuevo. |
 | `TestFullRunReEmbedsWithTheNewModel` | `--full` también re-embebe con el modelo nuevo. |
 
@@ -184,9 +190,17 @@ afirman el comportamiento correcto.
 |---|---|
 | `TestReusedChunksKeepTheOldPayload` | **BUG-13 (MEDIUM)**: un chunk reusado no se re-escribe, así que su payload conserva los `tags` y el `file_hash` viejos. Un cambio de frontmatter no llega al índice. |
 | `TestReusedChunksKeepTheOldChunkIndex` | **BUG-13 (MEDIUM)**: el `chunk_index` del payload de un chunk reusado queda desfasado al insertar una sección antes. |
-| `TestEmptyFileIgnoresTheManifestPutError` | **BUG-14 (MEDIUM)**: la ruta de archivo vacío descarta el error del `manifest.Put` (`_ =`): `Stats.Errors` queda vacío y el manifiesto sigue con los chunks que ya no existen. |
-| `TestEmptiedFileIsReportedAsSkipped` | **BUG-15 (LOW)**: vaciar un archivo se reporta como `skipped` ("sin cambios") aunque sus puntos se acabaron de borrar. |
-| `TestFastPathSkipsAFileWhoseContentChanged` | **BUG-16 (MEDIUM)**: la puerta rápida (`mtime` + tamaño) saltea un archivo cuyo contenido cambió pero conserva el mtime y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo). |
+| `TestEmptyFileReportsTheManifestPutError` | **BUG-14 (MEDIUM, arreglado)**: la ruta de archivo vacío **propaga** el error del `manifest.Put` (`_ =` → `if err := ...; err != nil`): `Stats.Errors` lista `a.md` y el manifiesto sigue con los chunks que ya no existen (el `Put` falló). |
+| `TestEmptiedFileIsReportedAsUpdated` | **BUG-15 (LOW, arreglado)**: vaciar un archivo se reporta como `updated` (`Updated: 1, Skipped: 0`), no como "sin cambios", aunque sus puntos se acabaron de borrar. |
+| `TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` | **BUG-16 (MEDIUM, arreglado)**: un archivo cuyo contenido cambió pero conserva el `mtime` y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo) **se reindexa**: el índice deja de llevar el texto viejo. |
+| `TestAFailedUpsertLeavesNoUntrackedPoints` | **BUG-8 (MEDIUM, arreglado)**: un upsert que falla a mitad se revierte — el store queda como antes, sin puntos cuyos ids no están en el manifiesto (esos puntos no los puede borrar el prune nunca). |
+| `TestAManifestPutErrorLeavesNoUntrackedPoints` | **BUG-10 (LOW, arreglado)**: un `manifest.Put` fallido revierte el upsert — el store queda vacío y el manifiesto no dice que el archivo esté indexado. |
+| `TestPruneOfALegacyEntryDoesNotTakeThePointsOfASibling` | **BUG-8 (MEDIUM, arreglado)**: el prune de una entrada del manifiesto sin ids de chunk borra por `path`, no por `file_hash` — el hermano con el mismo contenido conserva sus puntos. |
+| `TestAFailedStaleDeleteLeavesNoUntrackedPoints` | **BUG-11 (LOW, arreglado)**: el borrado de los chunks stale falla **después** del upsert → se revierte también — el store queda como antes, sin puntos cuyos ids no están en el manifiesto. |
+| `TestARollbackFailureIsReportedWithTheUpsertError` | el rollback **también** puede fallar: el error nombra las dos cosas — el que pasó y el del rollback (`"… (rollback: …)"`), en vez de tapar el primero. |
+| `TestARollbackFailureIsReportedWithTheManifestError` | lo mismo cuando lo que falla es el `manifest.Put`: el error del rollback no tapa el del manifiesto. |
+| `TestARollbackWithoutPointsDoesNothing` | un rollback sin puntos que borrar **no toca** el store: no borra de más. |
+| `TestARollbackWithOnlyKnownIDsDoesNothing` | un rollback cuyos ids ya conoce el manifiesto **no borra nada**: son los puntos de la versión anterior del archivo, que el manifiesto todavía describe. |
 
 ## 2 ter. El indexado parcial (`ingest_partial_test.go`)
 
