@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **47 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **60 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -11,12 +11,12 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 
 | | antes | después |
 |---|---|---|
-| tests | 8 | **47** |
+| tests | 8 | **60** |
 | cobertura | 78.4% | **100.0%** |
 | `ingest_test.go` | 273 líneas | 273 líneas (sin tocar) |
-| `ingest_pipeline_test.go` | — | 929 líneas (nuevo) |
-| `ingest_prune_test.go` | — | 165 líneas (nuevo) |
-| `ingest_regresion_test.go` | — | 296 líneas (nuevo, 2026-11-19) |
+| `ingest_pipeline_test.go` | — | 1002 líneas (nuevo) |
+| `ingest_prune_test.go` | — | 420 líneas (nuevo) |
+| `ingest_regresion_test.go` | — | 301 líneas (nuevo, 2026-11-19) |
 | `ingest_partial_test.go` | — | 124 líneas (nuevo, 2026-11-19) |
 
 ---
@@ -44,6 +44,12 @@ Extiende `fakeStore` con un flag de error por operación (`ensureCollectionErr`,
 `ensurePayloadErr`, `upsertErr`, `deleteByIDsErr`, `deleteByPayloadErr`) y dos registros:
 `calls` (la secuencia de operaciones, para verificar el orden) y `deletedIDs` (qué ids se
 borraron). Es lo que permite ejercitar **cada rama de error** del pipeline sin Qdrant.
+
+Además tiene dos flags que cuentan llamadas, para fallar **una** de un tipo y dejar pasar las
+demás: `failUpsertAfter` (el upsert número N+1 falla) y `failDeleteByIDsCall` (el
+`DeleteByIDs` número N falla). Con el segundo se puede hacer que el borrado de los chunks stale
+falle mientras el rollback que viene después sí pasa — y al revés, que el rollback falle
+mientras el borrado stale pasa.
 
 ### `batchStore` (`ingest_pipeline_test.go`)
 
@@ -191,6 +197,10 @@ afirman el comportamiento correcto.
 | `TestAManifestPutErrorLeavesNoUntrackedPoints` | **BUG-10 (LOW, arreglado)**: un `manifest.Put` fallido revierte el upsert — el store queda vacío y el manifiesto no dice que el archivo esté indexado. |
 | `TestPruneOfALegacyEntryDoesNotTakeThePointsOfASibling` | **BUG-8 (MEDIUM, arreglado)**: el prune de una entrada del manifiesto sin ids de chunk borra por `path`, no por `file_hash` — el hermano con el mismo contenido conserva sus puntos. |
 | `TestAFailedStaleDeleteLeavesNoUntrackedPoints` | **BUG-11 (LOW, arreglado)**: el borrado de los chunks stale falla **después** del upsert → se revierte también — el store queda como antes, sin puntos cuyos ids no están en el manifiesto. |
+| `TestARollbackFailureIsReportedWithTheUpsertError` | el rollback **también** puede fallar: el error nombra las dos cosas — el que pasó y el del rollback (`"… (rollback: …)"`), en vez de tapar el primero. |
+| `TestARollbackFailureIsReportedWithTheManifestError` | lo mismo cuando lo que falla es el `manifest.Put`: el error del rollback no tapa el del manifiesto. |
+| `TestARollbackWithoutPointsDoesNothing` | un rollback sin puntos que borrar **no toca** el store: no borra de más. |
+| `TestARollbackWithOnlyKnownIDsDoesNothing` | un rollback cuyos ids ya conoce el manifiesto **no borra nada**: son los puntos de la versión anterior del archivo, que el manifiesto todavía describe. |
 
 ## 2 ter. El indexado parcial (`ingest_partial_test.go`)
 

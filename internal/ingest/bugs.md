@@ -1074,4 +1074,30 @@ comportamiento **actual**; el mensaje de fallo de cada uno dice qué invertir cu
 **Excepción:** BUG-6 ya está **arreglado** (commit `fix(ingest): re-embeder cuando cambia el
 modelo`, HEAD de `mod/ingest-fixes`): su test documentaba el bug y ahora afirma lo contrario.
 BUG-5 y BUG-7 también están arreglados (`f602c2a` y `0a5cbfb`).
-BUG-8, BUG-9, BUG-10, BUG-11, BUG-12, BUG-13, BUG-14, BUG-15 y BUG-16 siguen **sin corregir**.
+
+### La tanda MED/LOW de `mod/ingest-med2` (2026-11-24)
+
+Ocho entradas (BUG-8 a BUG-16), cada una cerrada con un commit propio. **Ninguna quedó sin
+estado.**
+
+| entrada | estado | commit |
+|---|---|---|
+| BUG-8 | ✅ arreglado | `1db5017` — la corrida fallida no deja puntos sin rastrear |
+| BUG-9 | 📝 propuesto | `7491589` — el cableado del lote de upsert cae en otro paquete |
+| BUG-10 | ✅ arreglado | `44cc074` — un error del manifiesto no deja puntos sin estado |
+| BUG-11 | ✅ arreglado | `d0428b5` — la corrida fallida no deja puntos sin rastrear |
+| BUG-13 | 📝 propuesto | `d15087c` — el payload del chunk reusado necesita una operación en el store |
+| BUG-14 | ✅ arreglado | `6d45c75` — la ruta de archivo vacío reporta el error del manifiesto |
+| BUG-15 | ✅ arreglado | `3b48d88` — vaciar un archivo se reporta como updated |
+| BUG-16 | ✅ arreglado | `cbada73` — el hash del contenido es el único criterio de skip |
+
+**Seis arregladas con test, dos propuestas.** BUG-12 ya estaba cerrado en `d0bb481` y no se
+reabrió.
+
+Los tests que documentaban un bug **no se borraron**: se invirtieron. `TestEmptiedFileIsReportedAsUpdated`
+afirmaba el "sin cambios" viejo; `TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` afirmaba
+que el cambio con el mismo `mtime` se perdía. Los de BUG-13 (`TestReusedChunksKeepTheOldPayload`,
+`TestReusedChunksKeepTheOldChunkIndex`) **siguen documentando el bug**: es lo que prueba que
+sigue abierto.
+
+Cobertura del paquete: **100.0%** (60 tests), sin bajar de la línea de base.

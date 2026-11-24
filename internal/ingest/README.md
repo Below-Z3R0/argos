@@ -4,8 +4,8 @@
 > `store/qdrant`, `manifest`, `vault`) son piezas independientes con contratos angostos, y eso es
 > lo que permite probar la lógica de diff **sin modelo y sin base vectorial**.
 
-- **Archivos:** `ingest.go` (412 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (929),
-  `ingest_prune_test.go` (165), `ingest_regresion_test.go` (296), `ingest_partial_test.go` (124).
+- **Archivos:** `ingest.go` (510 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (1002),
+  `ingest_prune_test.go` (420), `ingest_regresion_test.go` (301), `ingest_partial_test.go` (124).
 - **Cobertura:** ver `tests.md`.
 - **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-9 y BUG-13, los dos **PROPUESTOS**
   (el arreglo cae en `cmd/argosctl`/`internal/config` y en `internal/store/qdrant`, fuera de
