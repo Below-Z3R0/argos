@@ -79,9 +79,9 @@ tests de PDF **generan el PDF dentro del test** (`minimalPDF`, en
 | **`TestFrontmatterIsStrippedFromBody`** | **el test más importante del módulo**: ni `title:`, ni `tags:`, ni el `---`(initial) llegan al cuerpo de ninguna sección. Es el que garantiza que el frontmatter **no** contamine el embedding de los 6737 `.md` |
 | `TestWikilinksArePreservedVerbatim` | `[[Nota]]` y `[[Nota\|alias]]` llegan literales al texto |
 | `TestMarkdownTablesAndListsArePreserved` | tablas y listas se conservan tal cual |
-| `TestFrontmatterAfterBlankLineIsNotFrontmatter` | con una línea en blanco delante, el YAML **no** se detecta y queda en el cuerpo (BUG-03) |
-| `TestInvalidYAMLFrontmatterIsDroppedSilently` | YAML inválido ⇒ metadatos vacíos, bloque igual fuera del cuerpo, sin error (BUG-01) |
-| `TestHorizontalRuleAtTheTopSwallowsTheBody` | un `---` inicial seguido de otro `---` se come el párrafo intermedio (BUG-02) |
+| `TestFrontmatterAfterBlankLineIsFrontmatter` | con una línea en blanco delante, el frontmatter **se detecta**: el YAML no llega al cuerpo (BUG-03, arreglado) |
+| `TestInvalidYAMLFrontmatterIsReported` | YAML inválido ⇒ `Meta["frontmatter_error"]` con el motivo, metadatos vacíos y el bloque **en el cuerpo** (BUG-01 y BUG-02, arreglados) |
+| `TestHorizontalRuleAtTheTopKeepsTheBody` | un `---` inicial que no abre YAML **no** se come el párrafo intermedio (BUG-02, arreglado) |
 | `TestFrontmatterWithNestedFields` | los campos escalares pasan a `Meta`; un mapa anidado se stringifica entero (`map[autor:yo]`) |
 | `TestFrontmatterTagsAsScalarString` | `tags: uno` (string, no lista) ⇒ `Tags = ["uno"]` |
 | `TestFrontmatterTagsAsInvalidType` | `tags:` como mapa ⇒ `Tags = nil`, sin panic |
@@ -109,7 +109,7 @@ tests de PDF **generan el PDF dentro del test** (`minimalPDF`, en
 | Test | Qué afirma |
 |---|---|
 | `TestHTMLDropsScriptAndStyle` | `<script>` y `<style>` no llegan al cuerpo; el texto visible sí |
-| `TestHTMLKeepsNavAndFooter` | `<nav>` y `<footer>` **sí** llegan (comportamiento actual, BUG-05) |
+| `TestHTMLDropsNavAndFooter` | `<nav>`, `<header>` y `<footer>` **no** llegan al cuerpo; el contenido sí (BUG-05, arreglado) |
 | `TestHTMLHeadingsUpToH6` | los 6 niveles son secciones, con la miga completa |
 | `TestHTMLTitleFallsBackToFileName` | sin `h1`, el título sale del nombre del archivo |
 | `TestHTMLEntitiesAreDecoded` | `&eacute;` → `é`; las entidades no quedan en el texto |
@@ -122,6 +122,7 @@ tests de PDF **generan el PDF dentro del test** (`minimalPDF`, en
 |---|---|
 | `TestTextNormalizesCRLF` | `\r\n` → `\n` |
 | `TestTextEmptyFile` | un `.txt` vacío da una sección con cuerpo vacío |
+| `TestTextInvalidUTF8IsReplaced` | un `.txt` con bytes UTF-8 inválidos ⇒ el cuerpo es UTF-8 válido y el texto se conserva (BUG-12, arreglado) |
 | `TestTextMissingFile` | archivo inexistente ⇒ error |
 
 ### DOCX
@@ -134,6 +135,7 @@ tests de PDF **generan el PDF dentro del test** (`minimalPDF`, en
 | `TestDOCXNotAZip` | un `.docx` que no es ZIP ⇒ error |
 | `TestDOCXTitleStyleIsLevelOne` | el estilo `Title` es un heading de nivel 1 y da el título |
 | `TestDOCXEmptyParagraphIsDropped` | un párrafo vacío no ensucia el cuerpo |
+| `TestDOCXTableRowsAreKept` | las filas de una tabla llegan al cuerpo, celda por celda (BUG-06, arreglado) |
 
 ### EPUB
 
@@ -149,27 +151,31 @@ tests de PDF **generan el PDF dentro del test** (`minimalPDF`, en
 |---|---|
 | **`TestPDFNeedsOCRFlag`** | un PDF **sin capa de texto** ⇒ `Meta["needs_ocr"] == "true"` y 0 secciones, **sin error**. El PDF mínimo se genera en el test (`minimalPDFNoText`) |
 | `TestPDFExtractsTextLayer` | un PDF con texto ⇒ una sección con el texto, y **sin** `needs_ocr` |
-| `TestPDFCorruptFileFails` | un PDF roto ⇒ error que menciona el archivo |
+| `TestPDFCorruptFileFails` | un PDF roto ⇒ error que menciona el archivo; **sin** poppler ⇒ sin error y `needs_ocr` (BUG-08, arreglado) |
+| `TestPDFWithoutPopplerIsFlaggedForOCR` | sin poppler (PATH vacío) ⇒ sin error, `Meta["needs_ocr"] == "true"`, 0 secciones y el título del archivo (BUG-08, arreglado) |
+| `TestPDFTimesOutOnAHangingPdftotext` | un `pdftotext` colgado ⇒ error "timed out" en ~100 ms, no en 30 minutos (BUG-09, arreglado) |
 
-> Los tres **skipean** si `pdftotext` no está instalado. En una máquina con poppler cubren
-> el 88.9 % de `pdf.go`.
+> Los tests de PDF **skipean** si `pdftotext` no está instalado, salvo los que manipulan el
+> `PATH` a propósito (`TestPDFWithoutPopplerIsFlaggedForOCR`), que no dependen de poppler.
 
 ---
 
 ## `behaviour_test.go` (nuevo)
 
-Cada test **pina un bug documentado en `bugs.md`**: afirma el comportamiento **actual**, no
-el deseado. Si uno falla, el bug fue arreglado y hay que actualizar `bugs.md`.
+Cada test **pina un bug documentado en `bugs.md`**. Con la tanda MED/BAJA cerrada, los que
+existían **están invertidos**: ahora afirman el comportamiento **correcto**. Si uno de estos
+tests vuelve a rojo, el bug volvió.
 
-| Test | Bug que pina |
+| Test | Bug |
 |---|---|
-| `TestBehaviourBOMHidesFrontmatter` | BUG-03: el BOM impide detectar el frontmatter y el YAML queda en el cuerpo |
-| `TestBehaviourHTMLTitleGoesToTheBody` | BUG-04: el `<title>` va al cuerpo y el título cae al nombre del archivo |
-| `TestBehaviourHTMLNavIsNotStripped` | BUG-05: nav y footer no se limpian |
-| `TestBehaviourDOCXTableContentIsLost` | BUG-06: el contenido de las tablas de Word se pierde |
-| `TestBehaviourEPUBOrderIsAlphabetical` | BUG-07: `chapter10` va antes que `chapter2` |
-| `TestBehaviourInvalidUTF8ReachesTheBody` | BUG-12: los bytes UTF-8 inválidos llegan al cuerpo |
-| `TestBehaviourHugeLineAbortsTheFile` | BUG-13: una línea de 9 MiB aborta el archivo entero |
+| `TestBehaviourBOMDoesNotHideFrontmatter` | BUG-03 **arreglado**: el BOM ya no impide detectar el frontmatter y el YAML no queda en el cuerpo |
+| `TestBehaviourHTMLTitleIsTheDocumentTitle` | BUG-04 **arreglado**: el `<title>` es el título del documento y no va al cuerpo |
+| `TestBehaviourHTMLNavIsStripped` | BUG-05 **arreglado**: nav, header y footer no llegan al cuerpo |
+| `TestBehaviourDOCXTableContentIsKept` | BUG-06 **arreglado**: el contenido de las tablas de Word se conserva |
+| `TestBehaviourEPUBOrderFallsBackToAlphabetical` | BUG-07 **arreglado**: sin spine, el orden cae al de los nombres |
+| `TestBehaviourEPUBOrderFollowsTheSpine` | BUG-07 **arreglado**: con spine, el orden es el del libro |
+| `TestBehaviourInvalidUTF8IsReplaced` | BUG-12 **arreglado**: los bytes UTF-8 inválidos no llegan al cuerpo |
+| `TestBehaviourHugeLineIsKept` | BUG-13 **arreglado**: una línea de 9 MiB no aborta el archivo entero |
 
 ---
 
@@ -197,7 +203,11 @@ el deseado. Si uno falla, el bug fue arreglado y hay que actualizar `bugs.md`.
 | `TestConvertMissingFile` | archivo inexistente ⇒ `os.ErrNotExist` |
 | `TestConvertUnreachableServer` | el servidor caído ⇒ error `layout:` |
 | **`TestConvertRespectsContextCancellation`** | el request está atado al contexto del llamador: un contexto cancelado aborta la subida en < 1,5 s en vez de colgar |
-| `TestConvertHasAClientTimeout` | el cliente tiene timeout distinto de cero (hoy 10 min — BUG-10) |
+| `TestConvertHasAClientTimeout` | el cliente tiene timeout distinto de cero (hoy 5 min — BUG-10, arreglado) |
+| `TestConvertUsesTheConfiguredTimeout` | `Client.Timeout` acota la conversión: un docling colgado se corta en < 1,5 s (BUG-10, arreglado) |
+| `TestDefaultTimeoutIsNotTenMinutes` | el presupuesto por defecto es 5 min, no 10, y el `http.Client` usa el mismo (BUG-10, arreglado) |
+| `TestConvertReportsAnUnreachableSidecar` | un docling **caído** ⇒ `layout.ErrUnavailable` (BUG-11, arreglado) |
+| `TestConvertReportsATimeout` | un docling **lento** ⇒ `layout.ErrTimeout` (BUG-11, arreglado) |
 | `TestNewTrimsTrailingSlash` | `New` normaliza la URL base |
 | `TestTruncate` | el truncado a 200 bytes agrega `…` solo cuando hace falta |
 
@@ -208,9 +218,9 @@ el deseado. Si uno falla, el bug fue arreglado y hay que actualizar `bugs.md`.
 | Hueco | Motivo |
 |---|---|
 | PDF real del vault | requiere el vault; se cubre con un PDF mínimo generado en el test |
-| `pdftotext` ausente | los tests de PDF skipean; el camino del error ("pdftotext no instalado") **no** se puede ejercitar en una máquina que lo tiene instalado sin manipulated el `PATH` |
+| `pdftotext` ausente | los tests de PDF que dependen de poppler skipean; el camino sin poppler **sí** se ejercita, moviendo el `PATH` (`TestPDFWithoutPopplerIsFlaggedForOCR`) |
 | Benchmarks | fuera del alcance del encargo |
-| Fuzzing del frontmatter | `splitFrontmatter` es heurístico y ya tiene dos bugs (BUG-01, BUG-02): un `FuzzSplitFrontmatter` que verifique "lo que se descarta es YAML válido" sería el guardián natural |
+| Fuzzing del frontmatter | `splitFrontmatter` es heurístico: un `FuzzSplitFrontmatter` que verifique "lo que se descarta es YAML válido" y "nada se pierde" sería el guardián natural de BUG-01 y BUG-02 |
 | Integración con `chunk` | el contrato `Document` → `Chunk` está verificado en `internal/chunk`, no acá |
 
 ---

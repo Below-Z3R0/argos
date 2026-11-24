@@ -106,32 +106,44 @@ func TestMarkdownStringNormalizesCRLF(t *testing.T) {
 	}
 }
 
-func TestFrontmatterAfterBlankLineIsNotFrontmatter(t *testing.T) {
+// BUG-03: el frontmatter se detecta despues de una linea en blanco: el YAML
+// no puede quedar en el cuerpo, que contamina el embedding.
+func TestFrontmatterAfterBlankLineIsFrontmatter(t *testing.T) {
 	doc, err := Markdown{}.Parse(context.Background(), write(t, "\n---\ntitle: x\n---\n\ncuerpo\n"), "n.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(doc.Sections[0].Body(), "title: x") {
-		t.Fatalf("expected the block to stay in the body: %q", doc.Sections[0].Body())
+	if doc.Title != "x" {
+		t.Fatalf("title = %q, the frontmatter was not detected", doc.Title)
+	}
+	if strings.Contains(doc.Sections[0].Body(), "title: x") {
+		t.Fatalf("the frontmatter leaked into the body: %q", doc.Sections[0].Body())
 	}
 }
 
-func TestInvalidYAMLFrontmatterIsDroppedSilently(t *testing.T) {
-	doc, err := Markdown{}.Parse(context.Background(), write(t, "---\n: : :\n\tbad\n---\n\ncuerpo\n"), "n.md")
+// BUG-01: un frontmatter con YAML invalido no puede perder su error en
+// silencio: el documento se indexaba sin title, lang ni tags y sin aviso.
+func TestInvalidYAMLFrontmatterIsReported(t *testing.T) {
+	doc, err := Markdown{}.Parse(context.Background(), write(t, "---\n: : :\n	bad\n---\n\ncuerpo\n"), "n.md")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if doc.Meta["frontmatter_error"] == "" {
+		t.Fatalf("the YAML error was dropped: meta = %v", doc.Meta)
 	}
 	if doc.Title != "n" {
 		t.Fatalf("title = %q, the metadata was lost", doc.Title)
 	}
-	if strings.Contains(doc.Sections[0].Body(), "bad") {
-		t.Fatalf("frontmatter should still be stripped: %q", doc.Sections[0].Body())
+	// BUG-02: a block that is not valid YAML is not frontmatter, so it stays
+	// in the body instead of disappearing from the index.
+	if !strings.Contains(doc.Sections[0].Body(), "bad") {
+		t.Fatalf("the invalid block must stay in the body: %q", doc.Sections[0].Body())
 	}
 }
 
-func TestHorizontalRuleAtTheTopSwallowsTheBody(t *testing.T) {
-	// A document that starts with a thematic break (---) and has another one
-	// later is read as frontmatter: everything in between is dropped.
+// BUG-02: un `---` al principio del archivo no puede comerse el cuerpo. Si
+// el bloque entre los dos `---` no es YAML valido, es texto y se queda.
+func TestHorizontalRuleAtTheTopKeepsTheBody(t *testing.T) {
 	doc, err := Markdown{}.Parse(context.Background(), write(t, "---\n\nPARRAFO PERDIDO\n\n---\n\ndespues\n"), "n.md")
 	if err != nil {
 		t.Fatal(err)
@@ -140,8 +152,8 @@ func TestHorizontalRuleAtTheTopSwallowsTheBody(t *testing.T) {
 	for _, sec := range doc.Sections {
 		body += sec.Body() + "\n"
 	}
-	if strings.Contains(body, "PARRAFO PERDIDO") {
-		t.Fatalf("the paragraph should have been swallowed: %q", body)
+	if !strings.Contains(body, "PARRAFO PERDIDO") {
+		t.Fatalf("the paragraph was swallowed: %q", body)
 	}
 }
 

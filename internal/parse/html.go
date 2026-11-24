@@ -27,12 +27,14 @@ func (HTML) Parse(ctx context.Context, path, rel string) (Document, error) {
 	}
 	defer f.Close()
 
-	sections, err := sectionsFromHTML(f)
+	sections, htmlTitle, err := sectionsFromHTML(f)
 	if err != nil {
 		return Document{}, fmt.Errorf("parse %s: %w", rel, err)
 	}
 	title := strings.TrimSuffix(baseName(rel), extOf(rel))
-	if len(sections) > 0 && sections[0].Level == 1 && sections[0].Heading != "" {
+	if htmlTitle != "" {
+		title = htmlTitle
+	} else if len(sections) > 0 && sections[0].Level == 1 && sections[0].Heading != "" {
 		title = sections[0].Heading
 	}
 	return Document{
@@ -45,15 +47,22 @@ func (HTML) Parse(ctx context.Context, path, rel string) (Document, error) {
 }
 
 // sectionsFromHTML walks the token stream, turning h1-h3 into sections.
-// Script and style content is ignored: it is not prose.
-func sectionsFromHTML(r io.Reader) ([]Section, error) {
+// Script and style content is ignored: it is not prose. Nav, header and
+// footer are ignored too: the boilerplate of a site repeats on every page
+// and is noise inside the embedding (BUG-05).
+//
+// The content of <title> comes back apart: it is the title of the document
+// and not body text, and indexing it twice pollutes the embedding (BUG-04).
+func sectionsFromHTML(r io.Reader) ([]Section, string, error) {
 	z := html.NewTokenizer(r)
 	var sections []Section
 	var stack []Section
 	var current *Section
 	inHeading := 0
 	inSkip := 0
+	inTitle := false
 	var heading strings.Builder
+	var titleText strings.Builder
 
 	flush := func() {
 		if current != nil {
@@ -83,15 +92,18 @@ func sectionsFromHTML(r io.Reader) ([]Section, error) {
 		case html.ErrorToken:
 			flush()
 			if z.Err() != nil && z.Err().Error() != "EOF" {
-				return sections, z.Err()
+				return sections, "", z.Err()
 			}
-			return sections, nil
+			return sections, collapseSpace(titleText.String()), nil
 		case html.StartTagToken:
 			name, _ := z.TagName()
 			tag := string(name)
 			switch tag {
-			case "script", "style":
+			case "script", "style", "nav", "header", "footer":
 				inSkip++
+			case "title":
+				inTitle = true
+				titleText.Reset()
 			case "h1", "h2", "h3", "h4", "h5", "h6":
 				inHeading = int(tag[1] - '0')
 				heading.Reset()
@@ -104,10 +116,12 @@ func sectionsFromHTML(r io.Reader) ([]Section, error) {
 			name, _ := z.TagName()
 			tag := string(name)
 			switch tag {
-			case "script", "style":
+			case "script", "style", "nav", "header", "footer":
 				if inSkip > 0 {
 					inSkip--
 				}
+			case "title":
+				inTitle = false
 			case "h1", "h2", "h3", "h4", "h5", "h6":
 				if inHeading > 0 {
 					start(inHeading, strings.TrimSpace(heading.String()))
@@ -116,6 +130,10 @@ func sectionsFromHTML(r io.Reader) ([]Section, error) {
 			}
 		case html.TextToken:
 			if inSkip > 0 {
+				continue
+			}
+			if inTitle {
+				titleText.WriteString(string(z.Text()))
 				continue
 			}
 			text := strings.TrimSpace(string(z.Text()))
@@ -133,6 +151,11 @@ func sectionsFromHTML(r io.Reader) ([]Section, error) {
 			current.Lines = append(current.Lines, text)
 		}
 	}
+}
+
+// collapseSpace joins the words of a title with single spaces.
+func collapseSpace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func trimLines(lines []string) []string {
