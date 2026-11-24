@@ -506,11 +506,11 @@ func TestOverlapAgainstAStalePath(t *testing.T) {
 	}
 }
 
-// Si List() falla, create() descarta el error y la comprobación de
-// superposición desaparece entera.
-// Ver bugs.md → "Un error de List() desactiva la protección por superposición".
-// Si este test falla, el bug se arregló y hay que borrar el bloque de abajo.
-func TestOverlapCheckIsSkippedWhenListFails(t *testing.T) {
+// Si el root no se puede leer, la comprobación de superposición no puede
+// hacerse: Create falla en vez de dejar pasar cualquier corpus.
+// Ver bugs.md → "MEDIUM — Si List() falla, toda la protección por superposición
+// desaparece".
+func TestOverlapCheckFailsClosedWhenTheRootCannotBeRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("as root the permission bits do not restrict anything")
 	}
@@ -531,12 +531,14 @@ func TestOverlapCheckIsSkippedWhenListFails(t *testing.T) {
 	if _, err := m.List(); err == nil {
 		t.Skip("the root is still readable")
 	}
-	if _, err := m.Create(Meta{Name: "outer", Source: parent}); err != nil {
-		t.Fatalf("create failed: %v", err)
+	// Con el root ilegible no hay bases contra las que comparar: Create no
+	// puede validar la superposición y dice que no, en vez de dejarlo pasar.
+	_, err := m.Create(Meta{Name: "inner", Source: child})
+	if err == nil {
+		t.Fatal("Create succeeded without being able to check the overlap rule")
 	}
-	// BUG: el subdirectorio entra sin quejarse, aunque se superpone.
-	if _, err := m.Create(Meta{Name: "inner", Source: child}); err != nil {
-		t.Fatalf("el bug de List() ya no existe: la superposición se detectó (%v) (borrar este bloque)", err)
+	if !strings.Contains(err.Error(), "superposici") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

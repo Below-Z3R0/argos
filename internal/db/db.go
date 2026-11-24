@@ -174,9 +174,10 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 	// out, and letting it through is how the same corpus gets indexed twice.
 	existing, err := m.bases()
 	if err != nil {
-		// The root itself could not be read: nothing to compare against.
-		// Historical behavior, tracked as a MEDIUM in bugs.md.
-		existing = nil
+		// The root itself could not be read: there is no list of bases to
+		// compare against, so the overlap rule cannot be applied. Failing
+		// open here is how the same corpus gets indexed twice.
+		return Meta{}, fmt.Errorf("db: no se puede validar la superposición: no se pudo leer %s: %w", m.Root, err)
 	}
 	for _, other := range existing {
 		if other.err != nil {
