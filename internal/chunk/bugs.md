@@ -574,6 +574,19 @@ path ya lo empieza, o `parse` debería entregar el path sin el H1.
 
 ## B-5 — Rama muerta: el recorte `budget > MaxTokens`
 
+**Estado:** 🟠 **ACEPTADA** (2026-11-24) — **decidida, no borrada.** B-5 daba
+la guarda por rama muerta («con cualquier contador sensato `budget <=
+MaxTokens` siempre»). Con el orden de guardas que había, eso era falso (lo
+corrigió B-16) y al arreglar B-15 el camino con **contador normal**
+desapareció: hoy la guarda solo se alcanza con un `Counter` que devuelva un
+número negativo.
+**Decisión:** se conserva la guarda y su test
+(`TestPackClampsBudgetAboveMaxTokens`, con un contador de −100): es una línea
+de defensa contra un `Counter` inyectado que se comporte mal, y borrarla no
+cambia ningún resultado observable.
+**Qué se pierde:** una comparación por chunk (lo mismo que dice B-16) y nada
+más.
+
 **Severidad:** baja · **Archivo:** `chunk.go:137-139`
 
 ```go
