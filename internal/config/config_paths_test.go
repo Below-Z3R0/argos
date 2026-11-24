@@ -367,13 +367,30 @@ func TestLoadMissingFileValidatesTheDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadIgnoresUnknownKeys(t *testing.T) {
-	// BUG-8: a typo in a key is accepted silently.
+func TestLoadRejectsUnknownKeys(t *testing.T) {
+	// BUG-8: a typo in a key was accepted silently: the section kept its
+	// default and the user believed they had configured it.
 	clearConfigEnv(t)
 
-	cfg, err := loadConfig(t, "chuncking:\n  max_tokens: 100\n")
+	_, err := loadConfig(t, "chuncking:\n  max_tokens: 100\n")
+	if err == nil {
+		t.Fatal("an unknown key must fail")
+	}
+	if !strings.Contains(err.Error(), "parse config") {
+		t.Fatalf("error = %v, want a parse error", err)
+	}
+	if !strings.Contains(err.Error(), "chuncking") {
+		t.Fatalf("error = %v, want the offending key in the message", err)
+	}
+}
+
+func TestLoadAcceptsAnEmptyFile(t *testing.T) {
+	// An empty config file is not an error: the defaults stand.
+	clearConfigEnv(t)
+
+	cfg, err := loadConfig(t, "")
 	if err != nil {
-		t.Fatalf("load: %v", err)
+		t.Fatalf("an empty file must load: %v", err)
 	}
 	if cfg.Chunking.MaxTokens != Default().Chunking.MaxTokens {
 		t.Fatalf("chunking.max_tokens = %d, want the default", cfg.Chunking.MaxTokens)
