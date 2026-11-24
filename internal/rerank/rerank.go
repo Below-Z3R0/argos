@@ -19,6 +19,7 @@ import (
 	"github.com/daulet/tokenizers"
 	ort "github.com/yalue/onnxruntime_go"
 
+	"github.com/Below-Z3R0/argos/internal/config"
 	"github.com/Below-Z3R0/argos/internal/resources"
 	"github.com/Below-Z3R0/argos/internal/runtime"
 )
@@ -76,11 +77,13 @@ func New(opts Options) (*Reranker, error) {
 		return nil, fmt.Errorf("rerank: tokenizer: %w", err)
 	}
 
-	// One environment per process, shared with embed. Passing an empty path
-	// lets the shared initializer discover the bundled runtime, which is newer
-	// than the distro package.
-	if err := runtime.InitORT(opts.LibraryPath); err != nil {
-		return nil, fmt.Errorf("rerank: onnxruntime: %w", err)
+	// One environment per process, shared with embed. The library is
+	// resolved with the same discovery as the rest of the app: the copy
+	// Argos bundles wins over the system package, which can be older than
+	// the API the Go binding asks for.
+	lib := resolveLibrary(opts.LibraryPath)
+	if err := runtime.InitORT(lib); err != nil {
+		return nil, fmt.Errorf("rerank: onnxruntime %s: %w", lib, err)
 	}
 	so, err := ort.NewSessionOptions()
 	if err != nil {
@@ -111,6 +114,23 @@ func New(opts Options) (*Reranker, error) {
 		maxTokens: opts.MaxTokens, pairLimit: opts.PairTokens, batch: opts.BatchSize,
 		provider: provider, format: opts.Format, instruct: opts.Instruction,
 	}, nil
+}
+
+// resolveLibrary picks the ONNX Runtime shared library to load.
+//
+// An explicit path always wins. Without one, the discovery of
+// internal/runtime runs: the copy Argos bundles under its home wins over
+// the system package, because the system one can be older than the API the
+// Go binding asks for (ORT 1.29 against a binding that wants API 31).
+//
+// The module used to go straight to /usr/lib/libonnxruntime.so, so a
+// consumer that did not pass LibraryPath got an error that said nothing
+// about where the runtime really comes from. See bugs.md, BUG-3.
+func resolveLibrary(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	return runtime.DiscoverRuntime(config.Home())
 }
 
 // Close releases the session.

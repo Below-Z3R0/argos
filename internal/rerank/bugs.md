@@ -145,6 +145,13 @@ inicialice una vez y devuelva la ruta usada.
 
 ## BUG-3 — El módulo no usa el discovery del runtime: cae al del sistema, que puede ser viejo
 
+**Estado:** ✅ **arreglado** — `fix(rerank): el runtime se resuelve con el discovery del
+proyecto`. `New` llama a `resolveLibrary(opts.LibraryPath)`: una ruta explícita gana; si
+no, usa `runtime.DiscoverRuntime(config.Home())`, que prefiere la copia que Argos trae
+bajo `<home>/runtime` sobre el paquete del sistema. El error de inicialización ahora
+**nombra la librería** que se intentó cargar. Cubierto por `TestResolveLibrary*` en
+`library_test.go`.
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:78-84`
 
@@ -191,8 +198,17 @@ error confuso ("Error setting ORT API base: 2") en vez de "el runtime del
 sistema es viejo, instalá el de Argos". El error no dice nada del origen real
 del problema.
 
-**Arreglo:** que `internal/rerank` use `embed.DiscoverRuntime` (o el helper
-compartido que proponga el arreglo de BUG-2) en vez de la ruta fija.
+**Arreglo:** `resolveLibrary` (en `internal/rerank/rerank.go`) delega en
+`internal/runtime.DiscoverRuntime`, el helper compartido que `internal/embed`
+ya usa. El módulo **no importa `internal/embed`**: `internal/embed` importa a
+`internal/rerank` en su test de inicialización, así que importarlo desde acá
+sería un ciclo.
+
+El mensaje de error ahora incluye la librería:
+
+```
+rerank: onnxruntime /usr/lib/libonnxruntime.so: Platform-specific initialization failed: ...
+```
 
 ---
 
