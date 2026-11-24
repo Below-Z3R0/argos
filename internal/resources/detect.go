@@ -135,7 +135,7 @@ func gpuName(device, uevent string) string {
 	if name := nvidiaModel(uevent); name != "" {
 		return name
 	}
-	return pciID(uevent)
+	return ueventField(uevent, "PCI_ID")
 }
 
 // nvidiaInfoRoot is where the NVIDIA driver publishes one directory per
@@ -164,9 +164,6 @@ func nvidiaModel(uevent string) string {
 	}
 	return ""
 }
-
-// pciID reads the PCI id the uevent publishes ("8086:46A3"), or "".
-func pciID(uevent string) string { return ueventField(uevent, "PCI_ID") }
 
 // ueventField returns the value of a KEY= line of the uevent file.
 func ueventField(uevent, key string) string {
@@ -210,14 +207,9 @@ func vendorOf(id string) string {
 	}
 }
 
-func driverOf(uevent string) string {
-	for _, line := range strings.Split(uevent, "\n") {
-		if strings.HasPrefix(line, "DRIVER=") {
-			return strings.TrimPrefix(line, "DRIVER=")
-		}
-	}
-	return ""
-}
+// driverOf returns the driver the uevent publishes ("i915", "nvidia"), or
+// "" when the uevent has no DRIVER line.
+func driverOf(uevent string) string { return ueventField(uevent, "DRIVER") }
 
 func readTrim(path string) string {
 	data, err := os.ReadFile(path)
