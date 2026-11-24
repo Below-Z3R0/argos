@@ -373,12 +373,29 @@ func (m *Manager) unique(name string) string {
 	return fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
 }
 
+// accentFolds maps the accented latin letters to their base letter, so the
+// accent is transliterated instead of dropped: "Árbol" becomes "arbol" and
+// not "rbol". Without it two different folders ("Árbol" and "rbol") collapse
+// into the same slug and the second one gets a random suffix, so the name is
+// not reproducible.
+var accentFolds = map[rune]rune{
+	'á': 'a', 'à': 'a', 'ä': 'a', 'â': 'a', 'ã': 'a', 'å': 'a',
+	'é': 'e', 'è': 'e', 'ë': 'e', 'ê': 'e',
+	'í': 'i', 'ì': 'i', 'ï': 'i', 'î': 'i',
+	'ó': 'o', 'ò': 'o', 'ö': 'o', 'ô': 'o', 'õ': 'o',
+	'ú': 'u', 'ù': 'u', 'ü': 'u', 'û': 'u',
+	'ñ': 'n', 'ç': 'c', 'ý': 'y', 'ÿ': 'y',
+}
+
 // Slugify turns a folder name into a usable base name.
 func Slugify(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	var b strings.Builder
 	lastDash := false
 	for _, r := range s {
+		if base, ok := accentFolds[r]; ok {
+			r = base
+		}
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			b.WriteRune(r)
