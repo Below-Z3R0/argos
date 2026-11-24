@@ -23,11 +23,13 @@ import (
 )
 
 type fakeCollection struct {
-	dim     uint64
-	sparse  bool
-	unnamed bool
-	points  map[string]*qdrant.PointStruct
-	indexes map[string]string
+	dim      uint64
+	sparse   bool
+	unnamed  bool
+	distance qdrant.Distance
+	modifier qdrant.Modifier
+	points   map[string]*qdrant.PointStruct
+	indexes  map[string]string
 }
 
 type fakeQdrant struct {
@@ -64,11 +66,30 @@ func (f *fakeQdrant) seed(name string, dim uint64, sparse bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.collections[name] = &fakeCollection{
-		dim:     dim,
-		sparse:  sparse,
-		points:  map[string]*qdrant.PointStruct{},
-		indexes: map[string]string{},
+		dim:      dim,
+		sparse:   sparse,
+		distance: qdrant.Distance_Cosine,
+		modifier: qdrant.Modifier_Idf,
+		points:   map[string]*qdrant.PointStruct{},
+		indexes:  map[string]string{},
 	}
+}
+
+// seedWithMetric seeds a collection whose dense vector uses another
+// distance, the way a collection made by another tool would.
+func (f *fakeQdrant) seedWithMetric(name string, dim uint64, distance qdrant.Distance) {
+	f.seed(name, dim, true)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.collections[name].distance = distance
+}
+
+// seedWithoutIDF seeds a collection whose sparse vector has no modifier.
+func (f *fakeQdrant) seedWithoutIDF(name string, dim uint64) {
+	f.seed(name, dim, true)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.collections[name].modifier = qdrant.Modifier_None
 }
 
 // seedUnnamed creates a collection using the pre-Argos single-vector schema.
@@ -76,10 +97,12 @@ func (f *fakeQdrant) seedUnnamed(name string, dim uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.collections[name] = &fakeCollection{
-		dim:     dim,
-		unnamed: true,
-		points:  map[string]*qdrant.PointStruct{},
-		indexes: map[string]string{},
+		dim:      dim,
+		unnamed:  true,
+		distance: qdrant.Distance_Cosine,
+		modifier: qdrant.Modifier_Idf,
+		points:   map[string]*qdrant.PointStruct{},
+		indexes:  map[string]string{},
 	}
 }
 
@@ -123,12 +146,12 @@ func (s *fakeCollections) Get(_ context.Context, req *qdrant.GetCollectionInfoRe
 		}
 	} else {
 		params.VectorsConfig = qdrant.NewVectorsConfigMap(map[string]*qdrant.VectorParams{
-			"dense": {Size: c.dim, Distance: qdrant.Distance_Cosine},
+			"dense": {Size: c.dim, Distance: c.distance},
 		})
 	}
 	if c.sparse {
 		params.SparseVectorsConfig = qdrant.NewSparseVectorsConfig(map[string]*qdrant.SparseVectorParams{
-			"sparse": {Modifier: ptr(qdrant.Modifier_Idf)},
+			"sparse": {Modifier: ptr(c.modifier)},
 		})
 	}
 	return &qdrant.GetCollectionInfoResponse{
@@ -143,15 +166,24 @@ func (s *fakeCollections) Create(_ context.Context, req *qdrant.CreateCollection
 		return nil, s.f.createErr
 	}
 	s.f.createReqs = append(s.f.createReqs, req)
-	c := &fakeCollection{points: map[string]*qdrant.PointStruct{}, indexes: map[string]string{}}
+	c := &fakeCollection{
+		distance: qdrant.Distance_Cosine,
+		modifier: qdrant.Modifier_Idf,
+		points:   map[string]*qdrant.PointStruct{},
+		indexes:  map[string]string{},
+	}
 	if pm := req.GetVectorsConfig().GetParamsMap(); pm != nil {
 		c.dim = pm.GetMap()["dense"].GetSize()
+		c.distance = pm.GetMap()["dense"].GetDistance()
 	} else {
 		c.unnamed = true
 		c.dim = req.GetVectorsConfig().GetParams().GetSize()
 	}
-	if len(req.GetSparseVectorsConfig().GetMap()) > 0 {
+	if sp := req.GetSparseVectorsConfig().GetMap(); len(sp) > 0 {
 		c.sparse = true
+		if m := sp["sparse"].GetModifier(); m != qdrant.Modifier_None {
+			c.modifier = m
+		}
 	}
 	s.f.collections[req.GetCollectionName()] = c
 	return &qdrant.CollectionOperationResponse{Result: true}, nil

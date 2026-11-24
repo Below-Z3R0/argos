@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qdrant/go-client/qdrant"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -106,5 +107,41 @@ func TestFilterForKeepsKeywordMatchesForKeywordFields(t *testing.T) {
 func TestFilterForRejectsANonIntegerForAnIntegerField(t *testing.T) {
 	if _, err := filterFor(map[string]string{"mtime": "not-a-number"}); err == nil {
 		t.Fatal("filterFor accepted a non-integer for an integer field, want an error")
+	}
+}
+
+// BUG-M7 (MEDIUM): EnsureCollection accepted a collection whose dense vector
+// uses another distance metric. The whole pipeline assumes cosine, so every
+// score of such a collection means something else, and nothing said so.
+//
+// Fix: the metric and the sparse modifier are part of the schema the store
+// verifies.
+func TestEnsureCollectionRejectsAnotherDistanceMetric(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seedWithMetric("argos_euclid", 512, qdrant.Distance_Euclid)
+
+	_, err := s.EnsureCollection(ctx, "argos_euclid", 512, "int8")
+	if err == nil {
+		t.Fatal("EnsureCollection accepted a collection with another metric, want an error")
+	}
+	if !strings.Contains(err.Error(), "Euclid") {
+		t.Errorf("the error does not name the metric found: %v", err)
+	}
+}
+
+// BUG-M7b: the sparse vector without the IDF modifier is not the sparse
+// vector this index describes either.
+func TestEnsureCollectionRejectsASparseVectorWithoutIDF(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seedWithoutIDF("argos_noidf", 512)
+
+	_, err := s.EnsureCollection(ctx, "argos_noidf", 512, "int8")
+	if err == nil {
+		t.Fatal("EnsureCollection accepted a sparse vector without the IDF modifier, want an error")
+	}
+	if !strings.Contains(err.Error(), "modifier") {
+		t.Errorf("the error does not name the modifier: %v", err)
 	}
 }

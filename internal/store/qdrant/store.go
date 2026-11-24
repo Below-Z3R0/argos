@@ -80,8 +80,23 @@ func (s *Store) EnsureCollection(ctx context.Context, name string, dim int, quan
 		if size := int(dense.GetSize()); size != 0 && size != dim {
 			return false, fmt.Errorf("qdrant: collection %s has %d dims, this index uses %d; use another collection (index.collection)", name, size, dim)
 		}
-		if params.GetSparseVectorsConfig().GetMap()["sparse"] == nil {
+		// The metric decides what a score means: the whole pipeline assumes
+		// cosine (the scores are compared against --min-score, the RRF fusion
+		// mixes cosine scores, and the embeddings are trained for cosine).
+		// A collection with another metric is accepted silently otherwise,
+		// and every result is then meaningless.
+		if d := dense.GetDistance(); d != qdrant.Distance_Cosine {
+			return false, fmt.Errorf("qdrant: collection %s uses the %s metric, this index needs cosine; use another collection (index.collection)", name, d)
+		}
+		sparse := params.GetSparseVectorsConfig().GetMap()["sparse"]
+		if sparse == nil {
 			return false, fmt.Errorf("qdrant: collection %s has no sparse vector; use another collection (index.collection)", name)
+		}
+		// The sparse modifier changes the scores too: the README says the
+		// sparse vector uses the IDF modifier, so a collection without it is
+		// not the collection this index describes.
+		if m := sparse.GetModifier(); m != qdrant.Modifier_Idf {
+			return false, fmt.Errorf("qdrant: collection %s sparse vector uses the %s modifier, this index needs idf; use another collection (index.collection)", name, m)
 		}
 		return false, nil
 	}
