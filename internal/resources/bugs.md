@@ -327,6 +327,7 @@ externo, o el `lspci`), que es material para otro encargo.
 
 ## BUG-06 — El guard no tiene override: no hay forma de forzar la carga
 
+**Estado:** 📌 **PROPUESTA** — el guard se evalúa en `internal/service` (`engine.go:797-810`), así que el override tiene que estar donde el guard vive: este módulo solo entrega el número.
 **Severidad:** MEDIUM
 **Archivo:** `internal/resources/detect.go:105-124` (la fuente),
 `internal/service/engine.go:797-810` (el guard)
@@ -355,9 +356,25 @@ guard se evalúa **solo en cache miss** (`engine.go:667-670` y
 error aparece en el `load` siguiente, no en el que lo dispara. Es decir:
 **el error aparece tarde y sin forma de saltárselo**.
 
-**Arreglo:** `ARGOS_SKIP_RAM_CHECK=1` (o un flag de `argosd`), documentado
-como "cargar aunque el guard diga que no". Con eso, el diagnóstico de un
-"RAM insuficiente" espurio deja de ser un callejón sin salida.
+**Propuesta (escrita):** `internal/service.checkRAM` lee
+`ARGOS_SKIP_RAM_CHECK=1` antes de comparar: con la variable puesta, el guard
+no bloquea **y deja un aviso en el log** ("carga forzada, se saltó el guard de
+RAM"). El aviso importa: un override silencioso es un guard apagado, que es
+justo el modo de falla que el BUG-08 documenta.
+
+Alternativa de la misma forma: un flag `--skip-ram-check` de `argosctl` que
+viaje por la config hasta el service.
+
+**Qué se pierde si no se hace:** el "RAM insuficiente" es un error **sin
+remediación**. El usuario ve que su máquina de 8 GB no puede cargar un modelo de
+1,6 GB y no tiene ninguna salida: no puede bajar el `ram_mb` del catálogo sin
+editar un archivo del repo, y el daemon sigue reintentando y fallando igual.
+Es el caso de uso más común de este módulo y está sin resolver.
+
+**Nota (no lo arregla):** el guard se evalúa **solo en cache miss**, así que un
+modelo ya cargado nunca se descarga por falta de RAM — el error aparece en el
+`load` siguiente, no en el que lo dispara. El override arregla el diagnóstico,
+no el escurrimiento.
 
 ---
 
