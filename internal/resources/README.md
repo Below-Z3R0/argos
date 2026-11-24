@@ -39,8 +39,9 @@ func Best(gpus []GPU) (GPU, bool)          // dGPU > iGPU > nada
 |---|---|---|
 | índice | nombre de la entrada (`card0`, `card1`, …) | `Atoi` del sufijo; si falla, la tarjeta se ignora |
 | vendor | `cardN/device/vendor` | ID PCI: `0x10de`→nvidia, `0x1002`→amd, `0x8086`→intel, otro→unknown |
-| nombre | `cardN/device/product_name` | texto libre; vacío si el archivo no existe |
+| nombre | `cardN/device/product_name`, el `Model:` de `/proc/driver/nvidia/gpus/<slot>/information`, o el `PCI_ID` del `uevent` | la mejor fuente disponible, en ese orden. Ver `bugs.md` (BUG-17) |
 | driver | `cardN/device/uevent` | línea que empieza con `DRIVER=` |
+| VRAM propia | `cardN/device/mem_info_vram` | si el driver publica el tamaño de la VRAM, la tarjeta es discreta; si publica 0, es integrada. Ver `bugs.md` (BUG-05) |
 
 Reglas de filtrado (`detect.go:52-63`):
 

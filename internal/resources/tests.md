@@ -96,6 +96,10 @@ equivocado se desvía 1024x, un campo equivocado, gigabytes.
 | `TestDedicatedFollowsTheHardwareNotTheVendor` | **BUG-05:** `Dedicated()` sigue el hardware, no el vendor. Una APU de AMD (0 bytes de VRAM) es **integrada**, una dGPU de AMD (8 GB) es **dedicada**, una iGPU de Intel (sin atributo) no es dedicada, y `Best()` elige la dGPU de verdad |
 | `TestDedicatedFallsBackToTheVendorWithoutEvidence` | Una GPU que nadie escaneó (sin evidencia de hardware) se comporta como antes: el vendor decide |
 | `TestDedicatedIgnoresAnUnparsableVRAM` | Un `mem_info_vram` ilegible es "no sé", no "integrada": el vendor decide |
+| `TestGPUNameFallsBackToTheNvidiaModel` | **BUG-17:** el nombre de una NVIDIA sale del `Model:` de `/proc/driver/nvidia/gpus/<slot>/information`, correlacionado por el `PCI_SLOT_NAME` del `uevent` |
+| `TestGPUNameFallsBackToThePCIID` | Sin nombre de marketing, el nombre es el `PCI_ID` del `uevent`: un identificador del hardware, no un nombre inventado |
+| `TestGPUNameKeepsProductNameWhenItExists` | `product_name` gana sobre las otras fuentes |
+| `TestGPUNameEmptyWithoutAnySource` | Sin ninguna fuente de nombre, el nombre queda vacío: el módulo no inventa strings |
 | `TestBestSelection` | El orden de `Best`: dGPU primero, si no la primera de la lista, si no `(GPU{}, false)`. Un vendor `unknown` **igual** es una tarjeta y se devuelve (con provider CPU) |
 | `TestDetectInFilters` | Cada entrada que el escaneo debe descartar: conector (`card1-DP-1`), no-card (`renderD128`), índice no numérico (`cardfoo`), vendor desconocido (`0x1234`), y card sin archivo `vendor` |
 | `TestDetectInSortsByNumericIndex` | `card9` va **antes** que `card10`. El orden del directorio es lexicográfico (`card10` < `card9`); el orden del resultado es numérico. Un `sort.Slice` por string sería un bug |
