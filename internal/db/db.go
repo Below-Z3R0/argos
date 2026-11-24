@@ -210,6 +210,16 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 			return Meta{}, fmt.Errorf("db: no se puede validar la superposición: la base %s tiene el meta.json ilegible: %w",
 				other.name, other.err)
 		}
+		// A stored path that no longer exists cannot be compared with
+		// anything: the corpus may have moved, and the new corpus may be
+		// that same content under a new path. Failing closed here is what
+		// keeps the rule from letting the same tree in twice.
+		if other.meta.Source != "" {
+			if _, err := os.Stat(other.meta.Source); err != nil {
+				return Meta{}, fmt.Errorf("db: la base %s apunta a un origen que ya no existe (%s): quítala antes de crear otra base",
+					other.name, other.meta.Source)
+			}
+		}
 		// The comparison runs on resolved paths: "/data/vault" and
 		// "/data/alias -> /data/vault" are the same tree, and indexing it
 		// twice is exactly what the rule exists to prevent.
