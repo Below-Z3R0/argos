@@ -176,6 +176,11 @@ func Load(path string) (Config, error) {
 	if err := decodeStrict(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	// The paths written in the file can use "~": they are resolved here,
+	// before the validation that demands absolute paths.
+	cfg.Paths.Home = expandTilde(cfg.Paths.Home)
+	cfg.Paths.Vault = expandTilde(cfg.Paths.Vault)
+	cfg.Paths.Compose = expandTilde(cfg.Paths.Compose)
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -314,12 +319,30 @@ func Home() string {
 
 func defaultHome() string {
 	if dir := os.Getenv("ARGOS_HOME"); dir != "" {
-		return dir
+		return expandTilde(dir)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(home, "Services", "argos")
 	}
 	return ""
+}
+
+// expandTilde expands a leading "~" to the user's home directory: "~/x" is
+// the natural way to write a path in a config file. A path that does not
+// start with "~", or a home that cannot be resolved, is returned unchanged
+// (the validator rejects it later with a clear message).
+func expandTilde(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
 }
 
 // envOr reads an env override, stripping an http:// scheme where the config
@@ -333,7 +356,7 @@ func envOr(key string) string {
 
 func defaultVault() string {
 	if v := os.Getenv("ARGOS_VAULT"); v != "" {
-		return v
+		return expandTilde(v)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -367,7 +390,7 @@ var composeCandidates = []string{
 // result is empty, and `argosctl init` skips the compose step.
 func defaultCompose() string {
 	if dir := os.Getenv("ARGOS_COMPOSE_DIR"); dir != "" {
-		return dir
+		return expandTilde(dir)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

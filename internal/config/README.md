@@ -74,19 +74,19 @@ los callers a chequearlo (`FilePath()` sí devuelve error cuando `Home()` es `""
 
 ### Expansión de `~`
 
-**No hay ninguna.** `config.go` no contiene un solo handling de `~` (verificado por grep
-sobre el repo: `rg '"~"' --type go` → 0 resultados fuera de este módulo).
-Consecuencias:
+**Sí hay, y se aplica al leer el archivo y al leer el env.** `expandTilde()`
+(`config.go`) convierte un `~` inicial en el home del usuario:
 
-- Los defaults se construyen con `os.UserHomeDir()` + `filepath.Join`, así que ya vienen
-  absolutos: nunca hace falta expandir `~` a mano para el home.
-- Si el usuario escribe `paths.home: ~/Services/argos` en el archivo, `Validate()` lo
-  rechaza: `paths.home must be absolute, got "~/Services/argos"` (`config.go:210`).
-  El error es claro, pero la causa no — el mensaje no menciona `~`.
+- `paths.home: ~/Services/argos` en el archivo → `$HOME/Services/argos`.
+- `ARGOS_HOME=~/Services/argos` → lo mismo.
 
-El encargo original pedía un test de "expansión de `~`". La expansión **no existe** en este
-módulo, así que el test verifica el comportamiento real: `~` **no** se expande y una ruta
-con `~` es rechazada por `Validate()` con un mensaje que no explica por qué.
+La expansión ocurre **antes** de `Validate()`, así que la ruta que se valida y la que se
+usa son la misma. Sólo se expande un `~` inicial (`~` o `~/...`): `~user/x` no se toca y
+`Validate()` lo rechaza como relativa.
+
+`Validate()` por sí solo **no** expande: recibe un `Config` ya construido, y una ruta con
+`~` en ella sigue siendo relativa. Por eso el test de `Validate()` sigue exigiendo que
+`~/Services/argos` no valide — la expansión es de `Load()` y de los helpers de path.
 
 ---
 
