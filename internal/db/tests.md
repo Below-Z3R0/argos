@@ -1,6 +1,6 @@
 # Tests de `internal/db`
 
-> 4 archivos, 57 tests (7 + 29 + 4 + 17), **95.8%** de cobertura de statements (antes: 88.2%).
+> 4 archivos, 57 tests (8 + 28 + 4 + 17), **91.9%** de cobertura de statements (antes: 88.2%).
 > Sin red, sin Qdrant, sin ONNX. Todo con `t.TempDir()`.
 >
 > ```bash
@@ -28,7 +28,7 @@ disparan la regla de superposición.
 | `TestCreateCollisionGetsSuffix` | Dos bases con el mismo nombre pedido reciben nombres distintos, el segundo con sufijo |
 | `TestListAndRemove` | `List` devuelve 2, `Remove("a")` deja 1, `Remove("nope")` falla |
 | `TestRejectsMissingSource` | Un `Source` inexistente se rechaza |
-| `TestSlugify` | Casos de slug: espacios, tildes, `__`, vacío → `base` |
+| `TestSlugify` | Casos de slug: espacios, tildes (transliteradas: `Árbol` → `arbol`), `__`, vacío → `base` |
 | `TestRejectsNestedSources` | Un subdirectorio de una base existente se rechaza |
 | `TestGenerationAllowsSameSource` | `CreateGeneration` sobre el mismo corpus pasa; `Create` normal no |
 
@@ -42,7 +42,7 @@ disparan la regla de superposición.
 |---|---|
 | `TestCollectionFollowsTheFinalName` | La colección derivada sigue al nombre **final** (post-colisión): dos bases nunca comparten colección |
 | `TestCollisionSuffixShape` | El sufijo tiene la forma `nombre-XXXX`, 4 hex |
-| `TestExplicitNameIsNotSlugified` | Un nombre explícito no pasa por `Slugify` (bug LOW) |
+| `TestExplicitNameIsSlugified` | Un nombre explícito **sí** pasa por `Slugify`: `Mi Base` → `mi-base`, colección `argos_mi-base` |
 | `TestExplicitCollectionIsAcceptedVerbatim` | Una colección explícita se respeta tal cual (bug MEDIUM) |
 | `TestExplicitCollectionDoesNotFollowTheUniqueName` | Base `v2-b63a` con colección `argos_v2`: la desalineación (bug MEDIUM). Si el test falla, el bug se arregló |
 
@@ -79,10 +79,10 @@ disparan la regla de superposición.
 |---|---|
 | `TestOverlapIsBidirectional` | Se rechaza tanto el subdirectorio de una base existente como una base que la contiene |
 | `TestWithinUsesPathSeparator` | `within()` usa el separador: `/a/bc` **no** está dentro de `/a/b` |
-| `TestOverlapDoesNotResolveSymlinks` | Un symlink al mismo corpus **entra**: la comparación es léxica (bug MEDIUM) |
+| `TestOverlapResolvesSymlinks` | Un symlink al mismo corpus **se rechaza**: la comparación corre sobre paths resueltos |
 | `TestGenerationOnlyAllowsTheExactSameSource` | `CreateGeneration` abre solo el path **exacto**; un subdirectorio sigue rechazado |
-| `TestOverlapAgainstAStalePath` | Si el corpus se movió, la base nueva entra sin conflicto: el path guardado envejece (bug LOW) |
-| `TestOverlapCheckIsSkippedWhenListFails` | Con el root ilegible, `List()` falla y la comprobación de superposición desaparece (bug MEDIUM) |
+| `TestOverlapAgainstAStalePath` | Si el corpus se movió, `Create` **falla cerrado** hasta que se quite la base con el path viejo |
+| `TestOverlapCheckFailsClosedWhenTheRootCannotBeRead` | Con el root ilegible, `Create` **falla**: sin lista de bases no hay comparación posible |
 
 ### Validaciones de create
 
@@ -91,9 +91,9 @@ disparan la regla de superposición.
 | `TestCreateRequiresSource` | `Source` vacío se rechaza |
 | `TestCreateRejectsFileSource` | Un archivo no es un corpus |
 | `TestCreateFailsWhenRootIsNotADirectory` | Si el root no es un directorio, `create` falla |
-| `TestCreateDoesNotValidateModelOrDims` | Modelo y dims vacíos se aceptan: el paquete no valida (bug MEDIUM) |
-| `TestCreateAcceptsMismatchedDims` | `Dims` que no coinciden con el modelo se aceptan (bug MEDIUM) |
-| `TestNameIsNotSanitized` | Un `Name` con `..` escribe el `meta.json` fuera del root (bug MEDIUM) |
+| `TestCreateDoesNotValidateModelOrDims` | Modelo y dims vacíos se aceptan: el paquete no valida (**PROPUESTA**, ver `bugs.md`) |
+| `TestCreateAcceptsMismatchedDims` | `Dims` que no coinciden con el modelo se aceptan (**PROPUESTA**, ver `bugs.md`) |
+| `TestNameCannotEscapeTheRoot` | Un `Name` con `..` se rechaza: el `meta.json` no se escribe fuera del root |
 
 ---
 
@@ -121,31 +121,31 @@ disparan la regla de superposición.
 
 | Test | Qué fija |
 |---|---|
-| `TestCreateAcceptsNamesThatRemoveRejects` | `Create` acepta `a/b` y `../escapada`; `Remove` los rechaza. La base queda creada y **sin forma de borrarse** |
-| `TestBaseOutsideTheRootIsInvisible` | La base `../escapada` escribe el `meta.json` fuera del root y `List()` no la ve |
-| `TestGetReachesOutsideTheRoot` | `Get` sí alcanza un nombre con `..`: lee el `meta.json` fuera de la raíz |
-| `TestCreateWithDotDotStaysInsideTheRoot` | `".."` sí escapa… no: `unique()` lo renombra, porque `<root>/..` existe. Documenta por qué `".."` es menos grave que `"../escapada"` |
+| `TestCreateRejectsTheNamesThatRemoveRejects` | `Create` **rechaza** `a/b`, `../escapada` y `..`: ya no deja bases que la API no pueda borrar |
+| `TestBaseOutsideTheRootIsNeverCreated` | La base `../escapada` **no se crea**: ningún `meta.json` se escribe fuera del root |
+| `TestGetDoesNotReachOutsideTheRoot` | `Get` **no** alcanza un nombre con `..`: leer tampoco sale de la raíz |
+| `TestCreateRejectsDotDot` | `".."` se rechaza, no se renombra: el nombre aceptado tiene que ser el que `Remove` puede borrar |
 
 ### Directorios huérfanos y symlinks
 
 | Test | Qué fija |
 |---|---|
 | `TestOrphanDirectoryBlocksTheNameAndCannotBeRemoved` | Un directorio sin `meta.json` **ocupa el nombre** (`unique` lo renombra) y `Remove` lo rechaza: el nombre queda squateado para siempre |
-| `TestListSkipsSymlinkedBaseButGetFindsIt` | `List()` salta los symlinks (`e.IsDir()` es `false` para un enlace) pero `Get()` los sigue |
-| `TestRemoveDeletesTheSymlinkNotTheTarget` | `Remove` borra el enlace, no el destino: la base real queda en disco |
+| `TestListShowsTheSymlinkedBaseAndGetFindsIt` | `List()` y `Get()` ven **las mismas** bases: una base enlazada aparece en `db list` |
+| `TestRemoveDeletesTheSymlinkedBaseAndItsTarget` | `Remove` borra la base enlazada **entera**: el directorio destino y el enlace |
 
 ### Bordes de `within`
 
 | Test | Qué fija |
 |---|---|
-| `TestEmptySourceInAMetaBlocksEveryNewBase` | `within(child, "")` da `true` para cualquier path absoluto: una base con `source` vacío bloquea **todas** las creations |
-| `TestRootSourceDoesNotOverlapWithSubdir` | `within("/a", "/")` es `false`: una base sobre `/` no se superpone con sus subcarpetas |
+| `TestEmptySourceInAMetaBlocksNothing` | `within(child, "")` es `false`: una base con `source` vacío **no** bloquea las creations |
+| `TestRootSourceOverlapsWithSubdir` | `within("/a", "/")` es `true`: una base sobre `/` **se** superpone con sus subcarpetas |
 
 ### Nombre y colección desalineados
 
 | Test | Qué fija |
 |---|---|
-| `TestGenerationKeepsTheOldCollectionOnCollision` | `CreateGeneration` con colección explícita: `unique()` renombra el nombre pero la colección se queda con la del nombre viejo |
+| `TestGenerationRefusesTheCollectionOfAnotherBase` | `CreateGeneration` **rechaza** la colección de otra base: dos bases no comparten colección |
 | `TestReindexOnACorruptPreviousGenerationMisalignsNameAndCollection` | El caso que dispara `db reindex`: la generación anterior corrupta deja la base nueva apuntando a la colección de la vieja |
 
 ### La CLI y el arreglo de "base corrupta"
@@ -159,10 +159,10 @@ disparan la regla de superposición.
 
 | Test | Qué fija |
 |---|---|
-| `TestCorpusContainingTheRootIsAccepted` | El corpus puede ser un ancestro de la raíz de bases: la base se indexa a sí misma |
-| `TestMetaNameDifferentFromDirectoryLeavesTheBaseHalfRemoved` | El `name` del `meta.json` puede no ser el del directorio: `db rm` borra la colección y después falla al borrar el directorio |
-| `TestTwoBasesCanShareTheSameCollection` | Una colección explícita se puede repetir entre dos bases: `db rm` de una deja a la otra sin colección |
-| `TestUniqueTreatsADanglingSymlinkAsFree` | `unique()` usa `os.Stat` (sigue symlinks): un symlink colgante hace fallar `Create` con `file exists` y no se puede quitar por la API |
+| `TestCorpusContainingTheRootIsRejected` | El corpus **no** puede ser un ancestro de la raíz de bases: la base se indexaría a sí misma |
+| `TestMetaNameDifferentFromDirectoryStillRemovesTheBase` | El `name` del `meta.json` puede no ser el del directorio: **manda el directorio**, y `db rm` borra la base correcta |
+| `TestTwoBasesCannotShareTheSameCollection` | Una colección explícita **no** se puede repetir entre dos bases: una colección, una base |
+| `TestUniqueTreatsADanglingSymlinkAsTaken` | `unique()` **no** sigue los symlinks: un enlace colgante ocupa el nombre y `Create` toma otro |
 
 ---
 
@@ -178,13 +178,15 @@ disparan la regla de superposición.
 | `Create` | 100% | 100% |
 | `CreateGeneration` | 100% | 100% |
 | `create` | 85.7% | **92.9%** |
-| `Remove` | 100% | **84.6%** |
+| `Remove` | 100% | **83.3%** |
 | `within` | 100% | 100% |
-| `unique` | 88.9% | **100%** |
+| `unique` | 88.9% | **88.9%** |
 | `Slugify` | 100% | 100% |
-| **total** | **88.2%** | **95.8%** |
+| `removeSymlink` | — | **50.0%** |
+| `resolvePath` | — | **77.8%** |
+| **total** | **88.2%** | **91.9%** |
 
-### Lo que queda sin cubrir (4 statements)
+### Lo que queda sin cubrir
 
 | Statement | Por qué |
 |---|---|
@@ -224,7 +226,7 @@ disco. Por eso los tests de este módulo son tan baratos: un `t.TempDir()` y nad
   Si alguien arregla el bug, el test falla y avisa de que hay que borrar el bloque. Es
   intencional: un test que pasa siempre no distingue "bug presente" de "bug arreglado".
 
-- `TestOverlapCheckIsSkippedWhenListFails` hace `chmod 0o300` sobre el root y necesita
+- `TestOverlapCheckFailsClosedWhenTheRootCannotBeRead` hace `chmod 0o300` sobre el root y necesita
   permisos reales: salta si corre como root (`os.Geteuid() == 0`).
 
-- `TestOverlapDoesNotResolveSymlinks` salta si el filesystem no soporta symlinks.
+- `TestOverlapResolvesSymlinks` salta si el filesystem no soporta symlinks.
