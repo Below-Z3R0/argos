@@ -360,17 +360,30 @@ func TestCutRunesKeepsTheFlagIntact(t *testing.T) {
 	}
 }
 
-func TestCharacterization_AbbreviationsSplitTheSentence(t *testing.T) {
-	// splitSentences (chunk.go:222) corta en cualquier terminador seguido de
-	// espacio: una abreviatura parte la frase en dos (bugs.md B-1).
-	got := splitSentences("El Sr. Garcia dijo que si.")
-	want := []string{"El Sr.", "Garcia dijo que si."}
-	if len(got) != len(want) {
-		t.Fatalf("sentences = %q, want %q", got, want)
+// B-1: splitSentences no parte la frase despues de una abreviatura: la
+// segunda mitad de la frase se queda sin sujeto.
+func TestAbbreviationsDoNotSplitTheSentence(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"El Sr. Garcia dijo que si.", []string{"El Sr. Garcia dijo que si."}},
+		{"El Dr. Smith fue a la oficina. Volvio temprano.",
+			[]string{"El Dr. Smith fue a la oficina.", "Volvio temprano."}},
+		{"Comemos pan, queso, etc. y despues dormimos.",
+			[]string{"Comemos pan, queso, etc. y despues dormimos."}},
+		{"Ver p.ej. el manual. Fin.",
+			[]string{"Ver p.ej. el manual.", "Fin."}},
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("sentence %d = %q, want %q", i, got[i], want[i])
+	for _, c := range cases {
+		got := splitSentences(c.in)
+		if len(got) != len(c.want) {
+			t.Fatalf("%q: sentences = %q, want %q", c.in, got, c.want)
+		}
+		for i := range c.want {
+			if got[i] != c.want[i] {
+				t.Fatalf("%q: sentence %d = %q, want %q", c.in, i, got[i], c.want[i])
+			}
 		}
 	}
 }
