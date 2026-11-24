@@ -1,6 +1,8 @@
 package db
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +59,25 @@ func TestGetDoesNotReachOutsideTheRoot(t *testing.T) {
 	}
 	if _, err := m.Get("../escapada"); err == nil {
 		t.Fatal("Get reached outside the root")
+	}
+}
+
+// Un nombre que no puede ser un directorio no puede ser una base: el error
+// de Get dice "no existe", no "pedido roto". Sin el centinela fs.ErrNotExist
+// el llamador tenía que adivinar si la base faltaba o el nombre era inválido.
+func TestGetWithAnInvalidNameIsAlsoNotFound(t *testing.T) {
+	m := manager(t)
+	for _, name := range []string{"a/b", "../escapada", "..", "."} {
+		_, err := m.Get(name)
+		if err == nil {
+			t.Fatalf("Get(%q) succeeded: the name is not a directory name", name)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Get(%q) = %v: the error does not say the base does not exist", name, err)
+		}
+		if !strings.Contains(err.Error(), "invalid name") {
+			t.Errorf("Get(%q) = %v: the error does not say the name is invalid", name, err)
+		}
 	}
 }
 

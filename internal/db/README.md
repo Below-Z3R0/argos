@@ -85,6 +85,12 @@ enlazada aparece en `db list` y se puede leer. `Remove` de una base enlazada bor
 real al que apunta **y** el enlace: borrar solo el enlace dejaba el `meta.json` en disco
 apuntando a una colección ya borrada.
 
+`Get()` valida el nombre como `Remove`: un nombre con separadores, `.` o `..` no puede ser un
+directorio dentro de la raíz, así que **no puede ser una base**. El error dice las dos cosas:
+`db: invalid name "a/b": file does not exist`. El centinela `fs.ErrNotExist` importa: quien
+llama (p. ej. `internal/service`) distingue así "esta base no existe" de "el servidor falló", y
+un nombre mal escrito no puede aparecer como un error interno.
+
 Consecuencia: una base con `meta.json` corrupto **desaparece de `db list`** pero el directorio
 sigue en disco. Por API `Remove` sí la borra (`db.go:139-162`), pero **desde la CLI no**:
 `db rm` hace `Get` antes de `Remove` (`cmd/argosctl/main.go:1877`) y aborta ahí. Ver `bugs.md`

@@ -111,7 +111,7 @@ disparan la regla de superposición.
 
 ---
 
-## `db_regresion_test.go` — la pasada de regresión (17 tests)
+## `db_regresion_test.go` — la pasada de regresión (18 tests)
 
 > Pasada de regresión **con contexto cero** (2026-11-19). No se sabe qué se cambió hace poco;
 > cada test documenta el **comportamiento actual** y por qué es un bug. Cuando se arregle, el
@@ -125,6 +125,7 @@ disparan la regla de superposición.
 | `TestBaseOutsideTheRootIsNeverCreated` | La base `../escapada` **no se crea**: ningún `meta.json` se escribe fuera del root |
 | `TestGetDoesNotReachOutsideTheRoot` | `Get` **no** alcanza un nombre con `..`: leer tampoco sale de la raíz |
 | `TestCreateRejectsDotDot` | `".."` se rechaza, no se renombra: el nombre aceptado tiene que ser el que `Remove` puede borrar |
+| `TestGetWithAnInvalidNameIsAlsoNotFound` | El error de `Get` con un nombre inválido envuelve `fs.ErrNotExist`: un nombre que no puede ser un directorio no puede ser una base, así que el llamador ve "no existe" y no "pedido roto" |
 
 ### Directorios huérfanos y symlinks
 
