@@ -1,32 +1,40 @@
 package vault
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
-// El match de ExcludeDirs era case-sensitive, a diferencia del de las
-// extensiones: `.MD` entra como `.md`, pero un directorio `Node_Modules` no se
-// saltaba con la lista por defecto (`node_modules`).
+// `File.Path` promises to be absolute, but `Walk` never made the root
+// absolute: with a relative root the path stayed relative.
 //
-// Este test documenta el bug: la aserción está invertida, el match del nombre
-// base no distingue mayúsculas de minúsculas.
-func TestExcludeDirsMatchesTheBaseNameIgnoringCase(t *testing.T) {
+// Este test documenta el bug: la aserción está invertida, el path sale
+// absoluto aunque la raíz sea relativa.
+func TestWalkReturnsAbsolutePathsWithARelativeRoot(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, root, "Node_Modules/x.md", "x")
-	writeFile(t, root, "VENV/y.md", "x")
-	writeFile(t, root, ".Venv/z.md", "x")
-	writeFile(t, root, "keep/w.md", "x")
+	writeFile(t, root, "sub/a.md", "x")
 
-	opts := DefaultOptions()
-	opts.ExcludeDirs = []string{"node_modules", "venv", ".venv"}
-	files, err := Walk(root, opts)
+	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, skip := range []string{"Node_Modules/x.md", "VENV/y.md", ".Venv/z.md"} {
-		if has(files, skip) {
-			t.Fatalf("%s must be excluded: the match ignores the case: %v", skip, rels(files))
-		}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
 	}
-	if !has(files, "keep/w.md") {
-		t.Fatalf("unexpected loss: %v", rels(files))
+
+	files, err := Walk("sub", DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("got %v", rels(files))
+	}
+	if !filepath.IsAbs(files[0].Path) {
+		t.Fatalf("path %q is not absolute", files[0].Path)
+	}
+	if _, err := os.Stat(files[0].Path); err != nil {
+		t.Fatalf("the absolute path does not point to the file: %v", err)
 	}
 }

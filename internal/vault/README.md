@@ -17,7 +17,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 | `WalkChecked(root, opts) (WalkResult, error)` | Igual, pero **informa qué no pudo leer**: el que indexa necesita esa diferencia |
 | `WalkResult` | `Files []File` + `Skipped []Skip`; `Partial() bool` dice si el recorrido fue incompleto |
 | `Skip` | Una entrada que el recorrido no pudo leer: `Path` + `Err` |
-| `File` | Un candidato: path absoluto (si la raíz es absoluta), rel, ext, tamaño, mtime |
+| `File` | Un candidato: path absoluto (siempre), rel, ext, tamaño, mtime |
 | `NormalizeExt(ext) string` | `"md"`, `".MD"`, `" .Pdf "` → `".md"`, `".pdf"`, `""` |
 | `Summarize(files) Summary` | Agrupa por extensión: cantidad y bytes |
 | `Hash(path) (string, error)` | sha256 del contenido, hex |
