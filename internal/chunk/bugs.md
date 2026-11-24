@@ -255,8 +255,18 @@ o comparar `used` contra `budget` incluyendo lo que cuesta unirlos.
 
 ## B-14 — `cutRunes` parte un cluster de grafemas: el emoji queda roto
 
+**Estado:** ✅ **ARREGLADO** (2026-11-24) · **Test (invertido):**
+`TestCutRunesKeepsGraphemeClustersIntact` (y `TestCutRunesKeepsTheFlagIntact`
+nuevo) · **Arreglo:** `cutRunes` corta por **clusters de grafemas**, no por
+runas: `graphemeClusters` agrupa la base con sus marcas combinantes, el ZWJ con
+su vecino, los modificadores de tono de piel y los indicadores regionales de a
+dos. Sin dependencias: es una aproximación de UAX #29 que cubre lo que un
+corte puede romper a la vista. · **Qué se pierde:** no es UAX #29 completo
+(no agrupa los Indicadores de escritura, ni las secuencias keycap, ni el
+`Indicador de Emoji` de texto); un cluster puede exceder el presupuesto cuando
+el cluster entero ya no entra, porque partirlo sería peor. ·
 **Severidad:** media · **Archivo:** `chunk.go:280-295` (`cutRunes`) ·
-**Reproducir:** `TestCharacterization_CutRunesSplitsGraphemeCluster`
+**Reproducir (antes):** `TestCharacterization_CutRunesSplitsGraphemeCluster`
 
 `cutRunes` corta por **runas**, no por **grafemas**. Una runa es una unidad
 de código; un grafema es lo que el usuario ve: un emoji con ZWJ (👨‍👩‍👧

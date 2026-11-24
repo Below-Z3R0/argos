@@ -120,9 +120,9 @@ func TestSeparatorsAreBudgeted(t *testing.T) {
 	}
 }
 
-// B-14: cutRunes corta por runas, no por grafemas: una secuencia ZWJ queda
-// partida y el texto indexado ya no contiene el emoji original.
-func TestCharacterization_CutRunesSplitsGraphemeCluster(t *testing.T) {
+// B-14: cutRunes no parte un cluster de grafemas: el emoji que el usuario ve
+// existe entero en algun chunk del indice.
+func TestCutRunesKeepsGraphemeClustersIntact(t *testing.T) {
 	runes := func(t string) int { return len([]rune(t)) }
 	family := "\U0001F468‍\U0001F469‍\U0001F467"
 	doc := parse.Document{Rel: "d.md", Title: "", Sections: []parse.Section{
@@ -133,11 +133,19 @@ func TestCharacterization_CutRunesSplitsGraphemeCluster(t *testing.T) {
 	if len(chunks) == 0 {
 		t.Fatal("expected chunks")
 	}
-	if !strings.Contains(chunks[0].Text, "‍") {
-		t.Fatalf("expected a dangling ZWJ at the cut, got %q", chunks[0].Text)
+	found := false
+	for i, c := range chunks {
+		if strings.Contains(c.Text, family) {
+			found = true
+		}
+		// Un ZWJ suelto es un cluster roto: el texto indexado ya no es el
+		// texto del documento.
+		if strings.Contains(c.Text, "‍") && !strings.Contains(c.Text, family) {
+			t.Fatalf("chunk %d has a dangling ZWJ: %q", i, c.Text)
+		}
 	}
-	if strings.Contains(chunks[0].Text, family) {
-		t.Fatalf("the emoji family was not split, the bug is fixed: %q", chunks[0].Text)
+	if !found {
+		t.Fatalf("the emoji family was split across chunks: %q", chunks[0].Text)
 	}
 }
 
