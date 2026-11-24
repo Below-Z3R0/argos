@@ -28,7 +28,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 |---|---|---|
 | `Include` | Extensiones a conservar (`".md"`, `"pdf"`). **Vacío significa todas** | `[".md"]` |
 | `Exclude` | Extensiones a quitar del conjunto incluido | vacío |
-| `ExcludeDirs` | Directorios a saltear por **nombre base**, a cualquier profundidad | `[".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"]` |
+| `ExcludeDirs` | Directorios a saltear por **nombre base**, a cualquier profundidad, **sin distinguir mayúsculas** | `[".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"]` |
 | `MaxSize` | Saltea archivos mayores a N bytes. `0` = sin límite | `0` |
 
 ## El filtro de extensiones
@@ -193,7 +193,8 @@ dentro **sí** es un error). Para el indexador, `WalkChecked` es la entrada corr
    (`vault.go:141-143`), con las consecuencias en `bugs.md`.
 2. `Exclude` gana sobre `Include`.
 3. `Include` vacío = todas las extensiones. `DefaultOptions()` es el único default seguro.
-4. `ExcludeDirs` matchea por nombre base, a cualquier profundidad.
+4. `ExcludeDirs` matchea por nombre base, a cualquier profundidad, sin distinguir mayúsculas de
+   minúsculas (igual que las extensiones).
 5. `Hash` es sha256 hex del contenido puro. Cambiarlo reindexa todo.
 6. Un error en una rama no aborta el recorrido y **queda registrado** en `WalkResult.Skipped`: el
    llamador puede distinguir "el vault tiene N" de "el vault tiene N y algunos más que no vi".

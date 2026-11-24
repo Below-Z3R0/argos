@@ -539,7 +539,11 @@ YAML pueden ser relativos.
 
 **Archivo:** `vault.go:71-79` (`dirSet`: solo `TrimSpace`) vs `vault.go:61-69` (`normalizeList`:
 también `ToLower`)
-**Estado:** verificado
+**Estado:** ✅ **arreglado** — `dirSet` normaliza con `ToLower` como `normalizeList`, y la
+comparación del nombre del directorio también baja a minúsculas. `ExcludeDirs: ["node_modules"]`
+saltea `Node_Modules`, `VENV` y `.Venv`. Cubierto por
+`TestExcludeDirsMatchesTheBaseNameIgnoringCase` (el test documentaba el bug: la aserción está
+invertida).
 
 Las extensiones se normalizan a minúsculas; los nombres de directorio no. Verificado:
 
