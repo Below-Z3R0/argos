@@ -899,6 +899,7 @@ como usada— es la que ya existía y produce el "RAM insuficiente" falso.
 
 ## BUG-15 — MEDIUM — El snapshot no reserva: dos cargas concurrentes se aprueban contra la misma cifra
 
+**Estado:** 📌 **PROPUESTA** — el arreglo es un lock de admisión global, y los locks viven en `internal/service` (`engine.go:665` y `engine.go:729`): este módulo no puede decidir el orden de las cargas.
 **Archivo:** `internal/resources/detect.go:110` (la medición),
 `internal/service/engine.go:691` y `engine.go:753` (las dos decisiones),
 `engine.go:665` y `engine.go:729` (las dos claves de lock)
@@ -923,8 +924,25 @@ consumidores legítimos del mismo número. Con el host era un bug benigno
 (el host tenía de sobra); con un cgroup es la diferencia entre "funciona" y
 "OOM kill".
 
-**Arreglo:** un lock de admission global en el service (no por modelo), o
-que el módulo exponga una reserva.
+**Propuesta (escrita):** dos opciones, y la segunda es un cambio de contrato
+de este módulo:
+
+1. **Un lock de admisión global en `internal/service`.** Hoy hay dos locks y
+   por eso las dos cargas corren en paralelo:
+   `embed:<model>/<dims>` (`engine.go:665`) y `rerank:<id>` (`engine.go:729`).
+   Con **un** lock de admisión (no uno por modelo) y el guard evaluado **dentro**
+   de ese lock, las dos cargas se aprueban una a una y la segunda ve la cifra
+   con la primera descontada.
+2. **Que el módulo exponga una reserva**: `ReserveRAMMB(n int) (release
+   func(), ok bool)`, que descuenta de un contador interno lo ya reservado
+   para que el segundo que llegue vea el número con el primero descontado.
+   Es un cambio de contrato de este módulo **y** necesita un consumidor, así
+   que queda como propuesta y no como arreglo aplicado.
+
+**Qué se pierde si no se hace:** el guard se puede superar **por construcción**:
+dos consumidores legítimos del mismo número. Con el host era un bug benigno
+(el host tenía de sobra); con un cgroup es la diferencia entre "funciona" y
+"OOM kill": 1600 + 800 MB contra un cgroup con 2000 MB libres.
 
 ---
 
