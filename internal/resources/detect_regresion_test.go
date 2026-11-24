@@ -19,12 +19,12 @@ import (
 
 // TestRegresionCgroupExhaustedReturnsZero pins BUG-11 (HIGH): a cgroup whose
 // usage has reached its limit yields free == 0, and availableRAMMB returns 0.
-// The caller in internal/service interprets 0 as "unknown, do not block"
-// (engine.go:805, `available > 0 && ...`), so the guard silently stops
-// protecting exactly when the OOM killer is about to fire.
+// The 0 used to be ambiguous with "unknown, do not block" (engine.go,
+// `available > 0 && ...`), so the guard silently stopped protecting exactly
+// when the OOM killer was about to fire.
 //
-// When BUG-11 is fixed, this test must change: the module should report
-// "no memory left" in a way the caller can tell apart from "unknown".
+// Closed: 0 now means "exhausted, for real" and the caller blocks on it
+// (`available >= 0 && ...`); "unknown" moved to UnknownRAMMB (-1).
 func TestRegresionCgroupExhaustedReturnsZero(t *testing.T) {
 	dir := t.TempDir()
 	meminfo := write(t, dir, "meminfo", "MemTotal: 7623000 kB\nMemAvailable: 3085000 kB\n")
@@ -33,16 +33,17 @@ func TestRegresionCgroupExhaustedReturnsZero(t *testing.T) {
 	missing := filepath.Join(dir, "nope")
 
 	if got := availableRAMMB(meminfo, cgMax, cgCur, missing, missing); got != 0 {
-		t.Fatalf("availableRAMMB = %d MB, want 0 (cgroup agotado se confunde con 'desconocido')", got)
+		t.Fatalf("availableRAMMB = %d MB, want 0 (cgroup agotado de verdad)", got)
 	}
 }
 
 // TestRegresionCgroupLimitUnderOneMegabyteReturnsZero pins the second half
 // of BUG-11 (HIGH): int(limit / (1 << 20)) truncates, so any limit below
-// 1 MiB becomes 0 MB — the same "unknown" sentinel as above. memory.max = 0
-// is a legal cgroup v2 value meaning "zero bytes allowed".
+// 1 MiB becomes 0 MB. memory.max = 0 is a legal cgroup v2 value meaning
+// "zero bytes allowed".
 //
-// When BUG-11 is fixed, this test must change.
+// Closed: 0 no longer means "unknown" (that is UnknownRAMMB, -1); 0 means
+// "exhausted" and the caller blocks on it.
 func TestRegresionCgroupLimitUnderOneMegabyteReturnsZero(t *testing.T) {
 	dir := t.TempDir()
 	meminfo := write(t, dir, "meminfo", "MemTotal: 7623000 kB\nMemAvailable: 3085000 kB\n")
@@ -83,21 +84,23 @@ func TestRegresionV2WinsOverStricterV1(t *testing.T) {
 	}
 }
 
-// TestRegresionUnreadableUsageAssumesZeroUsage pins BUG-13 (MEDIUM): when
-// memory.current cannot be read, the module assumes the cgroup is unused and
-// reports the whole limit as free — the most optimistic possible answer to
-// an I/O error.
+// TestRegresionUnreadableUsageFallsBackToTheHost pins BUG-13 (MEDIUM): when
+// memory.current cannot be read, the module used to assume the cgroup was
+// unused and report the whole limit as free — the most optimistic possible
+// answer to an I/O error.
 //
-// When BUG-13 is fixed, this test must change: the expected value becomes
-// the "unknown" sentinel instead of the full limit.
-func TestRegresionUnreadableUsageAssumesZeroUsage(t *testing.T) {
+// Closed: the cgroup is now reported as "not measurable" and the module
+// falls back to the host figure instead of inventing free memory. The
+// residual gap — the host figure can be larger than the cgroup limit — stays
+// tracked in bugs.md.
+func TestRegresionUnreadableUsageFallsBackToTheHost(t *testing.T) {
 	dir := t.TempDir()
 	meminfo := write(t, dir, "meminfo", "MemTotal: 7623000 kB\nMemAvailable: 3085000 kB\n")
 	cgMax := write(t, dir, "memory.max", "2147483648\n") // 2 GiB
 	missing := filepath.Join(dir, "nope")
 
-	if got := availableRAMMB(meminfo, cgMax, missing, missing, missing); got != 2048 {
-		t.Fatalf("availableRAMMB = %d MB, want 2048 (usage ilegible se asume 0)", got)
+	if got := availableRAMMB(meminfo, cgMax, missing, missing, missing); got != 3012 {
+		t.Fatalf("availableRAMMB = %d MB, want 3012 (usage ilegible: cae al host)", got)
 	}
 }
 
