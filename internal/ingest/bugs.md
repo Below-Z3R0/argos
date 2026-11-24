@@ -642,7 +642,9 @@ se movieron al archivo nuevo.
 ## BUG-13 — Un chunk reusado conserva el payload viejo: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados
 
 **Severidad:** MEDIUM
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Estado:** 📝 **PROPUESTO** — las tres opciones de arreglo exigen tocar otro paquete
+(`internal/store/qdrant` o `internal/chunk`), fuera del alcance de este encargo. La opción
+recomendada está escrita abajo.
 **Dónde:** `internal/ingest/ingest.go:229-235` (el reuso) y `internal/ingest/ingest.go:249-271`
 (el payload)
 
@@ -730,6 +732,61 @@ mismo texto, el mismo modelo), pero los metadatos sí. Opciones:
   es justo lo que se quiere evitar.
 - **Sacar del payload lo que depende del archivo** y dejarlo en otro lado (un punto por archivo
   con los metadatos), para que el payload del chunk sea sólo lo intrínseco al chunk.
+
+### La propuesta (escrita)
+
+**Opción A (recomendada) — una operación de payload en el store, y re-escribir los chunks
+reusados.** Es la que respeta el diseño actual: el reuso existe para no re-embebar, y el
+vector de un chunk reusado **no cambia** (mismo texto, mismo modelo). Lo único que cambia son
+los metadatos, y los metadatos no viven en el vector.
+
+El arreglo tiene tres pasos, en tres paquetes:
+
+1. **`internal/store/qdrant`** — una operación nueva:
+
+   ```go
+   // SetPayload updates the payload of the given points without touching
+   // their vectors.
+   func (s *Store) SetPayload(ctx context.Context, collection string, ids []string, payload map[string]any) error
+   ```
+
+   El cliente de Qdrant ya la trae: `client.SetPayload(ctx, &qdrant.SetPayloadPoints{...})`
+   (`go-client@v1.20.1/qdrant/points.go:140`). Sin ella no hay forma de reescribir el payload
+   de un punto sin re-embebar.
+
+2. **`internal/ingest`** — exponerla en la interfaz `Store` (`ingest.go:33-42`) y, en el
+   reuso, reescribir el payload del chunk reusado. Ojo: el payload del chunk tiene dos mitades
+   — la **intrínseca** (`heading`, `chunk_index`, `content_hash`, `tokens`, `text`) y la **del
+   archivo** (`path`, `dirs`, `file_hash`, `mtime`, `tags`, `lang`). La del archivo es la que
+   cambia; la intrínseca no. Un `SetPayload` por chunk reusado con los campos del archivo
+   basta, y **no** re-embeba.
+
+3. **`internal/ingest`** — el `chunk_index` es el único campo intrínseco que puede quedar
+   viejo: si se inserta una sección antes, la posición de las siguientes cambia aunque su
+   texto no. Va en el mismo `SetPayload`.
+
+**Opción B — cambiar la granularidad del id** (`internal/chunk`): que el id dependa también de
+`tags` y `lang`. Es la más simple de escribir, pero **re-embebe el archivo entero cuando
+cambian los tags** — exactamente lo que el reuso por chunk evita. Y un cambio de tags genera
+ids nuevos para *todos* los chunks del archivo: el manifiesto queda con ids que no existen y
+la próxima corrida reindexa todo. **No recomendada.**
+
+**Opción C — sacar los metadatos del archivo del payload del chunk** y ponerlos en un punto
+por archivo. Es la más limpia a futuro (el payload del chunk queda sólo con lo intrínseco),
+pero es un **cambio de contrato**: `internal/service` lee `chunk_index` del payload
+(`engine.go:856`) y los filtros por `tags` (`--filter tags=nuevo`) dejarían de funcionar
+contra los chunks. Toca `internal/service` y el índice de payload de Qdrant.
+
+**Qué se pierde mientras tanto:** el índice miente sobre los metadatos de los archivos cuyo
+contenido no cambió de texto pero sí de metadatos — sobre todo los **tags**, que es la edit
+más común del vault. Un filtro por `tags=nuevo` no encuentra el archivo y
+`--filter tags=viejo` sí lo encuentra. El `chunk_index` de los resultados puede estar
+desfasado en uno. El `file_hash` y el `mtime` del payload quedan viejo, pero **el manifiesto
+manda** en esos dos: el prune borra por id de chunk, así que no hay daño en la poda.
+
+**Por qué no se arregla acá:** las tres opciones tocan `internal/store/qdrant`,
+`internal/chunk` o `internal/service`, que están fuera del alcance de este encargo. No se
+cambia el contrato de `Run` ni de `Options` para cerrar un MEDIUM a medias.
 
 ---
 
@@ -994,7 +1051,7 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
 | BUG-11 | LOW | `ingest.go:116-120` | ✅ arreglado: la corrida no era transaccional — el borrado de chunks stale que fallaba dejaba los puntos nuevos sin entrada en el manifiesto (inborables por el prune) |
 | **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
-| **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |
+| **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | 📝 **PROPUESTO**: **un chunk reusado conserva el payload viejo** — `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice. El arreglo necesita una operación de payload en `internal/store/qdrant` (fuera de alcance) |
 | BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |
 | BUG-15 | LOW | `ingest.go:201-227` | ✅ arreglado: vaciar un archivo se reportaba como "skipped" — el usuario veía "sin cambios" cuando había perdido contenido del índice |
 | **BUG-16** | **MEDIUM** | `ingest.go:167-180` | ✅ arreglado: la puerta rápida se comía un cambio de contenido si el mtime y el tamaño no cambiaban (`rsync -a`, `cp -p`, resolución de un segundo) — ahora decide sólo el hash |

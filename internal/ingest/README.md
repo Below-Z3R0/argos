@@ -7,8 +7,9 @@
 - **Archivos:** `ingest.go` (412 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (929),
   `ingest_prune_test.go` (165), `ingest_regresion_test.go` (296), `ingest_partial_test.go` (124).
 - **Cobertura:** ver `tests.md`.
-- **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-8 a BUG-11 y BUG-13 a BUG-16 (BUG-13 a
-  BUG-16 son de la revisión de regresión del 2026-11-19). BUG-12 está arreglado.
+- **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-9 y BUG-13, los dos **PROPUESTOS**
+  (el arreglo cae en `cmd/argosctl`/`internal/config` y en `internal/store/qdrant`, fuera de
+  este paquete). BUG-8, BUG-10, BUG-11, BUG-12, BUG-14, BUG-15 y BUG-16 están arreglados.
 
 ---
 
@@ -128,7 +129,8 @@ son la única forma de saber qué puntos hay que borrar después del upsert
 *contenido* (`vault.Hash(file.Path)`), no del par contenido+modelo. Si el modelo cambia, el
 archivo se reprocesa pero su `file_hash` sigue siendo el mismo. Ojo: eso ya no rompe el prune
 (que borra por id de chunk), pero **el payload de un chunk reusado no se re-escribe** → el
-`file_hash` del payload puede quedar viejo (BUG-13).
+`file_hash` del payload puede quedar viejo (BUG-13, PROPUESTO: el arreglo necesita una
+operación de payload en `internal/store/qdrant`).
 
 ### El detalle: cambiar de modelo re-embebe (BUG-6, arreglado)
 
