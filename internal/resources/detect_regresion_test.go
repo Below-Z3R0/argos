@@ -171,21 +171,23 @@ func TestRegresionCgroupSubtractsShmemFromReclaimable(t *testing.T) {
 	}
 }
 
-// TestRegresionModuleReadsHierarchyRootNotOwnCgroup pins BUG-10 (HIGH):
-// AvailableRAMMB reads the cgroup files at the ROOT of the hierarchy
+// TestRegresionModuleReadsTheCgroupOfTheProcess pins BUG-10 (HIGH).
+//
+// AvailableRAMMB used to read the cgroup files at the ROOT of the hierarchy
 // (/sys/fs/cgroup/memory.max), but the limit that governs this process lives
 // at the path named by /proc/self/cgroup. On a systemd host the root has no
 // memory.max at all — the kernel only exposes the limit files on non-root
-// cgroups — so the limit is never read and the module reports the host.
+// cgroups — so the limit of the unit was never read and the module reported
+// the host.
 //
-// The test asserts the current behaviour: the module's own path is absent
-// while the process's own cgroup does have a limit. It skips inside a
-// container, where the namespace root IS the process's cgroup and the two
-// paths coincide (which is why the bug hides in Docker).
+// The test asserts the CURRENT behaviour: the module reads the cgroup of the
+// PROCESS (and the smallest limit along its chain of ancestors), so the
+// number never exceeds that limit.
 //
-// When BUG-10 is fixed, this test must change: the module should read the
-// process's own cgroup and the limit should be honoured.
-func TestRegresionModuleReadsHierarchyRootNotOwnCgroup(t *testing.T) {
+// Closed: the module resolves /proc/self/cgroup and honours the limit of
+// the cgroup it lands in. The assertion was inverted: before the fix the
+// module returned the host figure, which is bigger than the limit.
+func TestRegresionModuleReadsTheCgroupOfTheProcess(t *testing.T) {
 	raw, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		t.Skipf("/proc/self/cgroup unreadable: %v", err)
@@ -202,33 +204,28 @@ func TestRegresionModuleReadsHierarchyRootNotOwnCgroup(t *testing.T) {
 	if own == "" {
 		t.Skip("no unified cgroup line in /proc/self/cgroup")
 	}
-	if own == "/" {
-		t.Skip("running at the cgroup namespace root (container): the bug does not show here")
+
+	// The limit that governs this process: the smallest one along the
+	// chain of ancestors (a limit in a parent slice bounds every child).
+	limitPath, ok := cgroupLimitFile(cgroupRoot, own, "memory.max")
+	if !ok {
+		// No limit anywhere in the chain: the host figure is the answer.
+		if got := AvailableRAMMB(); got <= 0 {
+			t.Fatalf("AvailableRAMMB = %d, want the host figure (> 0)", got)
+		}
+		return
+	}
+	limit, ok := readLimit(limitPath)
+	if !ok {
+		t.Fatalf("the limit %s is not readable as a limit", limitPath)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(limitPath), "memory.current")); err != nil {
+		t.Skipf("no memory.current next to the limit %s: %v", limitPath, err)
 	}
 
-	ownMax := filepath.Join("/sys/fs/cgroup", own, "memory.max")
-	if _, err := os.Stat(ownMax); err != nil {
-		t.Skipf("no memory.max in the own cgroup: %v", err)
-	}
-
-	// The path the module actually reads.
-	rootMax := "/sys/fs/cgroup/memory.max"
-	if _, err := os.Stat(rootMax); err == nil {
-		t.Skip("the hierarchy root has memory.max on this machine: the bug does not show here")
-	}
-
-	// The own cgroup has a limit the module never sees.
-	limit, err := os.ReadFile(ownMax)
-	if err != nil {
-		t.Skipf("own memory.max unreadable: %v", err)
-	}
-	if strings.TrimSpace(string(limit)) == "max" {
-		t.Skip("the own cgroup has no limit: there is nothing to miss")
-	}
-
-	// Current behaviour: the module returns the host figure, because the
-	// cgroup limit at the root path does not exist.
-	if got := AvailableRAMMB(); got <= 0 {
-		t.Fatalf("AvailableRAMMB = %d, want the host figure (> 0)", got)
+	// The number can never be above the limit that governs the process.
+	if got := AvailableRAMMB(); got > int(limit/(1<<20)) {
+		t.Fatalf("AvailableRAMMB = %d MB, want <= %d MB (el límite de su propio cgroup, %s)",
+			got, int(limit/(1<<20)), limitPath)
 	}
 }

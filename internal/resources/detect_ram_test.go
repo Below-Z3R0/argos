@@ -77,16 +77,20 @@ type cgroupPath struct {
 //
 // Two of them matter:
 //
-//   - the ROOT of the hierarchy, which is what the module reads today
-//     (`/sys/fs/cgroup/memory.max`). Inside a container the namespace root
-//     IS the container's own cgroup, so this is the limit that applies
-//     there.
+//   - the ROOT of the hierarchy, which is what the module read before
+//     BUG-10 was fixed (`/sys/fs/cgroup/memory.max`). Inside a container the
+//     namespace root IS the container's own cgroup, so this is the limit
+//     that applies there.
 //   - the cgroup OF THE PROCESS, named by `/proc/self/cgroup`. On a systemd
 //     host the root has no `memory.max` at all and this is the limit that
 //     applies (BUG-10).
 //
+// The ancestors of the process's cgroup are listed too, one entry each: a
+// limit in a parent slice bounds every child, so the module takes the
+// SMALLEST limit along the chain and the usage of that same level.
+//
 // A test that only knows about one of them is red in exactly the deployment
-// it does not know about, so the helper lists both.
+// it does not know about, so the helper lists them all.
 func cgroupPaths(t *testing.T) []cgroupPath {
 	t.Helper()
 	out := []cgroupPath{
@@ -106,18 +110,22 @@ func cgroupPaths(t *testing.T) []cgroupPath {
 		switch {
 		case controller == "" && path != "/":
 			// Unified (v2) line: "0::/user.slice/.../app.scope".
-			out = append(out, cgroupPath{
-				filepath.Join("/sys/fs/cgroup", path, "memory.max"),
-				filepath.Join("/sys/fs/cgroup", path, "memory.current"),
-				"cgroup v2 del proceso",
-			})
+			for _, dir := range cgroupAncestors(path) {
+				out = append(out, cgroupPath{
+					filepath.Join("/sys/fs/cgroup", dir, "memory.max"),
+					filepath.Join("/sys/fs/cgroup", dir, "memory.current"),
+					"cgroup v2 del proceso",
+				})
+			}
 		case controller == "memory" && path != "/":
 			// Legacy (v1) line: "5:memory:/docker/abc".
-			out = append(out, cgroupPath{
-				filepath.Join("/sys/fs/cgroup/memory", path, "memory.limit_in_bytes"),
-				filepath.Join("/sys/fs/cgroup/memory", path, "memory.usage_in_bytes"),
-				"cgroup v1 del proceso",
-			})
+			for _, dir := range cgroupAncestors(path) {
+				out = append(out, cgroupPath{
+					filepath.Join("/sys/fs/cgroup/memory", dir, "memory.limit_in_bytes"),
+					filepath.Join("/sys/fs/cgroup/memory", dir, "memory.usage_in_bytes"),
+					"cgroup v1 del proceso",
+				})
+			}
 		}
 	}
 	return out
