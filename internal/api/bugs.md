@@ -1,11 +1,51 @@
 # Bugs y refactors — `internal/api`
 
-Módulo de 164 líneas. Los hallazgos están verificados contra el código y, cuando
+Módulo de 293 líneas. Los hallazgos están verificados contra el código y, cuando
 importa, contra el comportamiento real de `net/http` (hay tests que los fijan).
 
 Severidades: **HIGH** = rompe el contrato con los clientes o tumba el servicio ·
 **MED** = comportamiento incorrecto que un cliente puede sufrir · **LOW** = ergonomicidad
 o robustez · **LIMITACIÓN** = decisión documentada, no un bug.
+
+---
+
+# Tanda MED/LOW — 2026-11-24 (`mod/api-med2`)
+
+Las 10 entradas abiertas de este módulo quedaron con estado final. Ninguna quedó
+abierta: cada una es **arreglada** (con su test y su commit), **aceptada** (con el
+motivo y lo que se pierde) o **propuesta** (con la opción y su tabla de
+antes/después, sin aplicar).
+
+| Entrada | Sev | Estado | Commit | Qué quedó |
+|---|---|---|---|---|
+| BUG-001 | MED | ✅ arreglado | `d8b6954` | Un panic en un handler responde **500** con mensaje neutro (antes: sin respuesta, error de transporte). El panic se loguea con método, ruta y stack |
+| BUG-002 | MED | ✅ arreglado | `6a752f4` | `ErrInvalidRequest` en `/v1/models/load` → **400** (antes: 503). El resto de los errores de load siguen en 503 |
+| BUG-003 | LOW | ✅ arreglado | `03df01b` | Un body demasiado grande dice `cuerpo demasiado grande: ...`, no `JSON inválido: ...`. El status sigue siendo 400 |
+| BUG-004 | MED | 📝 **propuesto**, no aplicado | `60615b6` | `/v1/status` devuelve 200 con el motor caído. Cambiarlo a 503 **rompe `argosctl status` y el tool MCP**: queda con la tabla de las dos opciones |
+| BUG-005 | LOW | ✅ aceptado | `c815e44` | `/healthz` es liveness y `/readyz` es readiness: es la convención, no un bug. Lo que se pierde está escrito |
+| BUG-006 | LOW | ✅ arreglado | `fd58616` | El body tiene que ser **un** valor JSON: la basura o un segundo objeto ahora son 400 (antes: 200 y se perdían) |
+| BUG-007 | LOW | arreglado | `d14110b` | Las cuatro rutas de lectura validan el método: POST/PUT/DELETE → **405** (antes: 200). El 405 ahora manda `Allow` |
+| BUG-008 | LIMITACIÓN | ✅ aceptado | `068b0c4` | Sin límite de concurrencia: es política de despliegue, no del módulo. Lo que se pierde está escrito |
+| BUG-009 | LIMITACIÓN | ✅ aceptado | `b9097bf` | Los errores usan `http.Error` (`text/plain`), la convención de `net/http`. Cambiarlo a JSON cambia el contrato: queda anotado, no aplicado |
+| BUG-010 | LOW | ✅ arreglado | `8d8f3ab` | Un `model` de solo espacios → `"all"`; un id con padding llega al catálogo recortado (antes: "modelo desconocido") |
+
+**Los cuatro cambios de contrato, declarados.** Ninguno se aplicó en silencio:
+
+| Cambio | Dónde | Antes | Después | Decidido |
+|---|---|---|---|---|
+| Panic en un handler | `d8b6954` | sin respuesta (EOF / connection reset) | **500** `error interno del servidor` | aplicado — no había contrato que romper: el cliente no recibía nada |
+| `ErrInvalidRequest` en load | `6a752f4` | 503 | **400** | aplicado — el error es del cliente; reintentar un id inválido es inútil |
+| Body con basura | `fd58616` | 200 (basura ignorada) | **400** | aplicado — el body tiene que ser un valor JSON |
+| Método inválido en lectura | `d14110b` | 200 | **405** | aplicado — una ruta acepta un método, el del README |
+| `/v1/status` con el motor caído | `60615b6` | 200 | 503 | **no aplicado** — rompe dos clientes |
+| Errores en JSON | `b9097bf` | `text/plain` | `application/json` | **no aplicado** — cambia el cuerpo de todos los errores |
+
+**Verificación.** `go test ./internal/api/ -count=1` en verde, **100.0%** de
+cobertura de statements. `go build ./...`, `go vet ./internal/api/` y
+`gofmt -l internal/api/` limpios. Los 6 tests que **afirmaban** un bug
+(`TestPanicInHandlerDoesNotKillTheServer`, `TestSearchIgnoresTrailingGarbage`,
+`TestReadOnlyEndpointsAcceptAnyMethod`, `TestModelLoadDefaultsToAll`) se
+**invirtieron**; no se borró ninguno ni se agregó ningún `t.Skip`.
 
 ---
 
@@ -481,12 +521,14 @@ alrededor fallaba con "modelo desconocido".
 ## Refactors pendientes (no bugs)
 
 - **Extraer la tabla de errores a una función** (`statusFor(err) int`) y usarla en
-  `search` **y** en `modelAction`. Hoy está inline en `search` (`server.go:70-82`) y
-  `modelAction` tiene su propio mapeo de dos casos (`server.go:149`, `server.go:158`).
-  Una sola tabla = un solo lugar donde el contrato vive.
-- **Middleware de `recover()`** (ver BUG-001) y **logging de requests** con duración.
-  Ambos encajan como middleware del `ServeMux` en `Handler()` (`server.go:37-49`),
-  sin tocar los handlers.
+  `search` **y** en `modelAction`. Parcialmente hecho: `modelAction` ya consulta el
+  centinela con `statusForLoad` (BUG-002), pero `search` todavía tiene el switch
+  inline y los dos no comparten tabla. Una sola tabla = un solo lugar donde el
+  contrato vive. **Pendiente**: unificar, con el cuidado de que `load` y `search`
+  tienen precedencias distintas (ver las tablas de BUG-002).
+- **Logging de requests** con duración. El middleware de `recover()` ya existe
+  (BUG-001) y es el lugar natural para colgarlo: el `ServeMux` que devuelve
+  `Handler()` ya está envuelto.
 - **`Content-Type` de request no se valida**: un POST con `text/plain` y un JSON
   válido se acepta. Trivialmente agregable, pero también trivialmente evitable.
 
