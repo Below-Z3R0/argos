@@ -164,9 +164,8 @@ El módulo **no** implementa:
 | autenticación | vive en loopback; lo expone el daemon (`argosd`), que sí autentica |
 | TLS | idem: el daemon termina TLS si hace falta |
 | CORS | no hay navegador en el camino; el MCP es local |
-| rate limiting | la contención la maneja el motor (RAM, lock del modelo) |
+| rate limiting | la contención la maneja el motor (RAM, lock del modelo); ver BUG-008 |
 | logging de requests / request ID | hoy nadie lo consume; cuando se agregue, es un middleware del daemon |
-| rate limiting | la contención la maneja el motor (RAM, lock del modelo) |
 
 La regla de diseño es: **el proceso es interno**. La frontera de seguridad y de TLS está
 en el daemon que sirve este handler. Si `api.Server` se expone a la red sin el daemon
