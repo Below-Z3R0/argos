@@ -278,9 +278,9 @@ func TestOverlapIsDroppedWhenTheLastPieceDoesNotFit(t *testing.T) {
 	}
 }
 
-func TestCharacterization_LongHeaderCanPushTheChunkOverMaxTokens(t *testing.T) {
-	// El piso de 20 del presupuesto (chunk.go:134) ignora los tokens que ya
-	// consumio el encabezado: el chunk pasa del tope duro (bugs.md B-3).
+// B-15 (B-3a): un encabezado largo tampoco empuja el chunk por encima del
+// tope: el presupuesto del cuerpo es el que queda despues del encabezado.
+func TestLongHeaderNeverPushesTheChunkOverMaxTokens(t *testing.T) {
 	path := strings.Repeat("palabra ", 12)
 	body := strings.Repeat("cuerpo ", 30)
 	d := parse.Document{Rel: "d.md", Title: path, Sections: []parse.Section{
@@ -291,9 +291,10 @@ func TestCharacterization_LongHeaderCanPushTheChunkOverMaxTokens(t *testing.T) {
 	if len(chunks) == 0 {
 		t.Fatal("expected chunks")
 	}
-	if chunks[0].Tokens <= 25 {
-		t.Fatalf("expected the header to push the chunk over MaxTokens, got %d tokens",
-			chunks[0].Tokens)
+	for i, c := range chunks {
+		if c.Tokens > 25 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 25", i, c.Tokens)
+		}
 	}
 }
 
@@ -335,17 +336,57 @@ func TestSingleHugeTokenIsCutToFit(t *testing.T) {
 	}
 }
 
-func TestCharacterization_AbbreviationsSplitTheSentence(t *testing.T) {
-	// splitSentences (chunk.go:222) corta en cualquier terminador seguido de
-	// espacio: una abreviatura parte la frase en dos (bugs.md B-1).
-	got := splitSentences("El Sr. Garcia dijo que si.")
-	want := []string{"El Sr.", "Garcia dijo que si."}
-	if len(got) != len(want) {
-		t.Fatalf("sentences = %q, want %q", got, want)
+// Un par de indicadores regionales es una bandera: el corte no la parte por la
+// mitad, porque un cluster partido no es una bandera para nadie (bugs.md B-14).
+func TestCutRunesKeepsTheFlagIntact(t *testing.T) {
+	runes := func(t string) int { return len([]rune(t)) }
+	flag := "\U0001F1E6\U0001F1F7" // AR
+	d := parse.Document{Rel: "d.md", Title: "", Sections: []parse.Section{
+		{Level: 0, Path: "", Lines: []string{flag + strings.Repeat("x", 40)}},
+	}}
+	s := Splitter{Counter: runes, MaxTokens: 3, Namespace: uuid.NameSpaceURL}
+	chunks := s.Split(d)
+	if len(chunks) == 0 {
+		t.Fatal("expected chunks")
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("sentence %d = %q, want %q", i, got[i], want[i])
+	found := false
+	for _, c := range chunks {
+		if strings.Contains(c.Text, flag) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the flag was split across chunks: %q", chunks[0].Text)
+	}
+}
+
+// B-1: splitSentences no parte la frase despues de una abreviatura: la
+// segunda mitad de la frase se queda sin sujeto.
+func TestAbbreviationsDoNotSplitTheSentence(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"El Sr. Garcia dijo que si.", []string{"El Sr. Garcia dijo que si."}},
+		{"El Dr. Smith fue a la oficina. Volvio temprano.",
+			[]string{"El Dr. Smith fue a la oficina.", "Volvio temprano."}},
+		{"Comemos pan, queso, etc. y despues dormimos.",
+			[]string{"Comemos pan, queso, etc. y despues dormimos."}},
+		{"Ver p.ej. el manual. Fin.",
+			[]string{"Ver p.ej. el manual.", "Fin."}},
+		{"Ver e.g. el manual. Fin.",
+			[]string{"Ver e.g. el manual.", "Fin."}},
+		{"Ver 5. Hola", []string{"Ver 5.", "Hola"}},
+	}
+	for _, c := range cases {
+		got := splitSentences(c.in)
+		if len(got) != len(c.want) {
+			t.Fatalf("%q: sentences = %q, want %q", c.in, got, c.want)
+		}
+		for i := range c.want {
+			if got[i] != c.want[i] {
+				t.Fatalf("%q: sentence %d = %q, want %q", c.in, i, got[i], c.want[i])
+			}
 		}
 	}
 }
