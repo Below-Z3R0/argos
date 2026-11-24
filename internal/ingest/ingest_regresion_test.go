@@ -155,15 +155,15 @@ func TestReusedChunksKeepTheOldChunkIndex(t *testing.T) {
 	}
 }
 
-// --- BUG-14: el camino de archivo vacío se come el error del manifiesto -----
+// --- BUG-14: la ruta de archivo vacío propaga el error del manifiesto -------
 //
-// La ruta de "documento sin chunks" hace `_ = man.Put(...)`: el error del
-// manifiesto se descarta. El manifiesto queda diciendo que el archivo tiene
-// los chunks viejos, que en el store ya no existen.
+// La ruta de "documento sin chunks" hacía `_ = man.Put(...)`: el error del
+// manifiesto se descartaba. El `Run` devolvía una corrida exitosa y el
+// sistema no sabía que el store y el manifiesto se habían desincronizado.
 //
-// Cuando la ruta vacía reporte el error del Put, hay que invertir la
-// aserción: stats.Errors tiene que listar el archivo.
-func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
+// El error ahora se propaga como error por archivo: `stats.Errors` lista el
+// archivo y la corrida lo dice.
+func TestEmptyFileReportsTheManifestPutError(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.md")
 	writeTempFile(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 30)+"\n")
@@ -189,8 +189,8 @@ func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
 	if runErr == nil {
 		t.Fatal("expected the run to report the broken manifest")
 	}
-	if len(stats.Errors) != 0 {
-		t.Fatal("BUG-14 was fixed: update this test to assert the per-file error is recorded")
+	if len(stats.Errors) != 1 || !strings.Contains(stats.Errors[0], "a.md") {
+		t.Fatalf("expected the manifest error to be recorded for a.md, got %+v", stats.Errors)
 	}
 
 	// El manifiesto sigue diciendo que el archivo tiene los chunks viejos.
@@ -204,7 +204,7 @@ func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !found || len(st.Chunks) == 0 {
-		t.Fatalf("BUG-14 was fixed: the manifest entry was rewritten (%+v)", st)
+		t.Fatalf("the manifest entry was rewritten even though the Put failed (%+v)", st)
 	}
 	// Y los puntos ya no están en el store: el manifiesto y el store no
 	// coinciden.

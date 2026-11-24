@@ -212,7 +212,12 @@ func indexFile(
 					return "", 0, 0, 0, err
 				}
 			}
-			_ = man.Put(manifest.FileState{Rel: file.Rel, Hash: hash, MTime: file.MTime, Size: file.Size, Model: opts.Model, Indexed: time.Now().UTC()})
+			// The Put is the last write of the file: if it fails, the store and
+			// the manifest disagree and nobody says so. Report it like every
+			// other manifest write of this module.
+			if err := man.Put(manifest.FileState{Rel: file.Rel, Hash: hash, MTime: file.MTime, Size: file.Size, Model: opts.Model, Indexed: time.Now().UTC()}); err != nil {
+				return "", 0, 0, 0, err
+			}
 		}
 		return "skipped", 0, 0, 0, nil
 	}
