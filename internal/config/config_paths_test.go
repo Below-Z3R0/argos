@@ -123,16 +123,30 @@ func TestFilePathFailsWithoutHome(t *testing.T) {
 	}
 }
 
-func TestDefaultComposePointsAtTheOldRepoPath(t *testing.T) {
-	// BUG-3: the default checkout path no longer exists. The repo moved to
-	// ~/Documents/Github/Argos/argos. The literal is pinned here so the fix
-	// has to update this test on purpose.
+func TestDefaultComposePointsAtAnExistingCheckout(t *testing.T) {
+	// BUG-3: the default used to be a hardcoded path that no longer existed
+	// (~/Documents/Github/argos), so `argosctl init` wrote no .env and said
+	// nothing about it. The default is now the first checkout that really
+	// holds a compose.yaml, and empty when there is none.
 	clearConfigEnv(t)
 	fake := t.TempDir()
 	t.Setenv("HOME", fake)
-	want := filepath.Join(fake, "Documents", "Github", "argos")
-	if got := defaultCompose(); got != want {
-		t.Fatalf("defaultCompose() = %q, want %q", got, want)
+	if got := defaultCompose(); got != "" {
+		t.Fatalf("defaultCompose() = %q, want empty when no checkout exists", got)
+	}
+
+	checkout := filepath.Join(fake, "Documents", "Github", "Argos", "argos")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultCompose(); got != "" {
+		t.Fatalf("defaultCompose() = %q, want empty when the checkout has no compose.yaml", got)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultCompose(); got != checkout {
+		t.Fatalf("defaultCompose() = %q, want %q", got, checkout)
 	}
 }
 
