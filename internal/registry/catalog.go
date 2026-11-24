@@ -162,8 +162,20 @@ func LoadFile(path string) (*Catalog, error) {
 // For an id that already exists, only the file pins (sha256 and size) are
 // taken: a stale copy of the catalogue must not resurrect old tiers, RAM
 // budgets or defaults. An unknown id is appended as a full entry.
+//
+// A repeated id inside the overlay keeps the first entry whole. The user
+// file path reports the repeat as a warning (see parseUserFile); Merge
+// itself stays deterministic: the second entry is skipped, metadata and
+// pins alike, instead of overwriting the pins of the first one.
 func (c *Catalog) Merge(other Catalog) {
+	seen := make(map[string]bool, len(other.Models))
 	for _, m := range other.Models {
+		if m.ID != "" {
+			if seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+		}
 		idx := -1
 		for i := range c.Models {
 			if c.Models[i].ID == m.ID {

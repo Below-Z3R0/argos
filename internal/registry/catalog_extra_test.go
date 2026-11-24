@@ -282,11 +282,11 @@ models:
 	}
 }
 
-func TestLoadFileDuplicateNewIDIsCollapsed(t *testing.T) {
-	// Two entries with the same unknown id. Merge appends the first one and
-	// then finds it on the second pass, so the second entry is treated as a
-	// pin-only override. Nothing is rejected: the metadata of the first entry
-	// wins and the pins of the last one win.
+func TestLoadFileDuplicateNewIDKeepsTheFirstEntry(t *testing.T) {
+	// BUG-3: two entries with the same unknown id used to collapse in
+	// silence, and the result was a mixture: the metadata of the first
+	// entry with the pins of the last one. Now the first entry wins whole
+	// and the duplicate is reported.
 	path := writeUserCatalog(t, `
 models:
   - id: twice
@@ -310,9 +310,16 @@ models:
         dest: model.onnx
         sha256: "bbb"
 `)
-	got, err := LoadFile(path)
+	var got *Catalog
+	var err error
+	out := captureStderr(t, func() {
+		got, err = LoadFile(path)
+	})
 	if err != nil {
 		t.Fatalf("a duplicated id must not break the load: %v", err)
+	}
+	if !strings.Contains(out, "twice") {
+		t.Fatalf("the duplicated id must be reported, got %q", out)
 	}
 	var found []Model
 	for _, m := range got.Models {
@@ -333,14 +340,14 @@ models:
 	if len(m.Files) != 1 || m.Files[0].URL != "https://example.com/a.onnx" {
 		t.Fatalf("the first entry should win on files: %+v", m.Files)
 	}
-	if m.Files[0].SHA256 != "bbb" {
-		t.Fatalf("the last pin should win: %+v", m.Files[0])
+	if m.Files[0].SHA256 != "aaa" {
+		t.Fatalf("the first entry should win on pins too: %+v", m.Files[0])
 	}
 }
 
-func TestLoadFileDuplicateExistingIDIsAccepted(t *testing.T) {
-	// The same id as an embedded entry: Merge finds the base every time and
-	// applies the pins, so no duplicate is ever produced.
+func TestLoadFileDuplicateExistingIDKeepsTheFirstEntry(t *testing.T) {
+	// The same id as an embedded entry, twice in the user file: the first
+	// entry's pins win and the duplicate is reported (BUG-3).
 	path := writeUserCatalog(t, `
 models:
   - id: bge-m3
@@ -360,18 +367,25 @@ models:
         dest: model.onnx
         sha256: "bbbb"
 `)
-	got, err := LoadFile(path)
+	var got *Catalog
+	var err error
+	out := captureStderr(t, func() {
+		got, err = LoadFile(path)
+	})
 	if err != nil {
 		t.Fatalf("a repeated existing id must not break the load: %v", err)
+	}
+	if !strings.Contains(out, "bge-m3") {
+		t.Fatalf("the duplicated id must be reported, got %q", out)
 	}
 	m, err := got.Get("bge-m3")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The last pin wins.
+	// The first entry wins: its pin, not the last one.
 	for _, f := range m.Files {
-		if f.Dest == "model.onnx" && f.SHA256 != "bbbb" {
-			t.Fatalf("expected the last pin to win, got %+v", f)
+		if f.Dest == "model.onnx" && f.SHA256 != "aaaa" {
+			t.Fatalf("expected the first pin to win, got %+v", f)
 		}
 	}
 }
