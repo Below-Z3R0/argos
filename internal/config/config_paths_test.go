@@ -351,21 +351,19 @@ func TestLoadFailsOnUnreadablePath(t *testing.T) {
 	}
 }
 
-func TestLoadMissingFileSkipsValidation(t *testing.T) {
-	// BUG-7: a missing file returns the defaults without validating them, so
-	// a relative ARGOS_HOME is accepted here and rejected everywhere else.
+func TestLoadMissingFileValidatesTheDefaults(t *testing.T) {
+	// BUG-7: a missing file returns the defaults, and those defaults are
+	// validated like any other config: a relative ARGOS_HOME fails here
+	// instead of three layers down (or in Save).
 	clearConfigEnv(t)
 	t.Setenv("ARGOS_HOME", "relative/path")
 
-	cfg, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
-	if err != nil {
-		t.Fatalf("load: %v", err)
+	_, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
+	if err == nil {
+		t.Fatal("a relative ARGOS_HOME must fail the load")
 	}
-	if cfg.Paths.Home != "relative/path" {
-		t.Fatalf("paths.home = %q", cfg.Paths.Home)
-	}
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("the defaults themselves must not validate")
+	if !strings.Contains(err.Error(), "paths.home must be absolute") {
+		t.Fatalf("error = %v, want the home validation error", err)
 	}
 }
 

@@ -161,6 +161,11 @@ func Load(path string) (Config, error) {
 	cfg := Default()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// The defaults are a config too: they have to pass the same
+		// validation as one read from the disk.
+		if err := cfg.Validate(); err != nil {
+			return Config{}, err
+		}
 		return cfg, nil
 	}
 	if err != nil {
