@@ -748,6 +748,17 @@ caso, el fallback es silencioso y reproduce el HIGH histórico.
 **Qué falta:** si `EvalSymlinks` falla, devolver el error en vez de seguir con la raíz sin
 resolver.
 
+**Estado:** ✅ **arreglado** — el fallback ya no es silencioso. Si la resolución de la raíz falla
+**y la raíz es un symlink**, `WalkChecked` devuelve un error explícito
+(`vault: cannot resolve the root symlink …`) en vez de recorrer un link sin resolver —que es
+justo el camino que devuelve cero archivos sin error. Si la raíz **no** es un symlink, la
+resolución puede fallar sin consequence: se recorre tal cual.
+
+Cubierto por `TestWalkFailsWhenTheRootSymlinkCannotBeResolved` y
+`TestWalkSurvivesAFailedResolutionOfAPlainRoot` (el caso real sigue siendo raro: por eso el
+test fuerza el fallo con un seam, `evalSymlinks`, en vez de esperar a que el filesystem lo
+produzca).
+
 ---
 
 ## Revisión 2026-11-19 — resumen
@@ -775,9 +786,49 @@ parcial. `Walk` sigue existiendo con su firma de siempre.
 | Severidad | Cantidad | ¿Bloquea el indexado? |
 |---|---|---|
 | CRITICAL | 0 | — |
-| HIGH | 2 | Ya no: los dos están arreglados (`36b96ac`, `c51e014`) |
+| HIGH | 2 | Ya no: los dos están arreglados (`36b96ac` y `c51e014`) |
 | MEDIUM | 3 | No, pero cada uno cambia qué se indexa |
 | LOW | 3 | No |
+
+---
+
+## Tanda MED/LOW — 2026-11-24 (rama `mod/vault-med2`)
+
+Las once entradas abiertas de la tanda MED/LOW. Cada una quedó **arreglada** (test que falla
+antes y pasa después, con el hash del commit), **aceptada** (con el motivo técnico y qué se
+pierde) o **propuesta** (con la opción escrita).
+
+| # | Severidad | Entrada | Estado | Commit |
+|---|---|---|---|---|
+| 1 | MEDIUM | `ExcludeDirs` saltea por nombre base, en cualquier profundidad | ✅ arreglado | `fc54311` |
+| 2 | MEDIUM | Un directorio oculto no está excluido salvo que esté en la lista | 📌 propuesta | `1e0d0e6` |
+| 3 | MEDIUM | `.gitignore` no se sigue, y no hay forma de pedirlo | ⛔ aceptado | `d2a3f4c` |
+| 4 | MEDIUM | `Hash` lee el archivo entero sin verificar nada antes | ✅ arreglado (+ propuesta) | `08870f2` |
+| 5 | MEDIUM | `File.MTime` tiene granularidad de un segundo | 📌 propuesta | `3f2b8a1` |
+| 6 | MEDIUM | Con la raíz symlink, `File.Path` queda bajo la raíz resuelta | ✅ arreglado | `db29bef` |
+| 7 | MEDIUM | `File.Path` no es absoluto cuando la raíz es relativa | ✅ arreglado | `5d803f4` |
+| 8 | LOW | El error de la raíz y el error del recorrido no se envuelven igual | ✅ arreglado | `b13f6dd` |
+| 9 | LOW | `Walk` no distingue "no hay archivos" de "el filtro no matchea nada" | 📌 propuesta | `6c4e9d7` |
+| 10 | LOW | `Summarize` no distingue "extensión vacía" de "sin extensión" | ✅ arreglado | `62d9aa0` |
+| 11 | LOW | `ExcludeDirs` matchea por nombre base con mayúsculas/minúsculas exactas | ✅ arreglado | `4ebb169` |
+
+Los hashes de las propuestas y del aceptado son los de los commits de documentación: cada
+entrada tiene su commit.
+
+**Los siete arreglos** (6 MEDIUM/LOW + la sospecha del `EvalSymlinks`) no cambian ninguna
+firma pública: `Walk`, `WalkChecked`, `Hash` y `Summarize` mantienen su firma. Lo que sí cambió
+es el **comportamiento**, en cuatro puntos que los callers tienen que conocer:
+
+1. `File.Path` es **siempre** absoluta y está bajo la raíz **configurada** (`~/Vault/a.md`, no
+   `/mnt/datos/a.md`). El filtro por path del CLI (`filterByPath`) vuelve a matchear.
+2. `Hash` **falla** si la ruta no es un archivo regular, o si el archivo cambió mientras lo leía.
+3. `Summarize` agrupa los archivos sin extensión bajo `ExtNone` (`"(sin extensión)"`), no bajo la
+   clave `""`.
+4. `ExcludeDirs` acepta un patrón anclado a la raíz (`"/build"`) además del nombre base
+   (`"build"`), y el match de nombres ignora mayúsculas.
+
+**Las cuatro propuestas** (#2, #4 parcial, #5, #9) quedan escritas con su opción y su motivo en
+las secciones de arriba.
 
 **El HIGH de la raíz symlinkada fue el que había que mirar antes de indexar el vault completo**: es
 el único que puede borrar lo ya indexado sin error visible. Ya está arreglado (`9447283`), y ahora

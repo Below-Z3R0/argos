@@ -108,6 +108,10 @@ func underRoot(root, rel string) string {
 	return filepath.Join(root, filepath.FromSlash(rel))
 }
 
+// evalSymlinks is the root resolution WalkChecked uses. It is a variable so
+// the test can simulate a root that cannot be resolved.
+var evalSymlinks = filepath.EvalSymlinks
+
 // walkDir is the traversal WalkChecked uses. It is a variable so the test can
 // make the walk fail and check how that error leaves the package.
 var walkDir = filepath.WalkDir
@@ -186,8 +190,18 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 	// caller's filters (which compare against the configured path) keep
 	// matching.
 	walkRoot := root
-	if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
+	resolved, rerr := evalSymlinks(root)
+	switch {
+	case rerr == nil:
 		walkRoot = resolved
+	default:
+		// The resolution failed. If the root is a symlink, walking it as it
+		// is enters nothing: the walk returns zero files with no error,
+		// which is the historical HIGH by another door. A plain root is
+		// walked as it is.
+		if fi, serr := os.Lstat(root); serr == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return WalkResult{}, fmt.Errorf("vault: cannot resolve the root symlink %s: %w", root, rerr)
+		}
 	}
 	include := normalizeList(opts.Include)
 	exclude := normalizeList(opts.Exclude)
