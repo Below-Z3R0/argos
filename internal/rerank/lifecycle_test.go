@@ -5,6 +5,7 @@ package rerank
 // even when opening the model fails.
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -13,7 +14,8 @@ import (
 
 // fakeTokenizer records whether it was released.
 type fakeTokenizer struct {
-	closed int
+	closed  int
+	release error
 }
 
 func (f *fakeTokenizer) EncodeWithOptionsErr(text string, addSpecialTokens bool,
@@ -23,7 +25,7 @@ func (f *fakeTokenizer) EncodeWithOptionsErr(text string, addSpecialTokens bool,
 
 func (f *fakeTokenizer) Close() error {
 	f.closed++
-	return nil
+	return f.release
 }
 
 // withFakeTokenizer makes the module open a fake tokenizer instead of the
@@ -82,5 +84,34 @@ func TestNewKeepsTheTokenizerOfAWorkingModel(t *testing.T) {
 	defer r.Close()
 	if fake.closed != 0 {
 		t.Fatalf("the tokenizer was released %d times while the model opened", fake.closed)
+	}
+}
+
+// TestCloseIsIdempotent: closing twice does not release anything twice.
+func TestCloseIsIdempotent(t *testing.T) {
+	fake := withFakeTokenizer(t)
+	r := &Reranker{tok: fake}
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("first close: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+	if fake.closed != 1 {
+		t.Fatalf("the tokenizer was released %d times, want 1", fake.closed)
+	}
+}
+
+// TestCloseReportsTheErrorOfTheRelease: the error of the release is not
+// swallowed.
+func TestCloseReportsTheErrorOfTheRelease(t *testing.T) {
+	want := errors.New("the release failed")
+	fake := withFakeTokenizer(t)
+	fake.release = want
+	r := &Reranker{tok: fake}
+
+	if err := r.Close(); !errors.Is(err, want) {
+		t.Fatalf("close error %v, want %v", err, want)
 	}
 }

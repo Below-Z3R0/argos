@@ -453,6 +453,14 @@ verificar la liberación con un fake.
 
 ## BUG-8 — `Close` no es idempotente: el segundo llamado puede liberar dos veces
 
+**Estado:** ✅ **arreglado** — con BUG-7, `fix(rerank): el tokenizer se libera cuando
+el modelo no abre`. `Close` libera la sesión y el tokenizer **una sola vez**:
+después de liberar, `session` y `tok` quedan en `nil`, así que el segundo
+llamado no hace nada y devuelve `nil`. El error de la liberación ya no se
+traga: se devuelve. Un `Score` después de un `Close` da un error claro
+("the reranker is closed") en vez de llegar a una sesión liberada. Cubierto
+por `TestCloseIsIdempotent` y `TestCloseReportsTheErrorOfTheRelease`.
+
 **Severidad:** LOW
 **Archivo:** `internal/rerank/rerank.go:121-124`
 
