@@ -494,16 +494,63 @@ func payloadOf(in map[string]*qdrant.Value) map[string]any {
 			out[k] = kind.BoolValue
 		case *qdrant.Value_ListValue:
 			// Tags come back as a list; dropping them silently broke filters.
+			// Every item keeps its type: a list of numbers is not a list of
+			// empty strings, and the caller cannot guess what was there.
 			items := make([]any, 0, len(kind.ListValue.GetValues()))
 			for _, item := range kind.ListValue.GetValues() {
-				if item != nil && item.GetStringValue() != "" {
-					items = append(items, item.GetStringValue())
+				if v, ok := valueToAny(item); ok {
+					items = append(items, v)
 				}
 			}
 			out[k] = items
+		case *qdrant.Value_StructValue:
+			fields := kind.StructValue.GetFields()
+			m := make(map[string]any, len(fields))
+			for fk, fv := range fields {
+				if v, ok := valueToAny(fv); ok {
+					m[fk] = v
+				}
+			}
+			out[k] = m
 		}
 	}
 	return out
+}
+
+// valueToAny converts one payload value keeping its type. It returns false
+// for the kinds the store cannot represent (null, datetime, bytes).
+func valueToAny(v *qdrant.Value) (any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	switch kind := v.Kind.(type) {
+	case *qdrant.Value_StringValue:
+		return kind.StringValue, true
+	case *qdrant.Value_IntegerValue:
+		return kind.IntegerValue, true
+	case *qdrant.Value_DoubleValue:
+		return kind.DoubleValue, true
+	case *qdrant.Value_BoolValue:
+		return kind.BoolValue, true
+	case *qdrant.Value_ListValue:
+		items := make([]any, 0, len(kind.ListValue.GetValues()))
+		for _, item := range kind.ListValue.GetValues() {
+			if v, ok := valueToAny(item); ok {
+				items = append(items, v)
+			}
+		}
+		return items, true
+	case *qdrant.Value_StructValue:
+		fields := kind.StructValue.GetFields()
+		m := make(map[string]any, len(fields))
+		for fk, fv := range fields {
+			if v, ok := valueToAny(fv); ok {
+				m[fk] = v
+			}
+		}
+		return m, true
+	}
+	return nil, false
 }
 
 func ptr[T any](v T) *T { return &v }
