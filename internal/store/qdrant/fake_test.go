@@ -51,6 +51,7 @@ type fakeQdrant struct {
 	deleteErr error
 	existsErr error
 	indexErr  error
+	listErr   error
 	upsertErr error
 	queryErr  error
 	countErr  error
@@ -188,6 +189,19 @@ func (s *fakeCollections) Create(_ context.Context, req *qdrant.CreateCollection
 	}
 	s.f.collections[req.GetCollectionName()] = c
 	return &qdrant.CollectionOperationResponse{Result: true}, nil
+}
+
+func (s *fakeCollections) List(_ context.Context, _ *qdrant.ListCollectionsRequest) (*qdrant.ListCollectionsResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.listErr != nil {
+		return nil, s.f.listErr
+	}
+	out := make([]*qdrant.CollectionDescription, 0, len(s.f.collections))
+	for name := range s.f.collections {
+		out = append(out, &qdrant.CollectionDescription{Name: name})
+	}
+	return &qdrant.ListCollectionsResponse{Collections: out}, nil
 }
 
 func (s *fakeCollections) Delete(_ context.Context, req *qdrant.DeleteCollection) (*qdrant.CollectionOperationResponse, error) {

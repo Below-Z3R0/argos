@@ -191,3 +191,32 @@ func TestTheFakeAcceptsUUIDPointIDs(t *testing.T) {
 		t.Errorf("got %d points, want 1", got)
 	}
 }
+
+// BUG-L10 (LOW): Health only asked whether a collection that does not exist
+// existed. It proved the server answers, but nothing of the store, and the
+// name of the probe read like a resource the system owns.
+//
+// Fix: Health asks the server for its collections, so the call exercises the
+// collections service itself, and a failure reaches the caller.
+func TestHealthReportsTheServerFailure(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.listErr = status.Error(codes.Unavailable, "boom")
+
+	err := s.Health(ctx)
+	if err == nil {
+		t.Fatal("Health reported a broken server as healthy")
+	}
+	if !strings.Contains(err.Error(), "boom") {
+		t.Errorf("the error lost the cause: %v", err)
+	}
+}
+
+// BUG-L10b: a server that answers is healthy, and Health needs no
+// collection to exist.
+func TestHealthIsGreenOnALiveServer(t *testing.T) {
+	s, _ := startFake(t)
+	if err := s.Health(context.Background()); err != nil {
+		t.Errorf("Health: %v", err)
+	}
+}
