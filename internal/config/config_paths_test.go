@@ -235,6 +235,36 @@ func TestLoadExpandsTildeInThePathFields(t *testing.T) {
 	}
 }
 
+func TestExpandTildeLeavesTheOtherPathsAlone(t *testing.T) {
+	// Only a leading "~" is expanded: "~user/x" is another user's home and
+	// "a~b" is a plain relative path.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	if got := expandTilde("~user/x"); got != "~user/x" {
+		t.Fatalf("expandTilde(~user/x) = %q, want it unchanged", got)
+	}
+	if got := expandTilde("a~b"); got != "a~b" {
+		t.Fatalf("expandTilde(a~b) = %q, want it unchanged", got)
+	}
+	if got := expandTilde(""); got != "" {
+		t.Fatalf("expandTilde(\"\") = %q, want empty", got)
+	}
+	if got, want := expandTilde("~"), fake; got != want {
+		t.Fatalf("expandTilde(~) = %q, want %q", got, want)
+	}
+}
+
+func TestExpandTildeKeepsThePathWhenTheHomeIsUnknown(t *testing.T) {
+	// Without a home there is nothing to expand to: the path is returned as
+	// it is and Validate() rejects it with its usual message.
+	clearConfigEnv(t)
+	t.Setenv("HOME", "")
+	if got := expandTilde("~/Services/argos"); got != "~/Services/argos" {
+		t.Fatalf("expandTilde = %q, want it unchanged", got)
+	}
+}
+
 func TestDefaultHomeExpandsATilde(t *testing.T) {
 	// BUG-9: the env overrides go through the same expansion as the file.
 	clearConfigEnv(t)
@@ -453,6 +483,20 @@ func TestLoadAcceptsAnEmptyFile(t *testing.T) {
 }
 
 // --- save -----------------------------------------------------------------
+
+func TestLoadRejectsTwoDocuments(t *testing.T) {
+	// A config file with two YAML documents is a mistake, not a merge: the
+	// second one would be silently ignored.
+	clearConfigEnv(t)
+
+	_, err := loadConfig(t, "search:\n  hybrid: true\n---\nsearch:\n  hybrid: false\n")
+	if err == nil {
+		t.Fatal("two documents must fail")
+	}
+	if !strings.Contains(err.Error(), "single document") {
+		t.Fatalf("error = %v, want the single-document error", err)
+	}
+}
 
 func TestSaveCreatesTheDirectory(t *testing.T) {
 	clearConfigEnv(t)
