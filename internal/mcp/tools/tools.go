@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,6 +51,13 @@ func Register(s *mcp.Server, d Deps) {
 				d.inc(runtime.Labels{"source": "daemon"})
 				return text(string(raw)), nil, nil
 			}
+			var statusErr *daemon.StatusError
+			if errors.As(err, &statusErr) {
+				// El daemon respondió: su error es la respuesta. Caer al CLI
+				// acá cambiaría la causa real por una carga de modelo.
+				return d.fail(fmt.Errorf("search: %w", err)), nil, nil
+			}
+			log.Printf("mcp: argosd no responde (%v); search sigue por el CLI local", err)
 		}
 		args := []string{"search", in.Query, "--json", "--local"}
 		if in.DB != "" {
@@ -85,6 +93,7 @@ func Register(s *mcp.Server, d Deps) {
 		if in.PathPrefix != "" {
 			args = append(args, "--path-prefix", in.PathPrefix)
 		}
+		d.inc(runtime.Labels{"source": "cli"})
 		return d.run(ctx, args...)
 	})
 
