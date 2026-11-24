@@ -40,6 +40,12 @@ Consecuencias medibles:
 - `ARGOS_HOME=/mnt/datos/argos` + `paths.home: /srv/argos` en el archivo → `cfg.Paths.Home`
   es `/srv/argos`, aunque el archivo se haya leído desde `/mnt/datos/argos/config.yaml`.
 
+**Una excepción: `paths.compose`.** Su default es un valor *detectado* (el checkout que
+exista), no una constante. Un `compose: ""` en el archivo lo congelaría en "no hay
+checkout" para siempre, porque el archivo gana sobre el default. Por eso el compose
+vacío **no se escribe** en el archivo y, si aparece, se interpreta como "no está puesto":
+manda el default detectado.
+
 Lo único donde el env gana al archivo es **qué archivo se lee**:
 `ARGOS_CONFIG` > `Home()/config.yaml` (`FilePath()`, `config.go:148`).
 
@@ -141,7 +147,8 @@ paths:
 - `compose`: el checkout del repo donde `init` escribe el `.env` del stack. El default
   se **detecta**: es el primer checkout que exista y tenga un `compose.yaml`. Si no hay
   ninguno, queda vacío y `init` salta el compose (BUG-3, cerrado). Un valor **no vacío**
-  tiene que ser absoluto; vacío significa "no hay checkout" y es legal.
+  tiene que ser absoluto; vacío significa "no hay checkout" y es legal. El compose vacío
+  **no se escribe** en el archivo (§1).
 
 ### `defaults` — un modelo por tarea
 

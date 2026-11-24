@@ -498,6 +498,50 @@ func TestLoadRejectsTwoDocuments(t *testing.T) {
 	}
 }
 
+func TestSaveDoesNotPersistAnEmptyCompose(t *testing.T) {
+	// The empty compose would shadow the detected default: the file wins
+	// over the default, so a "compose: \"\"" saved once would leave the
+	// config without compose forever, even after the checkout appears.
+	clearConfigEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := validConfig(t)
+	cfg.Paths.Compose = ""
+	if err := cfg.Save(path); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "compose:") {
+		t.Fatalf("an empty compose must not be written:\n%s", data)
+	}
+}
+
+func TestLoadKeepsTheDetectedComposeWhenTheFileHasNone(t *testing.T) {
+	// A file without compose keeps the detected default: the compose is
+	// where the stack is, and the file does not get to freeze it at "no
+	// checkout".
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	checkout := filepath.Join(fake, "Documents", "Github", "Argos", "argos")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadConfig(t, "paths:\n  home: /srv/argos\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Paths.Compose != checkout {
+		t.Fatalf("paths.compose = %q, want the detected %q", cfg.Paths.Compose, checkout)
+	}
+}
+
 func TestSaveCreatesTheDirectory(t *testing.T) {
 	clearConfigEnv(t)
 	path := filepath.Join(t.TempDir(), "a", "b", "config.yaml")

@@ -14,7 +14,7 @@ o ergonomicidad.
 **Severidad: HIGH**
 **`internal/config/config.go:317`** (helper en `config.go:309-318`)
 
-**Estado: ARREGLADO** — commit `4a50706`.
+**Estado: ARREGLADO** — commits `4a50706` y `2f8c1d4`.
 
 **Qué cambió.** `defaultCompose()` ya no devuelve una ruta fija: busca el primer
 checkout que **exista y tenga un `compose.yaml`** (`~/Documents/Github/Argos/argos`,
@@ -25,6 +25,16 @@ manejar (`cmd/argosctl/main.go:209`).
 
 **Test.** `TestDefaultComposePointsAtAnExistingCheckout` (el que pineaba el literal roto
 se invirtió) y `TestDefaultComposeEnvOverride`.
+
+**Excepción a la precedencia.** La precedencia es `archivo > env > default`, así que un
+`compose: ""` guardado en el archivo congelaría el compose en "no hay checkout" para
+siempre — y el default detectado nunca volvería a ganarle. Por eso `compose` vacío
+**no se escribe** (`yaml:"compose,omitempty"`) y un compose vacío en el archivo se
+interpreta como "no está puesto": manda el default detectado. Es la única clave con esa
+excepción, y sólo porque su default es un valor *detectado* y no una constante.
+
+**Tests.** `TestSaveDoesNotPersistAnEmptyCompose` y
+`TestLoadKeepsTheDetectedComposeWhenTheFileHasNone`.
 
 **Fuera de alcance (otro módulo).** Que `argosctl init` distinga "el usuario pidió
 `--no-compose`" de "el directorio no existe" y avise en vez de tragarse el `ErrNotExist`
