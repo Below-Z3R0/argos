@@ -148,9 +148,19 @@ y descartar (o recortar) la overlap si no entra.
 
 ## B-12 — El chunk fusionado excede `MaxTokens` y lleva dos encabezados
 
+**Estado:** ✅ **ARREGLADO** (2026-11-24) · **Test (invertido):**
+`TestMergedChunkFitsTheBudgetWithASingleHeader` · **Arreglo:** el chunk se arma
+sin encabezado (`rawChunk`: cuerpo + ruta) y el encabezado de contexto se
+agrega **una sola vez**, al final. El texto fusionado lleva un único
+encabezado —el del camino común, que es el mismo que el `Heading` del
+metadato— y la comparación contra `MaxTokens` se hace contra el **conteo real
+del texto concatenado**, no contra la suma de dos conteos separados. ·
+**Qué se pierde:** los nombres de las secciones fusionadas (`S1`, `S2`) ya no
+aparecen en el texto del chunk: quedan solo en el camino común del `Heading`.
+Es el precio de no meter dos encabezados en el texto que se indexa. ·
 **Severidad:** media · **Archivo:** `chunk.go:75-93` (`mergeShort`) ·
 **Relacionado con:** B-6 (el `Heading` desactualizado) ·
-**Reproducir:** `TestCharacterization_MergedChunkExceedsMaxTokens`
+**Reproducir (antes):** `TestCharacterization_MergedChunkExceedsMaxTokens`
 
 `mergeShort` fusiona un chunk corto con el siguiente si el resultado "queda
 dentro":

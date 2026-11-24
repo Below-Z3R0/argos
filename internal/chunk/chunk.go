@@ -41,6 +41,14 @@ type Chunk struct {
 	Hash    string
 }
 
+// rawChunk is a chunk in construction: the body without the context header
+// yet, and the path of the section it comes from. The header is added once,
+// at the end, so a merged chunk never carries two of them (bugs.md B-12).
+type rawChunk struct {
+	body string
+	path string
+}
+
 // Split returns the chunks of a document, in order.
 func (s Splitter) Split(doc parse.Document) []Chunk {
 	if s.Counter == nil {
@@ -53,7 +61,7 @@ func (s Splitter) Split(doc parse.Document) []Chunk {
 		s.Overlap = 0
 	}
 
-	var raw []Chunk
+	var raw []rawChunk
 	for _, section := range doc.Sections {
 		prefix := header(doc.Title, section.Path)
 		body := strings.TrimSpace(section.Body())
@@ -61,41 +69,86 @@ func (s Splitter) Split(doc parse.Document) []Chunk {
 			continue
 		}
 		for _, text := range s.pack(prefix, body) {
-			raw = append(raw, Chunk{Text: prefix + "\n\n" + text, Heading: section.Path})
+			raw = append(raw, rawChunk{body: text, path: section.Path})
 		}
 	}
 	if s.MinTokens > 0 {
-		raw = s.mergeShort(raw)
+		raw = s.mergeShort(doc.Title, raw)
 	}
-	return s.finalize(doc.Rel, raw)
+	return s.finalize(doc.Title, doc.Rel, raw)
 }
 
 // mergeShort joins consecutive chunks while the result stays under MaxTokens
 // and the current one is still below MinTokens.
-func (s Splitter) mergeShort(chunks []Chunk) []Chunk {
+//
+// The comparison is against the real count of the text that will be indexed,
+// not the sum of two separate counts: the concatenated text carries the
+// separators and un solo encabezado, y es ese texto el que tiene que entrar
+// en el tope (bugs.md B-12).
+func (s Splitter) mergeShort(title string, chunks []rawChunk) []rawChunk {
 	if len(chunks) == 0 {
 		return chunks
 	}
-	out := make([]Chunk, 0, len(chunks))
+	out := make([]rawChunk, 0, len(chunks))
 	cur := chunks[0]
-	curTokens := s.Counter(cur.Text)
+	curTokens := s.countChunk(title, cur)
 	for _, next := range chunks[1:] {
-		nextTokens := s.Counter(next.Text)
-		if curTokens < s.MinTokens && curTokens+nextTokens <= s.MaxTokens {
-			cur.Text += "\n\n" + next.Text
-			curTokens += nextTokens
-			// El chunk fusionado ya no es de una sola seccion: su Heading pasa
-			// a ser el camino comun de las dos, para que el payload no apunte
-			// a una seccion que ya no es (bugs.md B-6).
-			if common := commonPath(cur.Heading, next.Heading); common != "" {
-				cur.Heading = common
+		if curTokens < s.MinTokens {
+			merged := concat(cur, next)
+			if n := s.countChunk(title, merged); n <= s.MaxTokens {
+				cur, curTokens = merged, n
+				continue
 			}
-			continue
 		}
 		out = append(out, cur)
-		cur, curTokens = next, nextTokens
+		cur = next
+		curTokens = s.countChunk(title, cur)
 	}
 	return append(out, cur)
+}
+
+// concat joins two chunks: the body of the second one goes under the first
+// one, and the chunk takes the common path of the two sections, so the
+// payload does not point to a section that it no longer is (bugs.md B-6).
+func concat(a, b rawChunk) rawChunk {
+	merged := rawChunk{body: a.body + "\n\n" + b.body, path: a.path}
+	if common := commonPath(a.path, b.path); common != "" {
+		merged.path = common
+	}
+	return merged
+}
+
+// countChunk returns the tokens of the text the chunk will have: the context
+// header plus the body.
+func (s Splitter) countChunk(title string, c rawChunk) int {
+	return s.Counter(header(title, c.path) + "\n\n" + c.body)
+}
+
+// finalize assigns the deterministic identity and position.
+//
+// The id is built from the path, the content hash and how many times that same
+// hash appeared earlier in the document. Without the occurrence counter, two
+// identical sections of one file would collapse into a single point.
+func (s Splitter) finalize(title, rel string, chunks []rawChunk) []Chunk {
+	out := make([]Chunk, 0, len(chunks))
+	seen := map[string]int{}
+	for i, rc := range chunks {
+		text := header(title, rc.path) + "\n\n" + rc.body
+		sum := sha256.Sum256([]byte(text))
+		hash := hex.EncodeToString(sum[:])
+		occurrence := seen[hash]
+		seen[hash] = occurrence + 1
+		seed := fmt.Sprintf("%s#%s#%d", rel, hash, occurrence)
+		out = append(out, Chunk{
+			ID:      uuid.NewSHA1(s.Namespace, []byte(seed)).String(),
+			Text:    text,
+			Heading: rc.path,
+			Index:   i,
+			Tokens:  s.Counter(text),
+			Hash:    hash,
+		})
+	}
+	return out
 }
 
 // commonPath returns the longest common prefix of two section paths: the
@@ -112,26 +165,6 @@ func commonPath(a, b string) string {
 		common++
 	}
 	return strings.Join(as[:common], " > ")
-}
-
-// finalize assigns the deterministic identity and position.
-//
-// The id is built from the path, the content hash and how many times that same
-// hash appeared earlier in the document. Without the occurrence counter, two
-// identical sections of one file would collapse into a single point.
-func (s Splitter) finalize(rel string, chunks []Chunk) []Chunk {
-	seen := map[string]int{}
-	for i := range chunks {
-		sum := sha256.Sum256([]byte(chunks[i].Text))
-		chunks[i].Hash = hex.EncodeToString(sum[:])
-		chunks[i].Index = i
-		chunks[i].Tokens = s.Counter(chunks[i].Text)
-		occurrence := seen[chunks[i].Hash]
-		seen[chunks[i].Hash] = occurrence + 1
-		seed := fmt.Sprintf("%s#%s#%d", rel, chunks[i].Hash, occurrence)
-		chunks[i].ID = uuid.NewSHA1(s.Namespace, []byte(seed)).String()
-	}
-	return chunks
 }
 
 // header builds the context line placed above every chunk.
