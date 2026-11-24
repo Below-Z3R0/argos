@@ -104,6 +104,17 @@ aviso.
 **Qué falta:** documentarlo (ya está en el README), o admitir un patrón de ruta
 (`/build` vs `build`).
 
+**Estado:** ✅ **arreglado** — `ExcludeDirs` admite las dos formas:
+
+| Entrada | Qué saltea |
+|---|---|
+| `"build"` | el **nombre base** `build`, a cualquier profundidad (comportamiento viejo, intacto) |
+| `"/build"` | solo el `build` **de la raíz**, por ruta relativa a la raíz |
+
+El default no cambia (ninguna de sus entradas tiene `/`). Cubierto por
+`TestExcludeDirsAcceptsARootAnchoredPathPattern` (el test documentaba el bug: la aserción está
+invertida).
+
 ---
 
 ## MEDIUM — Un directorio oculto no está excluido salvo que esté en la lista

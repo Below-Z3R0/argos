@@ -72,14 +72,28 @@ func normalizeList(values []string) map[string]bool {
 // are normalized: trimmed and lowercased. The match ignores the case, so the
 // default list catches `Node_Modules` and `VENV` too, not only the lowercase
 // spelling.
-func dirSet(values []string) map[string]bool {
-	out := map[string]bool{}
+//
+// An entry that starts with "/" is a path pattern anchored to the root: it is
+// matched against the directory's path relative to the root, not against its
+// base name. "/build" skips the `build` of the root and nothing else, while
+// "build" keeps matching the base name at any depth.
+func dirSet(values []string) (names, paths map[string]bool) {
+	names = map[string]bool{}
+	paths = map[string]bool{}
 	for _, v := range values {
-		if v = strings.ToLower(strings.TrimSpace(v)); v != "" {
-			out[v] = true
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
 		}
+		if strings.HasPrefix(v, "/") {
+			if p := strings.ToLower(strings.Trim(v, "/")); p != "" {
+				paths[p] = true
+			}
+			continue
+		}
+		names[strings.ToLower(v)] = true
 	}
-	return out
+	return names, paths
 }
 
 // underRoot expresses a path found while walking under the root the caller
@@ -176,7 +190,7 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 	}
 	include := normalizeList(opts.Include)
 	exclude := normalizeList(opts.Exclude)
-	skipDirs := dirSet(opts.ExcludeDirs)
+	skipDirs, skipDirPaths := dirSet(opts.ExcludeDirs)
 
 	var files []File
 	var skipped []Skip
@@ -192,8 +206,17 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if path != walkRoot && skipDirs[strings.ToLower(d.Name())] {
-				return fs.SkipDir
+			if path != walkRoot {
+				if skipDirs[strings.ToLower(d.Name())] {
+					return fs.SkipDir
+				}
+				if len(skipDirPaths) > 0 {
+					if rel, rerr := filepath.Rel(walkRoot, path); rerr == nil {
+						if skipDirPaths[filepath.ToSlash(rel)] {
+							return fs.SkipDir
+						}
+					}
+				}
 			}
 			return nil
 		}
