@@ -421,10 +421,10 @@ func TestWithinUsesPathSeparator(t *testing.T) {
 	}
 }
 
-// La comparación es léxica: un symlink al mismo corpus NO se detecta como
-// superposición. Ver bugs.md → "La superposición no ve los symlinks".
-// Si este test falla, el bug se arregló.
-func TestOverlapDoesNotResolveSymlinks(t *testing.T) {
+// La comparación resuelve los symlinks: un symlink al mismo corpus SÍ se
+// detecta como superposición. Ver bugs.md → "MEDIUM — La superposición se
+// compara por path léxico, no por path resuelto".
+func TestOverlapResolvesSymlinks(t *testing.T) {
 	m := manager(t)
 	real := source(t, "vault")
 	link := filepath.Join(t.TempDir(), "alias")
@@ -435,12 +435,8 @@ func TestOverlapDoesNotResolveSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	// La misma carpeta, alcanzada por otro path: entra sin quejarse.
-	meta, err := m.Create(Meta{Name: "alias", Source: link})
-	if err != nil {
-		t.Fatalf("expected the symlinked corpus to be accepted: %v", err)
-	}
-	if meta.Source != link {
-		t.Fatalf("source %q was rewritten", meta.Source)
+	if _, err := m.Create(Meta{Name: "alias", Source: link}); err == nil {
+		t.Fatal("Create accepted the symlinked corpus: the same tree is indexed twice")
 	}
 }
 
