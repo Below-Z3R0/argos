@@ -189,7 +189,9 @@ está implementado. Este módulo es el lugar natural donde viviría: es el que y
 - **No lee `/sys/fs/cgroup`** para los threads: eso lo resuelve otro camino.
 - **No es multi-plataforma**: `Detect()` sólo funciona en Linux (`/sys/class/drm`); en macOS o
   Windows devuelve `nil` en silencio, sin error. `AvailableRAMMB()` tampoco funciona fuera de Linux
-  (devuelve `-1` = `UnknownRAMMB` = "no bloquear").
+  (devuelve `-1` = `UnknownRAMMB` = "no bloquear"). `DetectWithError()` sí distingue los dos casos
+  ("no hay GPU" de "no pude mirar"), pero sus tres callers siguen usando `Detect()` y no lo ven
+  (**BUG-09**).
 
 ---
 
