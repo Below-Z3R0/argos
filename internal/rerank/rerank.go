@@ -276,14 +276,46 @@ func (r *Reranker) runBatch(pairs [][]int64) ([]float32, error) {
 	}
 	defer logits.Destroy()
 	data := logits.GetData()
-	if len(data) < rows {
-		return nil, fmt.Errorf("rerank: output has %d values for %d pairs", len(data), rows)
+	width, err := logitWidth(logits.GetShape(), len(data), rows)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]float32, rows)
 	for i := 0; i < rows; i++ {
-		out[i] = float32(1 / (1 + math.Exp(-float64(data[i*1]))))
+		out[i] = float32(1 / (1 + math.Exp(-float64(data[i*width]))))
 	}
 	return out, nil
+}
+
+// logitWidth says how many values each row of the logits tensor has.
+//
+// The score of a pair is the first column of its row. The models of the
+// catalogue export [batch, 1], but a two-class head exports [batch, 2], and
+// then the flat buffer has to be read row by row: data[i*1] would read the
+// second column of the previous row and hand every pair somebody else's
+// score. See bugs.md, BUG-1.
+//
+// The width comes from the buffer itself (values per row) and is checked
+// against the shape the runtime reported, so a tensor that does not line up
+// with the number of pairs is an error instead of a shifted score.
+func logitWidth(shape ort.Shape, values, rows int) (int, error) {
+	if rows <= 0 {
+		return 0, errors.New("rerank: no pairs to score")
+	}
+	if values%rows != 0 {
+		return 0, fmt.Errorf("rerank: output has %d values for %d pairs", values, rows)
+	}
+	width := values / rows
+	if len(shape) >= 2 {
+		declared := int(shape[len(shape)-1])
+		if declared > 0 && declared != width {
+			return 0, fmt.Errorf("rerank: logits shape %v does not match %d values for %d pairs", shape, values, rows)
+		}
+	}
+	if width != 1 && width != 2 {
+		return 0, fmt.Errorf("rerank: unsupported logits width %d: the model must emit one or two columns", width)
+	}
+	return width, nil
 }
 
 func (r *Reranker) encode(text string) ([]int64, error) {

@@ -12,6 +12,13 @@ Fecha de verificación: 2026-11-17. Entorno: ORT 1.31, Go 1.27.3, modelo real
 
 ## BUG-1 — `runBatch` lee el buffer de logits como si tuviera una sola columna
 
+**Estado:** ✅ **arreglado** — `fix(rerank): los logits se leen por fila, no como una
+columna`. `runBatch` calcula el ancho de la fila (`logitWidth`) y toma
+`data[i*width]`: el primer elemento de la fila del par `i`. Antes leía
+`data[i*1]`, que con un tensor `[batch, 2]` daba la **segunda columna de la fila
+anterior**. Cubierto por `TestStubTwoColumnLogits` (que ya no skipea: skipeaba
+mientras el bug estaba abierto) y por `TestLogitWidth*` en `logits_test.go`.
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:288`
 
@@ -21,43 +28,48 @@ out[i] = float32(1 / (1 + math.Exp(-float64(data[i*1]))))
 
 `data` es el buffer plano del tensor `logits`. La forma real que emite el
 modelo del catálogo (`bge-reranker-v2-m3-int8`) es `[batch_size, 1]`, así que
-`data[i*1]` coincide con `data[i]` y el resultado es correcto **por suerte**,
+`data[i*1]` coincide con `data[i]` y el resultado era correcto **por suerte**,
 no por construcción.
 
-El bug aparece en cuanto el tensor tiene más de una columna por fila: la
-expresión `i*1` no multiplica por el ancho de la fila, así que con `[batch, 2]`
-lee `data[0]` para la fila 0 y `data[1]` para la fila 1, que es la **segunda
+El bug aparecía en cuanto el tensor tenía más de una columna por fila: la
+expresión `i*1` no multiplicaba por el ancho de la fila, así que con `[batch, 2]`
+leía `data[0]` para la fila 0 y `data[1]` para la fila 1, que es la **segunda
 columna de la fila 0**.
 
 **Verificado** con `testdata/stub_reranker_2col.onnx` (374 bytes, generado por
 `testdata/generate_stub_model_2col.py`), que emite `[batch, 2]` duplicando la
-suma de la fila:
+suma de la fila. Antes del arreglo (test en rojo):
 
 ```
 passage "cafe":  score 0.99999386, want 0.99999917
 passage "perro": score 0.99999917, want 0.99999774
 ```
 
-La fila 1 se lleva el valor de la columna 2 de la fila 0 y la fila 2 el de la
-columna 1 de la fila 1. **Los scores quedan corridos una fila**: el resultado
-es un rerank con la fila equivocada, sin error ni warning.
+La fila 1 se llevaba el valor de la columna 2 de la fila 0 y la fila 2 el de la
+columna 1 de la fila 1. **Los scores quedaban corridos una fila**: el resultado
+era un rerank con la fila equivocada, sin error ni warning.
 
-**Por qué importa:** hoy no dispara porque los dos modelos del catálogo
+**Por qué importa:** hoy no disparaba porque los dos modelos del catálogo
 exportan `[batch, 1]`. Pero la sesión se abre con
 `ort.NewDynamicAdvancedSession(..., []string{"logits"}, ...)`, que no valida
-la forma, y el chequeo `if len(data) < rows` (línea 283) solo verifica que
-haya suficientes valores, no que la forma sea la correcta. Cualquier export
+la forma, y el chequeo `if len(data) < rows` (línea 283) solo verificaba que
+hubiera suficientes valores, no que la forma fuera la correcta. Cualquier export
 futuro con cabeza de dos clases —el caso normal de un clasificador
-yes/no— entra por la puerta y rerankea con valores corrida.
+yes/no— entraba por la puerta y rerankeaba con valores corrida.
 
-**Test:** `TestStubTwoColumnLogits` (en `qwen3_test.go`) skipea mientras el
-bug esté abierto, con el detalle de la fila equivocada en el mensaje. Cuando
-se arregle, el mismo test pasa y deja de ser un skip.
+**Arreglo:** `runBatch` ahora calcula el ancho real de la fila con
+`logitWidth(logits.GetShape(), len(data), rows)` y lee `data[i*width]`. La
+función además **rechaza con un error claro** lo que no sabe leer:
 
-**Arreglo:** multiplicar por el ancho real de la fila, que se puede leer del
-tensor: `data[i*width]`, con `width = len(data) / rows`. Y validar que
-`len(data) % rows == 0` y que la forma del tensor sea `[rows, 1]` o
-`[rows, 2]`, rechazando el resto con un error claro.
+| Situación | Error |
+|---|---|
+| el buffer no es múltiplo del número de pares | `rerank: output has N values for M pairs` |
+| la forma que reportó el runtime no coincide con el buffer | `rerank: logits shape [..] does not match N values for M pairs` |
+| la fila tiene más de dos columnas | `rerank: unsupported logits width 3: the model must emit one or two columns` |
+| el lote está vacío | `rerank: no pairs to score` |
+
+La forma del tensor se lee del tensor (`GetShape()`), no de una constante: así
+el chequeo aguanta un export cuya cabeza cambie de columnas.
 
 ---
 
