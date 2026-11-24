@@ -106,11 +106,13 @@ entonces `New` falla con:
 The requested API version [31] is not available, only API versions [1, 29]
 ```
 
-El runtime que usa Argos se resuelve con `embed.DiscoverRuntime`: primero
-`ARGOS_ORT_LIB`, después la copia que está bajo `<home>/runtime`, y al final
-`/usr/lib/libonnxruntime.so`. `internal/rerank` **no** usa ese helper: si
-`LibraryPath` viene vacío, cae directo a `/usr/lib/libonnxruntime.so`. Ver
-`bugs.md`, BUG-3.
+El runtime que usa Argos se resuelve con `internal/runtime.DiscoverRuntime`:
+primero `ARGOS_ORT_LIB`, después la copia que está bajo `<home>/runtime`, y al
+final `/usr/lib/libonnxruntime.so`. `internal/rerank` usa el mismo helper
+(una ruta explícita en `LibraryPath` siempre gana), así que el default del
+módulo y el de `internal/embed` son el mismo. El módulo **no** importa
+`internal/embed`: `internal/embed` importa a `internal/rerank` en su test de
+inicialización y sería un ciclo. Ver `bugs.md`, BUG-3.
 
 ## Contrato con el resto del proyecto
 
@@ -158,13 +160,25 @@ corta. El módulo devuelve los scores en el orden de entrada, sin tocar.
 | tokenizer con JSON roto | `rerank: parse tokenizer: <detalle>` |
 | tokenizer sin vocabulario | `rerank: tokenizer has no vocabulary` |
 | modelo inexistente | `rerank: open session: Error creating C session from file: ...` |
-| runtime viejo o ausente | `rerank: onnxruntime: Platform-specific initialization failed: ...` |
+| runtime viejo o ausente | `rerank: onnxruntime <ruta>: Platform-specific initialization failed: ...` |
+| ventana demasiado chica | `rerank: the window of N tokens is too small for a pair` |
+| `Score` después de `Close` | `rerank: the reranker is closed` |
+| logits con una forma que no se sabe leer | `rerank: unsupported logits width N: the model must emit one or two columns` |
 | contexto cancelado | el `ctx.Err()` crudo, sin prefijo |
+
+`Close` se puede llamar más de una vez: la segunda no hace nada y devuelve
+`nil`. Un `Score` posterior devuelve un error, no usa una sesión liberada.
 
 Un tokenizador se acepta si declara `<s>` y `</s>` en `added_tokens` o en
 `model.vocab`, en cualquiera de las dos formas: `vocab` como lista Unigram
 (`[["<s>", 0.0], ...]`, el id es el índice) o como tabla BPE
-(`{"<s>": 0, ...}`, el id es el valor).
+(`{"<s>": 0, ...}`, el id es el valor). Cuando están en los dos lados, **gana
+el vocabulario**.
+
+El tokenizador se **escanea**, no se parsea entero: el archivo del reranker
+tiene 16 MB y 250002 entradas en el vocabulario, y materializarlo costaba
+135 MiB de asignaciones por carga. El escaneo se detiene en cuanto encuentra
+los dos markers. Ver `bugs.md`, BUG-6.
 
 ## Tests
 
