@@ -272,6 +272,9 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 // walk was complete: a tree with an unreadable subtree returns the files it
 // could read and no error. Callers that compare the list against an index
 // (the prune does) must use WalkChecked.
+//
+// The walk does NOT follow `.gitignore`: the filters are by extension and by
+// directory, and a vault is not a git checkout. See README.md.
 func Walk(root string, opts Options) ([]File, error) {
 	res, err := WalkChecked(root, opts)
 	if err != nil {

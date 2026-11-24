@@ -151,6 +151,27 @@ como excluidos. En un vault con `.gitignore` usado para excluir notas privadas o
 **Qué falta:** si se quiere, una capa explícita de `.gitignore` con su propia suite de tests. Si
 no, al menos una línea en el doc comment de `Walk` que diga que no se sigue.
 
+**Estado:** ⛔ **aceptado** — no se sigue el `.gitignore`, y ahora la decisión está escrita donde
+se lee: el doc comment de `Walk` dice que el recorrido **no** sigue el `.gitignore` (además del
+README, sección "Qué NO se ignora"). Eso cierra la mitad del hallazgo ("no está escrita como
+decisión en el código").
+
+**Motivo técnico:** el vault no es un checkout de git —es un corpus personal, y `git init` no es
+un requisito— y un archivo ignorado por git puede ser justo el documento que se quiere indexar.
+Las reglas de `.gitignore` son un lenguaje entero (negación con `!`, globs `**`, patrones
+anclados, directorios-only, un `.gitignore` por directorio): seguirlas a medias es peor que no
+seguirlas.
+
+**Qué se pierde:** quien espera semántica de gitignore —excluir borradores o notas privadas
+marcados en el `.gitignore`— tiene que traducirlo a mano a `ExcludeDirs`/`Exclude`, y las reglas
+que no se traducen (negación, globs) no tienen equivalente en las opciones actuales. El README lo
+dice para que no sea sorpresa.
+
+**La parte "no hay forma de pedirlo" queda como propuesta dentro de esta entrada:** un
+`Options.FollowGitignore` con su propio matcher es un módulo nuevo (patrones, negación,
+`.gitignore` por directorio) y otra suite de tests. No entra en un arreglo de MED/LOW, y tocarlo
+sin su suite deja la regla a medias.
+
 ---
 
 ## MEDIUM — `Hash` lee el archivo entero sin verificar nada antes
