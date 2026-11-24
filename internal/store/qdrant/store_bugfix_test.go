@@ -239,3 +239,31 @@ func TestEnsureCollectionRejectsADimensionOfZero(t *testing.T) {
 		t.Errorf("the error does not name the problem: %v", err)
 	}
 }
+
+// BUG-M3 (MEDIUM): the filter of a hybrid search has to be in three places:
+// Qdrant applies the filter of the fusion query before the fusion, so it
+// does not filter the fused result, and each prefetch needs it so the leg
+// retrieves only what matches.
+//
+// This test pins the three places, so nobody removes one of them.
+func TestSearchHybridFiltersEveryLegAndTheFusion(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_test", 512, true)
+
+	if _, err := s.SearchHybrid(ctx, "argos_test", []float32{0.1}, []uint32{3}, []float32{0.9}, 4, map[string]string{"lang": "es"}); err != nil {
+		t.Fatalf("SearchHybrid: %v", err)
+	}
+	req := f.queryReqs[0]
+	if len(req.GetPrefetch()) != 2 {
+		t.Fatalf("got %d prefetches, want 2", len(req.GetPrefetch()))
+	}
+	for i, p := range req.GetPrefetch() {
+		if p.GetFilter() == nil {
+			t.Errorf("prefetch %d carries no filter", i)
+		}
+	}
+	if req.GetFilter() == nil {
+		t.Error("the fusion query carries no filter")
+	}
+}
