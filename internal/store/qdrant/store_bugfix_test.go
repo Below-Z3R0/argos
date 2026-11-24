@@ -220,3 +220,22 @@ func TestHealthIsGreenOnALiveServer(t *testing.T) {
 		t.Errorf("Health: %v", err)
 	}
 }
+
+// BUG-L13 (LOW): EnsureCollection accepted a collection whose dense vector
+// reports dimension 0, while CollectionDim rejected the very same
+// collection. The two methods disagreed about one collection.
+//
+// Fix: EnsureCollection rejects it too, with the same reason.
+func TestEnsureCollectionRejectsADimensionOfZero(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_zero", 0, true)
+
+	_, err := s.EnsureCollection(ctx, "argos_zero", 512, "int8")
+	if err == nil {
+		t.Fatal("EnsureCollection accepted a collection that reports dimension 0, want an error")
+	}
+	if !strings.Contains(err.Error(), "dimension 0") {
+		t.Errorf("the error does not name the problem: %v", err)
+	}
+}

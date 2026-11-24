@@ -85,7 +85,15 @@ func (s *Store) EnsureCollection(ctx context.Context, name string, dim int, quan
 			}
 			return false, fmt.Errorf("qdrant: collection %s uses the old unnamed schema; drop it or use another collection (index.collection)", name)
 		}
-		if size := int(dense.GetSize()); size != 0 && size != dim {
+		// A dense vector of size 0 is not a usable dimension, and
+		// CollectionDim already rejects it. The two methods used to disagree
+		// about the same collection: one called it good, the other said it
+		// had no dimension.
+		size := int(dense.GetSize())
+		if size == 0 {
+			return false, fmt.Errorf("qdrant: collection %s reports dimension 0; use another collection (index.collection)", name)
+		}
+		if size != dim {
 			return false, fmt.Errorf("qdrant: collection %s has %d dims, this index uses %d; use another collection (index.collection)", name, size, dim)
 		}
 		// The metric decides what a score means: the whole pipeline assumes
