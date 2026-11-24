@@ -766,14 +766,17 @@ func TestSearchRejectsTrailingGarbage(t *testing.T) {
 	}
 }
 
-// TestReadOnlyEndpointsAcceptAnyMethod pins the current behavior: only
-// /v1/search and /v1/models/* enforce POST. See bugs.md, BUG-007.
-func TestReadOnlyEndpointsAcceptAnyMethod(t *testing.T) {
-	srv := httptest.NewServer(New(&stubEngine{}).Handler())
+// TestReadOnlyEndpointsRejectWriteMethods pins the fix for BUG-007. The
+// assertion of the old test is inverted: only /v1/search and /v1/models/*
+// enforced their method, so the read-only routes answered 200 to a POST, PUT
+// or DELETE. Now they answer 405 like every other route.
+func TestReadOnlyEndpointsRejectWriteMethods(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
 	defer srv.Close()
 
 	for _, path := range []string{"/v1/status", "/metrics", "/readyz", "/healthz"} {
-		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
 			req, err := http.NewRequest(m, srv.URL+path, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -783,10 +786,19 @@ func TestReadOnlyEndpointsAcceptAnyMethod(t *testing.T) {
 				t.Fatal(err)
 			}
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("%s %s: status %d, want 200", m, path, resp.StatusCode)
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Fatalf("%s %s: status %d, want 405", m, path, resp.StatusCode)
 			}
 		}
+		// GET keeps working, and the engine is only touched by /readyz.
+		resp := get(t, srv, path)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d, want 200", path, resp.StatusCode)
+		}
+	}
+	if eng.searchCalls != 0 || eng.loadKind != "" || eng.loadModelID != "" ||
+		len(eng.unloaded) != 0 || len(eng.unloadedModels) != 0 {
+		t.Fatalf("engine touched: %+v", eng)
 	}
 }
 

@@ -23,6 +23,11 @@ rodea el `ServeMux` (ver BUG-001).
 Todas las rutas cuelgan de un `http.ServeMux` con paths exactos: `/v1/search/` (con
 slash final) da 404, no redirige.
 
+Cada ruta acepta **un** método: POST en `/v1/search` y `/v1/models/*`, GET en
+`/v1/status`, `/metrics`, `/readyz` y `/healthz`. Cualquier otro método da **405**
+con la cabecera `Allow`. No hay excepción: ni HEAD ni POST sobre una ruta de
+lectura.
+
 ### `POST /v1/search`
 
 Decodifica `service.SearchRequest`. Los campos que existen:

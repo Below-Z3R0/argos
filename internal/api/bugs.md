@@ -295,19 +295,58 @@ come la mitad del body.
 ## BUG-007 — Solo `/v1/search` y `/v1/models/*` validan el método HTTP
 
 **Severidad:** LOW
-**Archivo:** `server.go:52-55` (search), `server.go:125-128` (modelAction)
-**Estado:** verificado — `TestReadOnlyEndpointsAcceptAnyMethod`
+**Archivo:** `server.go` — helper `requireMethod`
+**Estado:** ✅ **arreglado** — `requireMethod(w, r, want)` valida el método en las
+**siete** rutas: POST en `/v1/search` y `/v1/models/*`, GET en `/v1/status`,
+`/metrics`, `/readyz` y `/healthz`. Test: `TestReadOnlyEndpointsRejectWriteMethods`
+— el test viejo `TestReadOnlyEndpointsAcceptAnyMethod` **afirmaba el bug**: se
+invirtió la aserción, no se borró.
 
-**Qué se rompe.** `status`, `metrics`, `readyz` y `healthz` responden 200 a `POST`,
-`PUT` y `DELETE`. No es un problema funcional (son idempotentes), pero es una
+**Qué se rompía.** `status`, `metrics`, `readyz` y `healthz` respondían 200 a `POST`,
+`PUT` y `DELETE`. No era un problema funcional (son idempotentes), pero era una
 inconsistencia: la API es "POST donde hay escritura, GET donde no" y las rutas de
-escritura sí lo chequean.
+escritura sí lo chequeaban.
 
-**Por qué importa.** Bajo. Un `POST /v1/status` desde un cliente mal escrito no
-falla, lo que esconde el error del cliente.
+**Por qué importaba.** Bajo. Un `POST /v1/status` desde un cliente mal escrito no
+fallaba, lo que escondía el error del cliente.
 
-**Refactor sugerido.** Un helper `requireMethod(w, r, http.MethodGet)` para las cuatro
-rutas de lectura. Cosmético.
+**Arreglo (aplicado).** Un helper `requireMethod` reemplaza los tres chequeos
+inlined:
+
+```go
+func requireMethod(w http.ResponseWriter, r *http.Request, want string) bool {
+	if r.Method == want {
+		return true
+	}
+	w.Header().Set("Allow", want)
+	http.Error(w, "método no permitido", http.StatusMethodNotAllowed)
+	return false
+}
+```
+
+De paso el 405 ahora manda la cabecera `Allow` con el método que la ruta acepta: es
+lo que pide RFC 9110 para un 405 y es lo que un cliente necesita para saber qué
+usar.
+
+**Contrato: antes / después.**
+
+| ruta | método | antes | después |
+|---|---|---|---|
+| `/v1/status`, `/metrics`, `/readyz`, `/healthz` | GET | 200 | 200 (sin cambio) |
+| `/v1/status`, `/metrics`, `/readyz`, `/healthz` | POST/PUT/DELETE/PATCH | **200** | **405** `método no permitido` |
+| `/v1/search`, `/v1/models/*` | POST | 200 | 200 (sin cambio) |
+| `/v1/search`, `/v1/models/*` | otro | 405 | 405 (sin cambio) + cabecera `Allow` |
+| `/v1/status`, `/metrics`, `/readyz`, `/healthz` | HEAD | **200** | **405** |
+
+**Nota sobre HEAD.** El módulo es estricto: una ruta accepts **un** método, el
+declarado en el README. `/v1/search` ya rechazaba HEAD con 405 antes de este arreglo
+(`TestSearchRejectsNonPostMethods`); ahora las de lectura hacen lo mismo. Es
+consistente, y ningún cliente del repo usa HEAD: Prometheus scrapea `/metrics` con
+GET y los healthchecks de `compose.yaml` usan `curl -fsS` (GET).
+
+**Quién lo ve.** `argosctl` lee `/v1/status` con GET (`main.go:2309`, `main.go:2454`),
+el tool MCP también (`internal/mcp/daemon/client.go:81`), Prometheus scrapea
+`/metrics` con GET y los healthchecks de Docker usan GET. Ninguno cambia.
 
 ---
 
