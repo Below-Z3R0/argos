@@ -80,6 +80,10 @@ El paso 1 (`Get`) sigue fallando — por eso la CLI ya no depende de él.
 
 ## HIGH — Una base corrupta no cuenta para la regla de superposición: doble indexación
 
+**Estado:** ✅ **arreglado** — `48481bc` `fix(db): una base ilegible bloquea la superposicion y el
+reindex`. `bases()` lista también las bases con `meta.json` ilegible y `create()` rechaza la
+operación con un error que nombra la base. Cubierto por `TestCorruptBaseIsInvisibleToTheOverlapCheck`.
+
 **Archivo:** `db.go:71-74` (`List` se salta la base ilegible) + `db.go:101-109` (el check de
 superposición solo mira lo que `List` devuelve)
 
@@ -117,6 +121,12 @@ a la API de Qdrant.
 ---
 
 ## HIGH — `db reindex` con la generación anterior corrupta: la base nueva escribe en la colección de la vieja
+
+**Estado:** ✅ **arreglado** — `48481bc`. `create()` rechaza la generación nueva cuando la anterior
+tiene el `meta.json` ilegible, en vez de renombrarla y dejarla escribiendo en la colección de la
+vieja. El test que afirmaba el comportamiento viejo se invirtió como
+`TestReindexRefusesWhenAPreviousGenerationIsCorrupt` (RED verificado sin el arreglo).
+`db rm` sobre una base corrupta se cerró aparte en `0e60e24` (R-1).
 
 **Archivo:** `cmd/argosctl/main.go:2663-2677` (loop de nombres + `CreateGeneration` con
 `Collection` explícita) + `db.go:113` (`unique` renombra) + `db.go:114-116` (colección explícita
