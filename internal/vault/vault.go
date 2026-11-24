@@ -93,6 +93,10 @@ func underRoot(root, rel string) string {
 	return filepath.Join(root, filepath.FromSlash(rel))
 }
 
+// walkDir is the traversal WalkChecked uses. It is a variable so the test can
+// make the walk fail and check how that error leaves the package.
+var walkDir = filepath.WalkDir
+
 // Skip is one entry the walk could not read.
 type Skip struct {
 	Path string
@@ -176,7 +180,7 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 
 	var files []File
 	var skipped []Skip
-	err = filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
+	err = walkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// One unreadable entry must not abort the whole walk: the rest of
 			// the corpus is still indexable. The error is recorded so the
@@ -229,7 +233,10 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 		return nil
 	})
 	if err != nil {
-		return WalkResult{}, err
+		// The walk failed as a whole. The error leaves the package with the
+		// same prefix as the root error, so a caller can tell "error de
+		// vault" from "error de otro lado" by the prefix alone.
+		return WalkResult{}, fmt.Errorf("vault: %w", err)
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Rel < files[j].Rel })
 	return WalkResult{Files: files, Skipped: skipped}, nil
