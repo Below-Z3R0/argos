@@ -75,7 +75,7 @@ Esta es la parte que no se debe tocar sin revisar `argosctl` y el tool MCP.
 | `TestReadyOKAndNotReady` | `/readyz` sano → 200 `ready\n` con deadline de ~2 s; con error → 503 `no listo: <motivo>` |
 | `TestHealthzNeverTouchesEngine` | `/healthz` → 200 `ok\n` y **cero** llamadas a cualquier método del motor (contadores en 0) |
 | `TestUnknownRouteIs404` | Ruta inexistente → 404 |
-| `TestReadOnlyEndpointsAcceptAnyMethod` | Fija el comportamiento actual: `/v1/status`, `/metrics`, `/readyz`, `/healthz` responden 200 a POST/PUT/DELETE (BUG-007) |
+| `TestReadOnlyEndpointsRejectWriteMethods` | **BUG-007**: las cuatro rutas de lectura rechazan POST/PUT/DELETE/PATCH con **405**. El GET de cada una sigue en 200, y el motor no se toca (salvo `/readyz`, que por diseño consulta `Ready`) |
 
 ### `/v1/models/load` y `/v1/models/unload`
 

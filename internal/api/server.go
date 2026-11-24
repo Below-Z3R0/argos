@@ -50,7 +50,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/models/unload", s.unload)
 	mux.HandleFunc("/metrics", s.metrics)
 	mux.HandleFunc("/readyz", s.readyz)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodGet) {
+			return
+		}
 		fmt.Fprintln(w, "ok")
 	})
 	return recoverMiddleware(mux)
@@ -93,9 +96,21 @@ func (g *writerGuard) Write(b []byte) (int, error) {
 	return g.ResponseWriter.Write(b)
 }
 
+// requireMethod answers 405 and returns false when the request method is not
+// the one the route serves. Every route in this module is either POST (it
+// writes) or GET (it reads): no route takes a write method on a read-only
+// path. See bugs.md, BUG-007.
+func requireMethod(w http.ResponseWriter, r *http.Request, want string) bool {
+	if r.Method == want {
+		return true
+	}
+	w.Header().Set("Allow", want)
+	http.Error(w, "método no permitido", http.StatusMethodNotAllowed)
+	return false
+}
+
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "método no permitido", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	defer r.Body.Close()
@@ -130,6 +145,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
 	writeJSON(w, s.engine.Status(r.Context()))
 }
 
@@ -177,12 +195,18 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	fmt.Fprint(w, s.engine.Metrics())
 }
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := s.engine.Ready(ctx); err != nil {
@@ -224,8 +248,7 @@ func (s *Server) unload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "método no permitido", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	defer r.Body.Close()
