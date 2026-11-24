@@ -8,6 +8,34 @@ Severidad: **CRITICAL** (rompe el uso normal) · **HIGH** (puede fallar en produ
 
 ---
 
+## Estado de esta tanda (2026-11-23)
+
+Las 13 entradas abiertas de la lista MED/LOW quedaron cerradas. Ninguna se cerró "sin tocar": cada
+una dice **ARREGLADO** (con el commit y el test que la fijan), **ACEPTADO** (con el motivo) o
+**PROPUESTA** (con la opción).
+
+| # | Severidad | Hallazgo | Estado | Commit |
+|---|---|---|---|---|
+| 1 | MEDIUM | `EnsurePayloadIndexes` trata "already exists" por substring | ARREGLADO | `4bc05cd` |
+| 2 | MEDIUM | La colección `AlwaysRam` puede no ser sostenible en máquinas chicas | PROPUESTA | — |
+| 3 | MEDIUM | `SearchHybrid` no aplica el filtro al `Query` de fusión | ARREGLADO | `ff26e70` |
+| 4 | MEDIUM | `CollectionDim` confunde "existe con otro nombre de vector" con "no existe" | ARREGLADO | `c748162` |
+| 5 | MEDIUM | `Upsert` hace panic con un tipo de payload que Qdrant no sabe codificar | ARREGLADO | `080e16b` |
+| 6 | MEDIUM | `filterFor` sólo expresa keyword, así que `mtime` nunca matchea | ARREGLADO | `4b28b5d` |
+| 7 | MEDIUM | `EnsureCollection` no verifica la métrica de distancia | ARREGLADO | `00b7058` |
+| 8 | MEDIUM | El falso en proceso acepta ids de punto que el Qdrant real rechaza | ARREGLADO | `2a2e2ca` |
+| 9 | LOW | `fake_test.go` no implementa el RPC de `QueryBatch` | ACEPTADO | `036b3a6` |
+| 10 | LOW | `Health` no verifica nada del store | ARREGLADO | `b04b68a` |
+| 11 | LOW | `EnsureCollection` diagnostica mal una colección con vector nombrado distinto | ARREGLADO | `082c5b6` |
+| 12 | LOW | `payloadOf` descarta los elementos de lista que no son strings | ARREGLADO | `17679f3` |
+| 13 | LOW | `EnsureCollection` acepta una colección cuyo dense reporta dimensión 0 | ARREGLADO | `4029c94` |
+
+Todos los hechos de esta tabla se comprobaron contra **Qdrant v1.20.0 real** (`argos-qdrant`,
+127.0.0.1:6333/6334), no sólo contra el falso en proceso. Los commits de test (`70b96f5`, `036b3a6`)
+cierran las dos afirmaciones que sólo el servidor real puede responder.
+
+---
+
 ## HIGH — El prune puede borrar más de lo que debería si el payload `file_hash` se repite
 
 **Estado:** ✅ **cerrado en `ingest`** — `f602c2a`: el prune borra por id de chunk y ya no usa
@@ -68,6 +96,10 @@ claramente, `store.go:75-86`); `CollectionDim` no.
 
 ## MEDIUM — `EnsurePayloadIndexes` trata "already exists" por substring
 
+**Estado:** ✅ **arreglado** — `4bc05cd`. La idempotencia se decide por el **código gRPC**
+(`codes.AlreadyExists`), no por el texto del error. Test:
+`TestEnsurePayloadIndexesOnlyToleratesAlreadyExists` (`store_bugfix_test.go`).
+
 **Archivo:** `store.go:148-152`
 
 ```go
@@ -88,32 +120,63 @@ recrear un índice de payload que ya existe (verificado: la segunda llamada a
 la ejercita es el falso de `fake_test.go`, que fabrica el error a propósito. El riesgo sigue
 vigente para otras versiones, pero el chequeo por substring no está probando lo que dice probar.
 
-**Qué falta:** comparar el código gRPC (`codes.AlreadyExists`) en vez del string.
+**Verificado otra vez (2026-11-23):** contra el mismo v1.20.0, la segunda llamada a
+`CreateFieldIndex` por gRPC devuelve `err=<nil> code=OK` — el servidor acepta el índice repetido
+sin error. El texto de "already exists" sigue sin ser un contrato.
+
+**Qué falta:** ~~comparar el código gRPC (`codes.AlreadyExists`) en vez del string.~~ **Hecho.**
 
 ---
 
-## MEDIUM — La collection `AlwaysRam` puede no ser sustainable en máquinas chicas
+## MEDIUM — La collection `AlwaysRam` puede no ser sostenible en máquinas chicas
+
+**Estado:** 📌 **PROPUESTA** — no se arregla acá porque la decisión no es de este módulo.
 
 **Archivo:** `store.go:100-107`
 
 La cuantización int8 se crea con `always_ram: true`. Qdrant mantiene **todo** el vector
-cuantizado en RAM para poder cuantizar contra él. Con 512 dims y ~115.000 chunks el vector
-cuantizado es del orden de los 100-200 MB, pero el impacto real depende de cómo Qdrant lo
-contabilice.
+cuantizado en RAM para poder cuantizar contra él.
 
-En una máquina de 7 GB con el corpus completo, esto compite con el modelo de embeddings (1.6 GB)
-y el reranker (800 MB). El `checkRAM` de `internal/service` mide la RAM disponible del host, pero no
-sabe que Qdrant ya está usando una parte.
+**Lo que se midió (2026-11-23, contra el Qdrant v1.20.0 vivo, 200 000 vectores de 512 dims,
+int8, cuantil 0.99):**
 
-**Cómo se verifica:** indexar el corpus completo y observar el consumo de `argos-qdrant` frente al
-presupuesto de RAM del host.
+| Configuración | RSS del contenedor con la colección | RSS tras borrarla |
+|---|---|---|
+| `always_ram: true` | 668,4 MiB | 468,6 MiB |
+| `always_ram: false` | 669,0 MiB | 405,6 MiB |
 
-**Qué falta:** un presupuesto que considere la RAM ya tomada por Qdrant, o `always_ram: false` con
-cuantización bajo demanda.
+El pico es el mismo en los dos casos: con la colección viva manda el f32 original (200 000 ×
+512 × 4 B ≈ 390 MiB), no el cuantizado. Lo que cambia es **lo que queda resident** después de
+borrar la colección: ~63 MiB más con `always_ram: true`, del orden del corpus cuantizado
+(200 000 × 512 × 1 B ≈ 98 MiB, la diferencia medida es menor porque el corpus también se
+libera).
+
+**Lo que NO se midió:** el corpus real (~115 000 chunks) ni una máquina de 7 GB con el modelo de
+embeddings (1,6 GB) y el reranker (800 MB) cargados. La cifra de "100-200 MB" del hallazgo
+original no se reproduce a esta escala.
+
+**Opción propuesta (una de dos, a decidir por quien tiene el presupuesto de RAM):**
+
+1. **Un valor de cuantización nuevo.** `internal/config` valida hoy `index.quantization ∈
+   {none, int8}` (`internal/config/config.go:229`). Agregar `int8-lowram` que cree la colección
+   con `always_ram: false` no cambia la firma de `EnsureCollection` —el `quantization` ya viaja
+   como string— pero sí toca `internal/config` y el `Store` de `internal/ingest`, que son otros
+   módulos. Costo: búsquedas más lentas (Qdrant cuantiza en cada lectura) a cambio de RAM.
+2. **Que el guard de RAM de `internal/service` (``checkRAM``) discount lo que Qdrant ya usa.**
+   Hoy `ramHeadroomMB = 256` es una constante fija (`internal/service/engine.go:40`) y mira el
+   host, no el contenedor de Qdrant. Con `always_ram: true` y el corpus completo, ese número no
+   alcanza. Es un cambio de `internal/service`, no de este módulo.
+
+**Qué se pierde al no hacer nada:** en una máquina chica, el corpus cuantizado (del orden de
+60-100 MB con el corpus completo) queda resident sin que nadie lo sepa. No es un bug de
+correctitud: Qdrant sigue contestando bien.
 
 ---
 
 ## MEDIUM — `SearchHybrid` no aplica el filtro al `Query` de fusión
+
+**Estado:** ✅ **arreglado** — `ff26e70`. El filtro queda **fijado por un test** en las tres patas
+y el código explica por qué está en las tres.
 
 **Archivo:** `store.go:221-249`
 
@@ -129,64 +192,37 @@ Esto está bien hoy, pero es redundante y frágil: si alguien quita el filtro de
 prefetches creyendo que el del `Query` basta, el resultado cambia sin aviso (el `Query` de fusión
 filtra **después** de la fusión, no antes).
 
-No es un bug actual. Es una trampa para el próximo que edite esto.
-
 **Nota de la revisión 2026-11-19:** contra Qdrant v1.20.0 el filtro de nivel superior **se
 propaga solo a los prefetches** (verificado: un filtro solo en el `Query` de fusión devuelve los
 mismos 2 hits que el camino del Store). O sea que la duplicación es redundante pero no dañina;
 lo que recuerda la nota es que el filtro de la fusión se aplica **antes** de la fusión, no
-después. Un comentario en el código evitaría la confusion.
+después.
 
-**Qué falta:** un test que fije que el filtro está en los tres lugares, o un comentario que
-explique por qué está en los tres.
+**Verificado otra vez (2026-11-23)** contra v1.20.0, con el filtro construido por el store:
 
----
+| Consulta | Hits |
+|---|---|
+| hybrid, filtro `lang=es` | 1 |
+| hybrid, filtro `mtime=1700000000` (campo entero) | 1 |
+| hybrid, filtro `tokens=42` (campo sin índice) | 1 |
+| hybrid, filtro `lang=zz` (no matchea) | 0 |
 
-## LOW — El `fake_test.go` no implementa el RPC de `QueryBatch`
-
-**Archivo:** `fake_test.go:253-265`
-
-El falso implementa `Query` pero no `QueryBatch`. Si el Store empezara a usar batch queries, el
-test fallaría con `Unimplemented` — que es el comportamiento correcto y el que el archivo
-documenta. No es un bug; queda anotado para que nadie lo "arregle" agregando el RPC sin pensar.
-
----
-
-## LOW — `Health` no verifica nada del store
-
-**Archivo:** `store.go:115-119`
-
-```go
-func (s *Store) Health(ctx context.Context) error {
-    _, err := s.client.CollectionExists(ctx, "__argos_health")
-    return err
-}
-```
-
-Solo verifica que el servidor responde. El nombre `__argos_health` sugiere una colección de
-prueba que no existe ni se crea nunca. Funciona, pero engaña: el nombre parece un recurso.
-
-**Qué falta:** renombrar la constante o documentar que es un nombre arbitrario que solo busca
-un 404 (que Qdrant responde rápido).
-
----
-
-# Revisión 2026-11-19 (contexto cero)
-
-Pasada de regresión sobre `internal/store/qdrant` sin saber qué se había tocado. Se leyó el
-historial (`git log -p -- internal/store/`), se auditó `store.go`, `snapshots.go` y `fake_test.go`,
-y se reprodujeron los hallazgos contra **Qdrant v1.20.0 real** (había un contenedor
-`argos-qdrant` en `127.0.0.1:6333/6334`), no solo contra el falso en proceso. Los tests que se
-agregan (`store_regresion_test.go`) documentan el comportamiento **actual** de cada bug: cuando el
-bug se arregle, ese test tiene que cambiar.
+**Qué faltaba:** ~~un test que fije que el filtro está en los tres lugares, o un comentario que
+explique por qué está en los tres.~~ **Hecho:** `TestSearchHybridFiltersEveryLegAndTheFusion`
+falla si se quita el filtro de cualquiera de las tres patas, y el código lleva el comentario que
+explica que el filtro de la fusión se aplica **antes** de la fusión.
 
 ---
 
 ## MEDIUM — `CollectionDim` confunde "la colección existe con otro nombre de vector" con "no existe"
 
+**Estado:** ✅ **arreglado** — `c748162`. Ahora hay un sentinel aparte, `ErrCollectionSchema`, para
+"la colección existe pero su esquema no es el esperado". `ErrCollectionNotFound` queda para lo
+único que dice: no existe.
+
 **Archivo:** `store.go:129-149` (rama de `store.go:141-144`)
 
-**Estado:** regresión introducida por `5208ca3` ("CollectionDim falla cuando la colección no
+**Estado:** regresión introducida por `5208ca3` ("CollectionDim falla cuando la coleccion no
 existe"), que es justamente el arreglo que añadió `ErrCollectionNotFound`.
 
 El sentinel está documentado así:
@@ -238,16 +274,20 @@ CollectionDim -> err=collection not found: regr_othername has no dense vector
 errors.Is(err, ErrCollectionNotFound) -> true      // la colección EXISTE
 ```
 
-Test que lo fija: `TestCollectionDimExistingCollectionWithOtherVectorNameIsNotFound` (falso en
-proceso). Contra el servidor real se reproduce con el mismo escenario.
-
-**Qué falta:** un sentinel aparte para "existe pero el esquema no es el esperado" (o un error sin
-`ErrCollectionNotFound` para el caso "no tiene dense vector"), y que `doctor` distinga "no
-indexada" de "indexada con otro esquema".
+**Qué falta:** ~~un sentinel aparte para "existe pero el esquema no es el esperado" (o un error
+sin `ErrCollectionNotFound` para el caso "no tiene dense vector"), y que `doctor` distinga "no
+indexada" de "indexada con otro esquema".~~ **Hecho la parte del store** (`ErrCollectionSchema`,
+`store.go:126-133`): `errors.Is(err, ErrCollectionNotFound)` es `false` para una colección que
+existe con otro vector, y `errors.Is(err, ErrCollectionSchema)` es `true`. El caller de
+`argosctl doctor` sigue sin distinguir los dos casos: es un cambio en `cmd/argosctl`, fuera del
+alcance de este módulo, y queda anotado acá para que no se pierda.
 
 ---
 
 ## MEDIUM — `Upsert` hace panic con un tipo de payload que Qdrant no sabe codificar
+
+**Estado:** ✅ **arreglado** — `080e16b`. `Upsert`/`UpsertWithWait` usan `qdrant.TryValueMap` y
+devuelven el error. Test: `TestUpsertReturnsErrorOnUnsupportedPayloadType`.
 
 **Archivo:** `store.go:204` (`qdrant.NewValueMap(p.Payload)`)
 
@@ -273,11 +313,16 @@ un `time.Time` tumba el daemon.
 
 **Cómo se verifica:** `TestUpsertPanicsOnUnsupportedPayloadType` (falso en proceso).
 
-**Qué falta:** usar `qdrant.TryValueMap` y devolver el error.
+**Qué falta:** ~~usar `qdrant.TryValueMap` y devolver el error.~~ **Hecho.**
 
 ---
 
 ## MEDIUM — `filterFor` solo puede expresar keyword, así que el campo `mtime` (índice entero) nunca matchea
+
+**Estado:** ✅ **arreglado** — `4b28b5d`. `filterFor` conoce el esquema de payload: un campo
+indexado como entero se compara con un **match entero**, y un valor que no es entero es un
+**error**, no un filtro que no matchea nada. Un campo que el store no indexa se busca como
+keyword **y** como entero.
 
 **Archivo:** `store.go:343-349` (`filterFor`) contra `store.go:161` (`mtime` como `FieldType_Integer`)
 
@@ -306,6 +351,13 @@ count con filtro lang=es              -> 1
 search con filtro mtime=1700000000    -> 0 hits, err=nil
 ```
 
+Y con la corrección, contra el mismo servidor:
+
+```
+count con filtro mtime=1700000000     -> 1     <-- ahora matchea
+count con filtro mtime=abc            -> error: filter on mtime: "abc" is not an integer
+```
+
 **Impacto:** `--filter mtime=...` (flag genérico de `argosctl search`, `cmd/argosctl/main.go:1933`)
 y el campo `filter` de la API del servicio aceptan cualquier clave y la devuelven en silencio.
 Un filtro por fecha devuelve vacío y el usuario no tiene forma de saber que el filtro está mal
@@ -314,13 +366,24 @@ escrito en vez de que no haya coincidencias.
 **Cómo se verifica:** `TestFilterForCannotExpressIntegerFields` (falso en proceso: fija que el
 match es de keyword). El "0 en vez de 1" está verificado contra el servidor real.
 
-**Qué falta:** o `filterFor` recibe el tipo del campo y arma `NewMatchInt` cuando corresponde, o
-`mtime` se registra como keyword (lo que costaría el rango por fecha), o el store valida que
-todo filtro apunte a un campo keyword y falla con un mensaje claro.
+**Qué falta:** ~~o `filterFor` recibe el tipo del campo y arma `NewMatchInt` cuando corresponde,
+o `mtime` se registra como keyword (lo que costaría el rango por fecha), o el store valida que
+todo filtro apunte a un campo keyword y falla con un mensaje claro.~~ **Hecho la primera:** el
+store conoce el esquema que él mismo indexa (`payloadIndexFields`), así que `filterFor` arma
+`NewMatchInt` para `mtime` y falla con un mensaje claro cuando el valor no es un entero. Para
+los campos que el store **no** indexa (`tokens`, `chunk_index`) el tipo es desconocido, así que
+el filtro se arma como un grupo de alternativas (keyword **o** entero), que es lo que Qdrant
+acepta y lo que el server vivo confirmó.
 
 ---
 
 ## MEDIUM — `EnsureCollection` no verifica la métrica de distancia: acepta una colección Euclid como compatible
+
+**Estado:** ✅ **arreglado** — `00b7058`. Se comparan la métrica del dense (`Distance_Cosine`) y el
+modifier del sparse (`Modifier_Idf`), y el error dice **qué** se encontró. Tests:
+`TestEnsureCollectionRejectsAnotherDistanceMetric`,
+`TestEnsureCollectionRejectsASparseVectorWithoutIDF` y
+`TestEnsureCollectionRejectsAnotherMetricAgainstTheRealServer` (servidor real).
 
 **Archivo:** `store.go:70-113`
 
@@ -352,12 +415,20 @@ silenciosamente no tienen sentido, sin un solo error. Lo mismo con el `Modifier`
 
 **Cómo se verifica:** crear la colección a mano con otra métrica y llamar `EnsureCollection`.
 
-**Qué falta:** comparar `dense.GetDistance()` con `qdrant.Distance_Cosine` y `sparse.GetModifier()`
-con `qdrant.Modifier_Idf`, y fallar con un mensaje que diga qué se encontró.
+**Qué falta:** ~~comparar `dense.GetDistance()` con `qdrant.Distance_Cosine` y
+`sparse.GetModifier()` con `qdrant.Modifier_Idf`, y fallar con un mensaje que diga qué se
+encontró.~~ **Hecho.** Verificado además contra el servidor real que una colección creada sin
+modifier sparse reporta `Modifier_None` (no `Idf`), o sea que el chequeo tiene información
+real para discriminar.
 
 ---
 
 ## MEDIUM — El falso en proceso acepta ids de punto que el Qdrant real rechaza
+
+**Estado:** ✅ **arreglado** — `2a2e2ca`. El falso valida los ids de punto como el servidor: un id
+que no es UUID (ni un entero) se rechaza con `InvalidArgument` y el mismo texto. Los ids de los
+tests de contrato pasaron a ser UUIDs reales. Tests:
+`TestTheFakeRejectsThePointIDsTheServerRejects` y `TestTheFakeAcceptsUUIDPointIDs`.
 
 **Archivo:** `fake_test.go:191-204` (upsert) y `store_contract_test.go` (ids usados)
 
@@ -371,6 +442,8 @@ Upsert con id "id-1"
 Delete con id "not-a-uuid"
 -> rpc error: code = InvalidArgument desc = Unable to parse UUID: not-a-uuid
 ```
+
+**Verificado otra vez (2026-11-23) contra el servidor vivo**, mismo error y mismo código.
 
 Y los tests de contrato usan exactamente esos ids: `id-1`, `id-2`, `id-3`, `a`, `b`, `c`
 (`store_contract_test.go:224-225`, `store_contract_test.go:424-436`). Esos puntos **no se
@@ -387,11 +460,67 @@ es que la suite no lo detectaría.
 **Cómo se verifica:** `go test` contra Qdrant real con los ids de `store_contract_test.go`; o
 simplemente `Upsert` con id `"id-1"` contra el servidor.
 
-**Qué falta:** que el falso rechace ids que no son UUID, como hace el servidor.
+**Qué falta:** ~~que el falso rechace ids que no son UUID, como hace el servidor.~~ **Hecho.**
+
+---
+
+## LOW — El `fake_test.go` no implementa el RPC de `QueryBatch`
+
+**Estado:** ✅ **aceptado** — no es un bug: es la decisión documentada del falso. Se refuerza el
+guard con un test para que nadie lo cierre por accidente.
+
+**Archivo:** `fake_test.go:253-265`
+
+El falso implementa `Query` pero no `QueryBatch`. Si el Store empezara a usar batch queries, el
+test fallaría con `Unimplemented` — que es el comportamiento correcto y el que el archivo
+documenta. No es un bug; queda anotado para que nadie lo "arregle" agregando el RPC sin pensar.
+
+**Qué se acepta y por qué:** el falso implementa **a propósito** sólo los RPC que el Store usa
+(`fake_test.go:5-9`: "It implements only the RPCs the Store uses. Everything else stays
+Unimplemented on purpose: if production code starts calling a new RPC, the test fails loudly
+instead of silently passing against a stub"). Implementar `QueryBatch` sin que el Store lo use
+sería un stub sin destino: si mañana el Store lo adoptara, el falso volvería a tener que
+implementarlo, y el test seguiría sin avisar.
+
+**Qué se pierde:** nada hoy. El riesgo real era que alguien "arreglara" el falso agregando el RPC
+por simetría y **desactivara** la alarma sin querer. Eso quedó cerrado con `036b3a6`:
+`TestTheFakeLeavesQueryBatchUnimplementedOnPurpose` falla si el RPC alguna vez deja de responder
+`Unimplemented`.
+
+---
+
+## LOW — `Health` no verifica nada del store
+
+**Estado:** ✅ **arreglado** — `b04b68a`. `Health` le pide al servidor la lista de colecciones en
+vez de preguntar por una colección que no existe. Tests: `TestHealthReportsTheServerFailure` y
+`TestHealthIsGreenOnALiveServer`.
+
+**Archivo:** `store.go:115-119`
+
+```go
+func (s *Store) Health(ctx context.Context) error {
+    _, err := s.client.CollectionExists(ctx, "__argos_health")
+    return err
+}
+```
+
+Solo verifica que el servidor responde. El nombre `__argos_health` sugiere una colección de
+prueba que no existe ni se crea nunca. Funciona, pero engaña: el nombre parece un recurso.
+
+**Qué falta:** ~~renombrar la constante o documentar que es un nombre arbitrario que solo busca
+un 404 (que Qdrant responde rápido).~~ **Hecho, y mejor:** `Health` ahora llama a
+`ListCollections`, o sea que la comprobación pasa por el servicio de colecciones del servidor y
+un fallo real del servidor llega al caller. `internal/service/engine.go:471` usa
+`e.store.Health(ctx) == nil` para el readiness: antes un servidor con la API de colecciones
+rota pasaba por sano.
 
 ---
 
 ## LOW — `EnsureCollection` diagnostica mal una colección con vector nombrado distinto
+
+**Estado:** ✅ **arreglado** — `082c5b6`. El mensaje distingue el esquema unnamed del vector
+nombrado que no es `dense`, y **nombra el vector real**. Test:
+`TestEnsureCollectionWithOtherVectorNameNamesTheRealVector`.
 
 **Archivo:** `store.go:75-78`
 
@@ -418,12 +547,16 @@ El consejo ("drop it o usá otra") sigue siendo razonable; el diagnóstico no.
 **Cómo se verifica:** `TestEnsureCollectionWithOtherVectorNameNamesTheRealVector` (falso en
 proceso).
 
-**Qué falta:** distinguir "sin vectores con nombre" de "con nombre pero no es `dense`", y en el
-segundo caso decir cuál es el nombre real.
+**Qué falta:** ~~distinguir "sin vectores con nombre" de "con nombre pero no es `dense`", y en el
+segundo caso decir cuál es el nombre real.~~ **Hecho.** Contra el servidor real, una colección con
+vector `text` ahora reporta el nombre `text` en el error.
 
 ---
 
 ## LOW — `payloadOf` descarta los elementos de lista que no son strings
+
+**Estado:** ✅ **arreglado** — `17679f3`. Cada elemento de una lista conserva su tipo, y un
+`Struct` se devuelve como mapa. Test: `TestPayloadOfKeepsNonStringListItems`.
 
 **Archivo:** `store.go:368-376`
 
@@ -449,11 +582,17 @@ las listas, y `payloadOf` es el que decide qué ve el servicio de los hits.
 
 **Cómo se verifica:** `TestPayloadOfDropsNonStringListItems` (falso en proceso).
 
-**Qué falta:** conservar el tipo de cada elemento de la lista, no solo los strings no vacíos.
+**Qué falta:** ~~conservar el tipo de cada elemento de la lista, no solo los strings no vacíos.~~
+**Hecho:** hay un único conversor (`valueToAny`) que se usa para los valores sueltos y para los
+elementos de las listas, así que un entero sigue siendo entero y un string vacío sigue siendo un
+string vacío.
 
 ---
 
 ## LOW — `EnsureCollection` acepta una colección cuyo dense reporta dimensión 0, que `CollectionDim` rejects
+
+**Estado:** ✅ **arreglado** — `4029c94`. `EnsureCollection` rechaza la dimensión 0 con el mismo
+motivo que usa `CollectionDim`. Test: `TestEnsureCollectionRejectsADimensionOfZero`.
 
 **Archivo:** `store.go:79-81` contra `store.go:145-147`
 
@@ -470,6 +609,8 @@ if dense.GetSize() == 0 {
 Los dos métodos chocan sobre la misma colección: `EnsureCollection` la da por buena y
 `CollectionDim` dice que no tiene dimensión usable. Qdrant real no deja crear una colección con
 `size = 0`, así que es un caso límite; queda anotado para que no se divergan más.
+
+**Qué falta:** ~~que los dos métodos digan lo mismo sobre la dimensión 0.~~ **Hecho.**
 
 ---
 
@@ -493,6 +634,10 @@ Los dos métodos chocan sobre la misma colección: `EnsureCollection` la da por 
   propaga solo a los prefetches, así que la duplicación de `store.go:253-260` es redundante pero
   no dañina. Verificado: un filtro solo en el `Query` de fusión devuelve los mismos 2 hits que el
   camino del Store.
+- **`Health` con un servidor lento:** `ListCollections` devuelve la lista completa de colecciones.
+  Con una colección es una llamada trivial; con cientos es una respuesta más grande que un 404.
+  Aceptado: el readiness se chequea cada pocos segundos y el número de colecciones de un vault
+  es de una a tres.
 
 ---
 
@@ -514,3 +659,9 @@ métrica sin verificar, el falso que acepta ids inválidos, el diagnóstico del 
 inconsistencias internas. Los MEDIUM de mayor riesgo operativo son el sentinel de
 `CollectionDim` —que ya rompió un caller de `argosctl doctor`— y el filtro de `mtime`, que
 devuelve vacío sin error en vez de fallar.
+
+**Estado de esta tanda (2026-11-23):** las 13 entradas quedaron cerradas — 11 ARREGLADO, 1
+ACEPTADO, 1 PROPUESTA. Los hechos que el servidor real puede responder (métrica, modifier,
+match entero, `already exists`, ids no-UUID) se comprobaron contra Qdrant v1.20.0 vivo; los que
+sólo el diseño decide (el presupuesto de RAM de `always_ram`) quedan como PROPUESTA con la opción
+escrita.

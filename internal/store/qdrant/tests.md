@@ -5,8 +5,9 @@
 | Archivo | Qué es | Cuándo corre | Resultado |
 |---|---|---|---|
 | `store_contract_test.go` | Contrato contra un Qdrant falso en proceso | Siempre | 29 tests, todos pasan |
-| `store_regresion_test.go` | Comportamiento actual de los hallazgos de `bugs.md` | Siempre | 5 tests, todos pasan |
-| `store_test.go` | Integración contra Qdrant real | Solo con `QDRANT_HOST` | 4 tests, skipean sin la env |
+| `store_regresion_test.go` | Comportamiento de los hallazgos de `bugs.md` | Siempre | 5 tests, todos pasan |
+| `store_bugfix_test.go` | Los hallazgos de la tanda MED/LOW de 2026-11-23 | Siempre | 14 tests, todos pasan |
+| `store_test.go` | Integración contra Qdrant real | Solo con `QDRANT_HOST` | 6 tests, skipean sin la env |
 
 ```
 go test ./internal/store/qdrant/ -cover
@@ -38,14 +39,19 @@ Un doble escrito a mano podría aceptar algo que el servidor real rechazaría.
 RPC nuevo, el test falla en voz alta en vez de pasar en silencio.
 
 `matchesFilter` implementa el subconjunto de filtros que el Store emite: conjunción de matches
-exactos por keyword. Si el Store empieza a emitir rangos o negaciones, el filtro del falso deja
-de coincidir y los tests de delete fallan — que es la señal buscada.
+exactos (keyword, entero y grupos de alternativas). Si el Store empieza a emitir rangos o
+negaciones, el filtro del falso deja de coincidir y los tests de delete fallan — que es la señal
+buscada.
+
+El falso también **valida los ids de punto** como el servidor: un id que no es UUID se rechaza
+con `InvalidArgument`. Antes los tests de contrato usaban ids como `id-1`, que Qdrant real nunca
+aceptó, así que la suite entera podía pasar en verde con una generación de ids inválida.
 
 ### Inyección de fallos
 
 Cada RPC tiene su campo de error (`getErr`, `createErr`, `deleteErr`, `existsErr`, `indexErr`,
-`upsertErr`, `queryErr`, `countErr`), que se consume en la llamada correspondiente. Sirve para
-probar que los errores del servidor llegan al caller envueltos.
+`listErr`, `upsertErr`, `queryErr`, `countErr`), que se consume en la llamada correspondiente. Sirve
+para probar que los errores del servidor llegan al caller envueltos.
 
 ## Qué prueba cada test
 
@@ -83,17 +89,18 @@ probar que los errores del servidor llegan al caller envueltos.
 ### `store_regresion_test.go`
 
 Tests que documentan el **comportamiento actual** de los hallazgos de la revisión de regresión del
-2026-11-19. Cada uno afirma el bug, no el comportamiento deseado: cuando el bug se arregle, el
-test tiene que cambiar. Los que necesitan un servidor con otro esquema de vectores levantan su
-propio `grpc.Server` en el test.
+2026-11-19. Cada uno afirmaba el bug, no el comportamiento deseado: cuando el bug se arregle, el
+test tiene que cambiar. **Los de la tanda MED/LOW de 2026-11-23 ya están invertidos**: ahora
+afirman el comportamiento arreglado. Los que necesitan un servidor con otro esquema de vectores
+levantan su propio `grpc.Server` en el test.
 
 | Test | Qué fija |
 |---|---|
-| `TestCollectionDimExistingCollectionWithOtherVectorNameIsNotFound` | Una colección que existe con el vector `text` se reporta como `ErrCollectionNotFound`. El sentinel dice "no existe" y el mensaje dice "no tiene dense vector" |
-| `TestEnsureCollectionWithOtherVectorNameNamesTheRealVector` | `EnsureCollection` llama "old unnamed schema" a una colección que sí usa vectores con nombre |
-| `TestUpsertPanicsOnUnsupportedPayloadType` | `Upsert` hace panic con un tipo de payload que Qdrant no codifica, en vez de devolver error |
-| `TestFilterForCannotExpressIntegerFields` | `filterFor` solo arma matches de keyword, así que `mtime` (índice entero) nunca matchea |
-| `TestPayloadOfDropsNonStringListItems` | `payloadOf` devuelve vacía una lista de números |
+| `TestCollectionDimExistingCollectionWithOtherVectorNameIsNotCollectionNotFound` | Una colección que existe con el vector `text` **no** se reporta como `ErrCollectionNotFound`: es `ErrCollectionSchema` |
+| `TestEnsureCollectionWithOtherVectorNameNamesTheRealVector` | `EnsureCollection` nombra el vector que la colección usa de verdad (`text`), sin culpar al esquema unnamed |
+| `TestUpsertReturnsErrorOnUnsupportedPayloadType` | `Upsert` **devuelve error** con un tipo de payload que Qdrant no codifica, en vez de hacer panic |
+| `TestFilterForExpressesIntegerFields` | `filterFor` arma un match **entero** para `mtime` (índice entero) |
+| `TestPayloadOfKeepsNonStringListItems` | `payloadOf` conserva el tipo de cada elemento: una lista de números vuelve con sus números |
 
 ### `store_test.go` (integración, requiere `QDRANT_HOST`)
 
@@ -103,6 +110,8 @@ propio `grpc.Server` en el test.
 | `TestUpsertCountAndSearch` | El ciclo completo: crear, upsert, contar, buscar y que el más cercano sea el esperado |
 | `TestUpsertIsIdempotent` | Re-upsertar el mismo id no duplica puntos |
 | `TestDeleteByPayload` | El prune borra por hash y deja el resto |
+| `TestEnsureCollectionRejectsAnotherMetricAgainstTheRealServer` | Una colección Euclid creada a mano se rechaza, con el nombre de la métrica en el error |
+| `TestFilterOnAnIntegerFieldMatchesAgainstTheRealServer` | Un filtro sobre `mtime` (entero) **matchea** contra el servidor real, y un valor no entero es error |
 
 ```bash
 # Con un Qdrant corriendo:
@@ -110,15 +119,16 @@ docker compose -f compose.yaml -f compose.dri.yml up -d qdrant
 QDRANT_HOST=127.0.0.1 go test ./internal/store/qdrant/ -v -count=1
 ```
 
-Cada test crea una colección con nombre único (`test_<timestamp>`) y la borra al terminar.
+Cada test crea una colección con nombre único (`test_<timestamp>`) y la borra al terminar. Los
+tests de integración de esta tanda usan el mismo mecanismo, así que el servidor queda como lo
+encontraron.
 
 ## Qué falta
 
 | Hueco | Por qué importa | Prioridad |
 |---|---|---|
 | Snapshots (`snapshots.go`) | Sin cobertura. Es el camino de backup y restore | MEDIA |
-| `payloadOf` con tipos mixtos | Cubierto parcialmente por `store_regresion_test.go`; falta el caso datetime/bytes | MEDIA |
-| Ids de punto contra el servidor real | El falso acepta los ids que el servidor rechaza (`Unable to parse UUID`). Ningún test del Store usa un id no-UUID contra Qdrant real | MEDIA |
+| `payloadOf` con datetime/bytes | Las clases de valor que el proto no trae (datetime, bytes) no tienen caso; struct sí se cubre | BAJA |
 | `DeleteCollection` con `NotFound` real | El caso está cubierto contra el falso, no contra el servidor | BAJA |
 | Filtros con listas | `matchesFilter` soporta `ListValue`, pero ningún test del Store lo ejercita | BAJA |
 | `SearchHybrid` con RRF real | El falso devuelve los hits predefinidos; la fusión RRF nunca se verifica de verdad | ALTA |

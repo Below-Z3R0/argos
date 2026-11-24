@@ -21,7 +21,7 @@ necesita saber qué emite Qdrant.
 | `New(host, port)` | Conecta por gRPC | REST en `host:6333`, snapshots en `/qdrant/snapshots` |
 | `NewWithREST(host, port, restURL, snapshotsPath)` | Conecta con endpoints custom | Para Qdrant remoto o re-mapeado |
 | `EnsureCollection(ctx, name, dim, quantization)` | Crea si falta, **verifica** si existe | Devuelve `created bool` |
-| `Health(ctx)` | El servidor responde | No necesita colecciones |
+| `Health(ctx)` | El servidor responde | Le pide la lista de colecciones |
 | `CollectionDim(ctx, name)` | Dimensión del vector | Error si no está (`ErrCollectionNotFound`) |
 | `EnsurePayloadIndexes(ctx, collection)` | Crea los índices de payload | Idempotente |
 | `Upsert(ctx, collection, points)` | Escribe y espera | `wait=true` |
@@ -45,10 +45,13 @@ sparse:  IDF modifier
 ```
 
 `EnsureCollection` falla con un mensaje explícito si encuentra una colección con el esquema viejo
-(unnamed) o sin vector sparse (`store.go:74-84`). No migra: el error dice qué hacer.
+(unnamed), sin vector sparse, con otra métrica de distancia o con el sparse sin el modifier IDF
+(`store.go:74-100`). No migra: el error dice qué hacer y **qué encontró**.
 
-Lo que **no** verifica: la métrica de distancia del vector dense ni el modifier del sparse.
-Ver `bugs.md` (MEDIUM).
+La métrica importa: todo el pipeline asume coseno (los scores se comparan contra
+`--min-score`, el RRF fusiona scores de coseno, los embeddings están entrenados para coseno). Una
+colección Euclid pasaba el chequeo en silencio y devolvía scores que no significan nada. Ver
+`bugs.md` (MEDIUM).
 
 La razón es que mezclar dimensiones en una colección no es recuperable en Qdrant. Por eso el
 `EnsureCollection` **verifica** en vez de asumir:
@@ -56,10 +59,13 @@ La razón es que mezclar dimensiones en una colección no es recuperable en Qdra
 | Situación | Resultado |
 |---|---|
 | No existe | Crea y devuelve `true` |
-| Existe con la misma dim y sparse | Devuelve `false`, no toca nada |
+| Existe con la misma dim, sparse, coseno e IDF | Devuelve `false`, no toca nada |
 | Existe con otra dim | Error: menciona ambas dims |
 | Existe con esquema unnamed | Error: pide dropear o usar otra colección |
 | Existe sin sparse | Error: pide otra colección |
+| Existe con otra métrica | Error: nombra la métrica que encontró |
+| Existe con sparse sin IDF | Error: nombra el modifier que encontró |
+| Existe con dense de dimensión 0 | Error: nombra el problema |
 
 **Esto es lo que hace seguro el reindex**: correrlo dos veces no dropea nada.
 
@@ -91,9 +97,18 @@ idempotente.
 
 ## Filtros
 
-`filterFor` (`store.go:343-349`) arma una conjunción de matches exactos por **keyword**. No hay rango,
-no hay negación, no hay `should`. Es a propósito: los filtros de Argos son Equality (`lang: es`,
-`dirs: learning/projects`).
+`filterFor` (`store.go:392-450`) arma una conjunción de matches exactos. No hay rango, no hay
+negación. Es a propósito: los filtros de Argos son Equality (`lang: es`, `dirs: learning/projects`).
+
+El tipo del campo decide el tipo del match, y esto **no** es decorativo: un match de keyword
+contra un payload entero no matchea nada y Qdrant no dice nada (`count` → 0, `err=nil`). El store
+conoce el esquema que él mismo indexa, así que:
+
+| Campo | Match |
+|---|---|
+| `mtime` (índice entero) | Entero. Un valor que no es entero es un **error**, no un filtro vacío |
+| `path`, `dirs`, `file_hash`, `tags`, `lang` | Keyword |
+| Cualquier otro (`tokens`, `chunk_index`, …) | Keyword **o** entero: el store no sabe el tipo, así que pregunta por las dos |
 
 Un filtro vacío **no** produce una conjunción vacía, que Qdrant leería como "no coincide con nada".
 El caller decide: si el mapa está vacío, no manda filtro.
@@ -133,7 +148,7 @@ ajustes.
 
 Dos capas, y la distinction importa:
 
-**`store_contract_test.go`** — 22 tests contra un Qdrant falso **en proceso** (`fake_test.go`).
+**`store_contract_test.go`** — 29 tests contra un Qdrant falso **en proceso** (`fake_test.go`).
 El falso implementa el protocolo gRPC real, así que las aserciones pasan por serialización proto
 y no por un doble escrito a mano. Corre siempre, sin red, sin contenedor.
 
@@ -141,22 +156,28 @@ Lo que cubre: creación vs idempotencia, los tres rechazos de esquema, cuantizac
 índices de payload, upsert con sparse, filtros, hybrid y su fallback, delete por payload, delete por
 ids con el troceado a 256, count, delete collection y propagación de errores.
 
-**`store_test.go`** — 4 tests de integración contra un Qdrant real. **Skipean** si no hay
+**`store_test.go`** — 6 tests de integración contra un Qdrant real. **Skipean** si no hay
 `QDRANT_HOST`:
 
 ```
-go test ./internal/store/qdrant/ -v   # 26 pasan, 4 skipean
-QDRANT_HOST=127.0.0.1 go test ./internal/store/qdrant/ -v   # los 4 también
+go test ./internal/store/qdrant/ -v   # 48 pasan, 6 skipean
+QDRANT_HOST=127.0.0.1 go test ./internal/store/qdrant/ -v   # los 6 también
 ```
 
 El falso es deliberado estricto: implementa solo los RPC que el Store usa, y el resto queda
 `Unimplemented`. Si el código de producción empieza a llamar un RPC nuevo, el test falla en voz
-alta en vez de pasar en silencio contra un stub.
+alta en vez de pasar en silencio contra un stub. Y valida los ids de punto como el servidor: un
+id que no es UUID se rechaza con `InvalidArgument`, igual que Qdrant real. Antes los tests de
+contrato usaban ids como `id-1`, que el servidor nunca habria aceptado.
 
 ## Invariantes
 
 1. `EnsureCollection` nunca dropea. Crear es explícito; cambiar dims es error.
 2. `DeleteCollection` es el único camino destructivo, y solo lo llama `db rm`.
-3. Los ids de punto son UUID: `qdrant.NewID(p.ID)`.
-4. El payload conserva tipos: `payloadOf` (`store.go:353+`) mantiene el entero como entero, no
-   como string. Perder eso obliga al caller a reparsear todo.
+3. Los ids de punto son UUID: `qdrant.NewID(p.ID)`. El Qdrant real rechaza otro formato con
+   `InvalidArgument`, y el falso en proceso ahora tambien.
+4. El payload conserva tipos: `payloadOf` (`store.go:400+`) mantiene el entero como entero, no
+   como string, y cada elemento de una lista conserva el suyo. Perder eso obliga al caller a
+   reparsear todo.
+5. La coleccion que Argos indexa es coseno con sparse IDF. Una coleccion con otra metrica o sin
+   el modifier se rechaza, no se adopta en silencio.
