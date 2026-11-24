@@ -666,6 +666,22 @@ del último, y el texto debería llevar solo un encabezado.
 
 ## B-7 — Cambiar la configuración de corte cambia todos los IDs
 
+**Estado:** 🟡 **PROPUESTA** (2026-11-24) — **no se implementa.** Es
+consecuencia del diseño: el `ID` es identidad de **contenido** (uuid5 sobre
+`rel#hash#occurrence`) y el contenido depende de cómo se corta. `MaxTokens`,
+`MinTokens`, `Overlap` y el `Counter` no entran en la fórmula, pero cambian el
+texto, y con él el hash y el `ID`.
+**Opción (la que se propone):** dejar el `ID` como está y tratar la
+configuración de corte como **parte del contrato de identidad**: cambiarla
+obliga a reindexar el vault entero, y eso tiene que estar escrito en el
+`README` y en la configuración, no escondido en un bug. La alternativa
+(semilla que mezcle la configuración) cambia el **formato** del `ID` y rompe
+el reuso por `ID` del manifiesto (`manifest.ChunkRef{ID, Hash}`): el manifiesto
+queda desactualizado y `ingest` no puede saber qué reusar.
+**Qué se pierde:** la libertad de tocar la configuración de corte sin
+reindexar. Es un precio conocido y aceptado: `ingest` reusa por `ID`, así que el
+`ID` tiene que seguir siendo identidad de contenido.
+
 **Severidad:** media · **Archivo:** `chunk.go:100-113` (el seed),
 `chunk.go:130-167` (el corte)
 
