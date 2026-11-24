@@ -15,6 +15,7 @@ que la medición sirva de poco.
 
 ## BUG-01 — El módulo mide y el service decide: el error "RAM insuficiente" no sale de aquí
 
+**Estado:** ✅ **ACEPTADO** — el reparto "este módulo mide, `internal/service` decide" es intencional y está documentado en el README. El síntoma real (el daemon de `internal/mcp` descarta su error) es de otro paquete.
 **Severidad:** MEDIUM
 **Archivo:** `internal/resources/detect.go:105-124` (la medición),
 `internal/service/engine.go:797-810` (la decisión)
@@ -59,6 +60,30 @@ problema que no era de RAM. (Es el BUG-7 de `internal/mcp`.)
 El arreglo no es de este módulo: es que `mcp` deje de tragarse el error del
 daemon. Pero la raíz es compartida — **el guard de RAM está partido en dos
 paquetes** y solo uno de los dos sabe por qué falló.
+
+**Motivo técnico (por qué no se arregla acá):** el módulo **mide y describe**,
+no decide: está escrito en el README y es una decisión de diseño, no un
+defecto. El número que entrega (`AvailableRAMMB`) es el dato que el service
+compara contra `RAMMB + 256`. Mover el umbral o el texto del error acá
+invertaría el sentido del módulo y le haría saber cuántos MB pide cada modelo,
+cosa que este paquete no tiene por qué saber.
+
+El **síntoma real** —el daemon de `internal/mcp` que descarta su error y deja
+que el CLI local reinterprete "la colección no existe" como "RAM
+insuficiente"— es el BUG-7 de `internal/mcp`, y este encargo no toca otros
+paquetes.
+
+**Qué se pierde:** el mensaje "RAM insuficiente" no dice de dónde salió el
+número (del host o del cgroup), así que el usuario no puede distinguir si su
+problema es la máquina o el contenedor. Y el error que ve no describe la causa
+real cuando la causa está del lado del daemon.
+
+**Opción para otro paquete (no aplicada acá):** que `internal/resources` exponga
+el dato con su procedencia — `AvailableRAM()` con
+`{MB int, Fuente string, LimiteMB int, UsadoMB int}` — para que el service
+pueda decir "hay 251 MB libres según el cgroup (límite 256 MB)". Es un cambio
+de contrato del módulo y un ripple en `internal/service`: material para otro
+encargo.
 
 ---
 
