@@ -152,14 +152,13 @@ func TestDeleteRepairsACorruptRecord(t *testing.T) {
 	}
 }
 
-// BUG-10: un valor que es JSON valido pero no describe un archivo (null, {})
-// decodifica a un FileState vacio y se reporta como registro SANO.
+// BUG-10: un valor que es JSON valido pero no describe ningun archivo (null,
+// {}) decodifica a un FileState vacio y se reportaba como registro SANO.
 //
-// Este test documenta el comportamiento ACTUAL. Con la identidad por clave de
-// BUG-9, el rel del fantasma es su clave, y por eso ahora se puede borrar con
-// la API. Lo que sigue siendo un bug es que el prune lo tome por un archivo
-// sano que fue borrado.
-func TestEmptyJSONValueIsReportedAsAHealthyRecord(t *testing.T) {
+// Este test documentaba el bug. Ahora la asercion esta invertida: un valor
+// que no describe nada es un registro danado, y lo dice la lista de
+// corruptos (con la clave, que si se conoce).
+func TestEmptyJSONValueIsReportedAsACorruptRecord(t *testing.T) {
 	m, _ := openTemp(t)
 	if err := m.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucket).Put([]byte("ghost.md"), []byte(`null`))
@@ -170,22 +169,108 @@ func TestEmptyJSONValueIsReportedAsAHealthyRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(corrupt) != 0 {
-		t.Fatalf("documenta el bug: the empty value is not reported as corrupt: %+v", corrupt)
+	if len(all) != 0 {
+		t.Fatalf("a value that describes no file must not be a healthy record: %+v", all)
 	}
-	if len(all) != 1 {
-		t.Fatalf("expected the phantom to be reported as healthy, got %+v", all)
+	if len(corrupt) != 1 || corrupt[0] != "ghost.md" {
+		t.Fatalf("expected the phantom to be reported as corrupt, got %+v", corrupt)
 	}
-	// La clave es la identidad (BUG-9): el rel del registro es "ghost.md".
-	if all[0].Rel != "ghost.md" {
-		t.Fatalf("expected the key as the rel, got %q", all[0].Rel)
+	// Y Get da el mismo veredicto que All: un registro que no describe nada
+	// es AUSENTE, no un archivo sano (misma regla que BUG-7).
+	st, found, err := m.Get("ghost.md")
+	if err != nil {
+		t.Fatalf("Get must not fail on a phantom record: %v", err)
 	}
-	// Y con la clave conocida el fantasma se puede borrar con la API.
-	if err := m.Delete(all[0].Rel); err != nil {
+	if found {
+		t.Fatal("a phantom record must not be reported as found")
+	}
+	if st.Rel != "" || st.Hash != "" || len(st.Chunks) != 0 {
+		t.Fatalf("expected the zero state, got %+v", st)
+	}
+	// Con la clave conocida el fantasma se puede borrar con la API: el
+	// registro no nombra ningun archivo, asi que borrarlo no borra nada.
+	if err := m.Delete("ghost.md"); err != nil {
 		t.Fatalf("Delete must not fail: %v", err)
 	}
-	if _, still, _ := m.Get("ghost.md"); still {
-		t.Fatal("documenta el bug: the phantom record should still be there")
+	all, corrupt, err = m.AllWithCorrupt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 0 || len(corrupt) != 0 {
+		t.Fatalf("expected an empty manifest, got all=%+v corrupt=%+v", all, corrupt)
+	}
+}
+
+// BUG-10: un valor que decodifica pero no tiene ni hash ni ids de chunks
+// tampoco describe un archivo indexado: no se puede comparar con el hash
+// nuevo para saber si el archivo cambio, ni se puede borrar por id.
+//
+// Este test documentaba el bug. Ahora la asercion esta invertida.
+func TestRecordWithoutHashNorChunksIsReportedAsACorruptRecord(t *testing.T) {
+	m, _ := openTemp(t)
+	if err := m.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucket).Put([]byte("ghost.md"), []byte(`{"rel":"ghost.md"}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, corrupt, err := m.AllWithCorrupt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("a record with no hash and no chunks must not be healthy: %+v", all)
+	}
+	if len(corrupt) != 1 || corrupt[0] != "ghost.md" {
+		t.Fatalf("expected the record to be reported as corrupt, got %+v", corrupt)
+	}
+	// Y Get tampoco lo declara sano.
+	if _, found, err := m.Get("ghost.md"); err != nil || found {
+		t.Fatalf("Get must treat it as absent: found=%v err=%v", found, err)
+	}
+}
+
+// Un archivo que produjo cero chunks SI es un archivo: tiene hash y solo le
+// falta la lista de ids. El arreglo de BUG-10 no puede confundirlo con un
+// registro fantasma.
+func TestRecordWithHashAndNoChunksIsHealthy(t *testing.T) {
+	m, _ := openTemp(t)
+	if err := m.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucket).Put([]byte("empty.md"), []byte(`{"rel":"empty.md","hash":"h"}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, corrupt, err := m.AllWithCorrupt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(corrupt) != 0 {
+		t.Fatalf("expected no corrupt records, got %+v", corrupt)
+	}
+	if len(all) != 1 || all[0].Rel != "empty.md" || all[0].Hash != "h" {
+		t.Fatalf("expected the healthy record, got %+v", all)
+	}
+}
+
+// BUG-10, defensa de fondo: Put no puede dejar un registro que describe
+// ningun archivo. Si lo hiciera, el registro que entra no se puede leer
+// despues: Get lo trataria como ausente y All lo reportaria como corrupto.
+// El que escribe y el que lee tienen que hablar del mismo registro.
+func TestPutRejectsAStateThatDescribesNoFile(t *testing.T) {
+	m, _ := openTemp(t)
+	err := m.Put(FileState{Rel: "ghost.md"})
+	if err == nil {
+		t.Fatal("Put must fail when the state describes no file")
+	}
+	if !strings.Contains(err.Error(), "manifest: put") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Y no escribio nada: el manifiesto sigue vacio.
+	all, corrupt, err := m.AllWithCorrupt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 0 || len(corrupt) != 0 {
+		t.Fatalf("expected an empty manifest, got all=%+v corrupt=%+v", all, corrupt)
 	}
 }
 
