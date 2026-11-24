@@ -178,10 +178,15 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 			return Meta{}, fmt.Errorf("db: no se puede validar la superposición: la base %s tiene el meta.json ilegible: %w",
 				other.name, other.err)
 		}
-		if allowSameSource && other.meta.Source == meta.Source {
+		// The comparison runs on resolved paths: "/data/vault" and
+		// "/data/alias -> /data/vault" are the same tree, and indexing it
+		// twice is exactly what the rule exists to prevent.
+		newSource := realPath(meta.Source)
+		otherSource := realPath(other.meta.Source)
+		if allowSameSource && otherSource == newSource {
 			continue // generation of the same corpus
 		}
-		if within(meta.Source, other.meta.Source) || within(other.meta.Source, meta.Source) {
+		if within(newSource, otherSource) || within(otherSource, newSource) {
 			return Meta{}, fmt.Errorf("db: %s se superpone con la base %s (%s)", meta.Source, other.meta.Name, other.meta.Source)
 		}
 	}
@@ -234,6 +239,16 @@ func (m *Manager) Remove(name string) error {
 		return fmt.Errorf("db %s: %w", name, err)
 	}
 	return os.RemoveAll(dir)
+}
+
+// realPath returns the path with every symlink resolved, so two names for the
+// same tree compare as the same tree. When the path cannot be resolved (it
+// does not exist anymore) the cleaned path is returned as is.
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }
 
 // within reports whether child is parent or lives under it.
