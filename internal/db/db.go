@@ -210,6 +210,14 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 	if meta.Collection == "" {
 		meta.Collection = "argos_" + meta.Name
 	}
+	// One collection, one base. Two bases over the same collection mix the
+	// vectors of two models and, worse, `db rm` of one deletes the index of
+	// the other.
+	for _, other := range existing {
+		if other.meta.Collection != "" && other.meta.Collection == meta.Collection {
+			return Meta{}, fmt.Errorf("db: la colección %s ya la usa la base %s", meta.Collection, other.name)
+		}
+	}
 	if meta.Created.IsZero() {
 		meta.Created = time.Now().UTC()
 	}

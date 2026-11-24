@@ -202,28 +202,24 @@ func TestRootSourceOverlapsWithSubdir(t *testing.T) {
 
 // --- Nombre y colección se desalinean al colisionar --------------------------
 
-// CreateGeneration con colección explícita: si el nombre colisiona, unique()
-// lo renombra pero la colección se queda con la del nombre viejo. La base
-// nueva termina apuntando a la colección de la base vieja.
-func TestGenerationKeepsTheOldCollectionOnCollision(t *testing.T) {
+// CreateGeneration con la colección de otra base: se rechaza. Antes la base
+// nueva terminaba apuntando a la colección de la base vieja y `db rm` de la
+// vieja destruía el índice de la nueva.
+func TestGenerationRefusesTheCollectionOfAnotherBase(t *testing.T) {
 	m := manager(t)
-	old, err := m.Create(Meta{Name: "v2", Source: source(t, "a")})
-	if err != nil {
+	if _, err := m.Create(Meta{Name: "v2", Source: source(t, "a")}); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := m.CreateGeneration(Meta{
+	_, err := m.CreateGeneration(Meta{
 		Name:       "v2",
 		Source:     source(t, "b"),
 		Collection: "argos_v2",
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatal("CreateGeneration aceptó la colección de otra base")
 	}
-	if fresh.Name == old.Name {
-		t.Fatalf("names collide: %s", fresh.Name)
-	}
-	if fresh.Collection != old.Collection {
-		t.Fatalf("collections differ: %q vs %q", fresh.Collection, old.Collection)
+	if !strings.Contains(err.Error(), "argos_v2") {
+		t.Fatalf("el error no nombra la colección: %v", err)
 	}
 }
 
@@ -368,26 +364,26 @@ func TestMetaNameDifferentFromDirectoryStillRemovesTheBase(t *testing.T) {
 
 // --- Dos bases pueden compartir la misma colección --------------------------
 
-// Collection explícita: el paquete no comprueba que ninguna otra base la use.
-func TestTwoBasesCanShareTheSameCollection(t *testing.T) {
+// Collection explícita: el paquete comprueba que ninguna otra base la use.
+// Dos bases sobre una colección: borrar una borra el índice de la otra.
+func TestTwoBasesCannotShareTheSameCollection(t *testing.T) {
 	m := manager(t)
 	if _, err := m.Create(Meta{Name: "a", Source: source(t, "ca"), Collection: "compartida"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Create(Meta{Name: "b", Source: source(t, "cb"), Collection: "compartida"}); err != nil {
-		t.Fatal(err)
+	_, err := m.Create(Meta{Name: "b", Source: source(t, "cb"), Collection: "compartida"})
+	if err == nil {
+		t.Fatal("Create aceptó una colección que ya usa otra base")
+	}
+	if !strings.Contains(err.Error(), "compartida") {
+		t.Fatalf("el error no nombra la colección: %v", err)
 	}
 	list, err := m.List()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 {
+	if len(list) != 1 {
 		t.Fatalf("list %+v", list)
-	}
-	// BUG: las dos bases apuntan a la misma colección.
-	if list[0].Collection != list[1].Collection {
-		t.Fatalf("el bug ya no existe: colecciones distintas %q y %q (borrar este bloque)",
-			list[0].Collection, list[1].Collection)
 	}
 }
 
