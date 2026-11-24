@@ -282,39 +282,56 @@ func (s *fakePoints) CreateFieldIndex(_ context.Context, req *qdrant.CreateField
 }
 
 // matchesFilter implements the subset of Qdrant filtering the Store emits:
-// a conjunction of keyword matches.
+// a conjunction of matches, each of them either a field match or a nested
+// group of alternatives.
 func matchesFilter(payload map[string]*qdrant.Value, flt *qdrant.Filter) bool {
 	for _, cond := range flt.GetMust() {
-		fc := cond.GetField()
-		if fc == nil {
-			continue
-		}
-		want := fc.GetMatch().GetKeyword()
-		v := payload[fc.GetKey()]
-		if v == nil {
-			return false
-		}
-		switch {
-		case v.GetStringValue() != "" || v.GetKind() == nil:
-			if v.GetStringValue() != want {
-				return false
-			}
-		case v.GetListValue() != nil:
-			found := false
-			for _, item := range v.GetListValue().GetValues() {
-				if item.GetStringValue() == want {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		default:
+		if !matchesCondition(payload, cond) {
 			return false
 		}
 	}
 	return true
+}
+
+// matchesCondition reports whether one condition holds for the payload. A
+// nested group holds when any of its alternatives holds.
+func matchesCondition(payload map[string]*qdrant.Value, cond *qdrant.Condition) bool {
+	if group := cond.GetFilter(); group != nil {
+		for _, alt := range group.GetShould() {
+			if matchesCondition(payload, alt) {
+				return true
+			}
+		}
+		return false
+	}
+	fc := cond.GetField()
+	if fc == nil {
+		return true
+	}
+	v := payload[fc.GetKey()]
+	if v == nil {
+		return false
+	}
+	if m, ok := fc.GetMatch().GetMatchValue().(*qdrant.Match_Integer); ok {
+		// An integer match only hits an integer payload: a keyword match
+		// against the same field returns nothing, and that mismatch is
+		// exactly what this fake used to hide.
+		return v.GetIntegerValue() == m.Integer
+	}
+	want := fc.GetMatch().GetKeyword()
+	switch {
+	case v.GetStringValue() != "" || v.GetKind() == nil:
+		return v.GetStringValue() == want
+	case v.GetListValue() != nil:
+		for _, item := range v.GetListValue().GetValues() {
+			if item.GetStringValue() == want {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 // --- harness ---

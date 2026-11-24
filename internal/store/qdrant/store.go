@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/qdrant/go-client/qdrant"
@@ -158,18 +159,7 @@ func (s *Store) CollectionDim(ctx context.Context, name string) (int, error) {
 // EnsurePayloadIndexes creates the indexes the filter paths depend on.
 // Qdrant recommends creating them before uploading, not after.
 func (s *Store) EnsurePayloadIndexes(ctx context.Context, collection string) error {
-	fields := []struct {
-		name  string
-		ftype qdrant.FieldType
-	}{
-		{"path", qdrant.FieldType_FieldTypeKeyword},
-		{"dirs", qdrant.FieldType_FieldTypeKeyword},
-		{"file_hash", qdrant.FieldType_FieldTypeKeyword},
-		{"mtime", qdrant.FieldType_FieldTypeInteger},
-		{"tags", qdrant.FieldType_FieldTypeKeyword},
-		{"lang", qdrant.FieldType_FieldTypeKeyword},
-	}
-	for _, f := range fields {
+	for _, f := range payloadIndexFields {
 		_, err := s.client.CreateFieldIndex(ctx, &qdrant.CreateFieldIndexCollection{
 			CollectionName: collection,
 			FieldName:      f.name,
@@ -242,7 +232,11 @@ func (s *Store) Search(ctx context.Context, collection string, vector []float32,
 		WithPayload:    qdrant.NewWithPayload(true),
 	}
 	if len(filter) > 0 {
-		req.Filter = filterFor(filter)
+		flt, err := filterFor(filter)
+		if err != nil {
+			return nil, fmt.Errorf("qdrant: search %s: %w", collection, err)
+		}
+		req.Filter = flt
 	}
 	res, err := s.client.Query(ctx, req)
 	if err != nil {
@@ -263,7 +257,11 @@ func (s *Store) SearchHybrid(ctx context.Context, collection string, dense []flo
 	}
 	var flt *qdrant.Filter
 	if len(filter) > 0 {
-		flt = filterFor(filter)
+		f, err := filterFor(filter)
+		if err != nil {
+			return nil, fmt.Errorf("qdrant: hybrid search %s: %w", collection, err)
+		}
+		flt = f
 	}
 	req := &qdrant.QueryPoints{
 		CollectionName: collection,
@@ -289,10 +287,14 @@ func (s *Store) SearchHybrid(ctx context.Context, collection string, dense []flo
 
 // DeleteByPayload removes every point whose field matches the value.
 func (s *Store) DeleteByPayload(ctx context.Context, collection, field, value string) error {
-	_, err := s.client.Delete(ctx, &qdrant.DeletePoints{
+	flt, err := filterFor(map[string]string{field: value})
+	if err != nil {
+		return fmt.Errorf("qdrant: delete from %s: %w", collection, err)
+	}
+	_, err = s.client.Delete(ctx, &qdrant.DeletePoints{
 		CollectionName: collection,
 		Wait:           ptr(true),
-		Points:         qdrant.NewPointsSelectorFilter(filterFor(map[string]string{field: value})),
+		Points:         qdrant.NewPointsSelectorFilter(flt),
 	})
 	if err != nil {
 		return fmt.Errorf("qdrant: delete from %s: %w", collection, err)
@@ -338,7 +340,11 @@ func (s *Store) deleteIDs(ctx context.Context, collection string, ids []string) 
 func (s *Store) Count(ctx context.Context, collection string, filter map[string]string) (uint64, error) {
 	req := &qdrant.CountPoints{CollectionName: collection, Exact: ptr(true)}
 	if len(filter) > 0 {
-		req.Filter = filterFor(filter)
+		flt, err := filterFor(filter)
+		if err != nil {
+			return 0, fmt.Errorf("qdrant: count %s: %w", collection, err)
+		}
+		req.Filter = flt
 	}
 	n, err := s.client.Count(ctx, req)
 	if err != nil {
@@ -357,12 +363,77 @@ func (s *Store) DeleteCollection(ctx context.Context, name string) error {
 	return err
 }
 
-func filterFor(fields map[string]string) *qdrant.Filter {
+// payloadIndexFields is the payload schema the store indexes, and it is also
+// the schema the filters can express: a field indexed as an integer is
+// matched as an integer, because a keyword match against an integer payload
+// returns zero results without an error.
+var payloadIndexFields = []struct {
+	name  string
+	ftype qdrant.FieldType
+}{
+	{"path", qdrant.FieldType_FieldTypeKeyword},
+	{"dirs", qdrant.FieldType_FieldTypeKeyword},
+	{"file_hash", qdrant.FieldType_FieldTypeKeyword},
+	{"mtime", qdrant.FieldType_FieldTypeInteger},
+	{"tags", qdrant.FieldType_FieldTypeKeyword},
+	{"lang", qdrant.FieldType_FieldTypeKeyword},
+}
+
+// fieldTypeOf returns the payload type the store indexes a field with, and
+// whether the store knows the field at all. A field the store does not index
+// has no known type: the payload may hold it as a string or as a number.
+func fieldTypeOf(name string) (qdrant.FieldType, bool) {
+	for _, f := range payloadIndexFields {
+		if f.name == name {
+			return f.ftype, true
+		}
+	}
+	return qdrant.FieldType_FieldTypeKeyword, false
+}
+
+// filterFor turns the string filters into Qdrant conditions.
+//
+// The type of the field decides the match: a keyword match against an
+// integer payload returns zero results and no error, so a filter that
+// matches nothing silently is the worst possible outcome. A field the store
+// indexes as an integer is matched as an integer, and a value that is not an
+// integer is an error. A field the store does not index has no known type, so
+// it gets both matches: the payload may hold it as a string or as a number,
+// and either one has to be found.
+func filterFor(fields map[string]string) (*qdrant.Filter, error) {
 	must := make([]*qdrant.Condition, 0, len(fields))
 	for k, v := range fields {
-		must = append(must, qdrant.NewMatch(k, v))
+		cond, err := conditionFor(k, v)
+		if err != nil {
+			return nil, err
+		}
+		must = append(must, cond)
 	}
-	return &qdrant.Filter{Must: must}
+	return &qdrant.Filter{Must: must}, nil
+}
+
+// conditionFor builds the condition for one field.
+func conditionFor(field, value string) (*qdrant.Condition, error) {
+	ftype, known := fieldTypeOf(field)
+	switch {
+	case known && ftype == qdrant.FieldType_FieldTypeInteger:
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("qdrant: filter on %s: %q is not an integer", field, value)
+		}
+		return qdrant.NewMatchInt(field, n), nil
+	case known:
+		return qdrant.NewMatch(field, value), nil
+	}
+	// Unknown field: the payload may hold it as a string or as a number.
+	keyword := qdrant.NewMatch(field, value)
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return keyword, nil
+	}
+	return &qdrant.Condition{ConditionOneOf: &qdrant.Condition_Filter{Filter: &qdrant.Filter{
+		Should: []*qdrant.Condition{keyword, qdrant.NewMatchInt(field, n)},
+	}}}, nil
 }
 
 // payloadOf keeps the payload types: a token count is an integer, not a
