@@ -121,7 +121,7 @@ Cada archivo es **una entrada** de `bugs.md`, y su test documenta el bug: la ase
 | `vault_med2_root_test.go` | `TestWalkFailsWhenTheRootSymlinkCannotBeResolved` | Una raíz symlink que no se puede resolver es un **error explícito**, no cero archivos sin error |
 | | `TestWalkSurvivesAFailedResolutionOfAPlainRoot` | Una raíz que no es symlink se recorre igual si la resolución falla |
 
-**Seams.** Tres的行为 del código se aíslan con variables de paquete para que los tests sean
+**Seams.** Tres pasos del código se aíslan con variables de paquete para que los tests sean
 deterministas: `walkDir` (el recorrido), `statFile` (el stat de `Hash`) y `evalSymlinks` (la
 resolución de la raíz). Los tres son `var` internas, no cambian la API pública.
 
