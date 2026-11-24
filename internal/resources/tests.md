@@ -92,7 +92,10 @@ equivocado se desvía 1024x, un campo equivocado, gigabytes.
 | `TestVendorOf` | La tabla PCI completa: `0x10de`→nvidia, `0x1002`→amd, `0x8086`→intel, cualquier otra cosa→unknown. Incluye `TrimSpace`, `ToLower` y los falsos positivos (`0X10DE` sí es nvidia; `nvidia` y `0x10deX` no) |
 | `TestDriverOf` | El parseo de `uevent`: gana la primera línea `DRIVER=`, una línea sin `DRIVER=` da `""`, `DRIVERS=` **no** cuenta como `DRIVER=` |
 | `TestReadTrim` | Lee y recorta espacios; un archivo inexistente da `""` en vez de panic |
-| `TestGPUProviderAndDedicated` | El mapa vendor→EP completo (CUDA/ROCM/OpenVINO/CPU) y la clasificación dedicated/integrada, incluido el vendor vacío |
+| `TestGPUProviderAndDedicated` | El mapa vendor→EP completo (CUDA/ROCM/OpenVINO/CPU) y la clasificación dedicated/integrada, incluido el vendor vacío. **Ojo:** una GPU construida a mano (sin evidencia de hardware) cae a la regla del vendor |
+| `TestDedicatedFollowsTheHardwareNotTheVendor` | **BUG-05:** `Dedicated()` sigue el hardware, no el vendor. Una APU de AMD (0 bytes de VRAM) es **integrada**, una dGPU de AMD (8 GB) es **dedicada**, una iGPU de Intel (sin atributo) no es dedicada, y `Best()` elige la dGPU de verdad |
+| `TestDedicatedFallsBackToTheVendorWithoutEvidence` | Una GPU que nadie escaneó (sin evidencia de hardware) se comporta como antes: el vendor decide |
+| `TestDedicatedIgnoresAnUnparsableVRAM` | Un `mem_info_vram` ilegible es "no sé", no "integrada": el vendor decide |
 | `TestBestSelection` | El orden de `Best`: dGPU primero, si no la primera de la lista, si no `(GPU{}, false)`. Un vendor `unknown` **igual** es una tarjeta y se devuelve (con provider CPU) |
 | `TestDetectInFilters` | Cada entrada que el escaneo debe descartar: conector (`card1-DP-1`), no-card (`renderD128`), índice no numérico (`cardfoo`), vendor desconocido (`0x1234`), y card sin archivo `vendor` |
 | `TestDetectInSortsByNumericIndex` | `card9` va **antes** que `card10`. El orden del directorio es lexicográfico (`card10` < `card9`); el orden del resultado es numérico. Un `sort.Slice` por string sería un bug |

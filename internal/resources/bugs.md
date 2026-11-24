@@ -204,6 +204,10 @@ más barata.
 
 ## BUG-05 — `Dedicated()` decide por vendor, no por hardware
 
+**Estado:** ✅ **arreglado** — `Dedicated()` sigue el **hardware**: la tarjeta tiene VRAM propia y
+propia si el driver publica un tamaño mayor que cero (`cardN/device/mem_info_vram`); una APU
+integrada en la CPU publica 0. Cuando el driver no publica nada, **no hay evidencia** y la regla
+del vendor queda como respaldo (una GPU que nadie escaneó se comporta como antes).
 **Severidad:** LOW
 **Archivo:** `internal/resources/detect.go:39`
 
@@ -223,8 +227,34 @@ dGPU cuelga de un bus PCI (`/sys/bus/pci/devices/...`) y en una integrada no,
 o el atributo `boot_vga`, o comparar `mem_info_vram` (que solo las dGPU
 discrete exponen).
 
-**Arreglo:** leer `cardN/device/mem_info_vram` (las dGPU NVIDIA/AMD lo
-exponen con el tamaño de VRAM; las integradas, no) o chequear el bus PCI.
+**Arreglo (aplicado):** `discreteFromVRAM` lee `mem_info_vram` y devuelve dos
+cosas: si la tarjeta es discreta y **si hay evidencia**. La GPU guarda las
+dos en campos privados, y `Dedicated()` usa la evidencia cuando existe y la
+regla del vendor cuando no.
+
+El discriminator se eligió `mem_info_vram` y no el bus PCI porque:
+- `mem_info_vram` lo publica el driver (`amdgpu`, `nvidia`) con el tamaño
+  exacto de la VRAM: **0** para una APU, un número grande para una dGPU;
+- el bus PCI no distingue: una iGPU Intel **también** cuelga de un bus PCI
+  (`0000:00:02.0`), así que "está en un bus PCI" no dice nada;
+- `boot_vga` dice cuál es la de video por defecto, no si tiene VRAM propia.
+
+**Tests:** `TestDedicatedFollowsTheHardwareNotTheVendor` (APU con 0 bytes de
+VRAM = integrada; dGPU con 8 GB = dedicada; iGPU de Intel sin atributo = no
+dedicada; y `Best()` elige la dGPU de verdad),
+`TestDedicatedFallsBackToTheVendorWithoutEvidence` (una GPU construida a mano
+se comporta como antes) y `TestDedicatedIgnoresAnUnparsableVRAM` (un
+`mem_info_vram` ilegible es "no sé", no "integrada").
+
+RED verificado: con el código viejo, `card0` (APU) salía como dedicada y
+`Best()` devolvía el índice 0.
+
+**Lo que se pierde:** las tarjetas Intel **Arc** (dGPU de Intel) siguen
+siendo "integradas" para este módulo, porque `i915`/`xe` no publican
+`mem_info_vram`. La regla del vendor tampoco las contaba como discretas, así
+que el comportamiento no empeora, pero tampoco mejora. Cubrir Intel Arc
+exige leer otro atributo (`/sys/class/drm/cardN/device/` en un bus PCIe
+externo, o el `lspci`), que es material para otro encargo.
 
 ---
 
