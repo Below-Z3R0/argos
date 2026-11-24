@@ -585,6 +585,9 @@ Cubierto por `TestRegresionCgroupExhaustedReturnsZero` (en el módulo) y por `Te
 
 ## BUG-12 — MEDIUM — La precedencia v2/v1 se resuelve por "el primero que exista", no por el mínimo
 
+**Estado:** ✅ **arreglado** — las dos jerarquías se leen y gana la **más estricta**. El
+`readLimit` nuevo filtra el centinela de "sin límite" (`max` en v2, `>= 1<<60` en v1) en **las
+dos** ramas: la asimetría (solo v1 lo filtraba) era una bomba de tiempo.
 **Archivo:** `internal/resources/detect.go:155-171`
 
 ```go
@@ -614,8 +617,24 @@ algún kernel escribe un número gigante).
 **Por qué importa:** en un host híbrido el guard lee el número de la
 jerarquía equivocada y cree que hay más memoria de la que hay.
 
-**Arreglo:** leer las dos jerarquías y quedarse con el **mínimo** de los
-límites aplicables.
+**Arreglo (aplicado):** `cgroupFreeMB` recorre **las dos** jerarquías y se
+queda con el **menor** `free` de las que son medibles. Un `readLimit` nuevo
+filtra el centinela de "sin límite" en las dos ramas, así que la asimetría
+desapareció.
+
+La aserción de `TestRegresionV2WinsOverStricterV1` se **invirtió** (el test
+ahora se llama `TestRegresionStricterHierarchyWins`): el valor esperado pasó
+de 3012 (el host, con el límite de v1 ignorado) a **512** (el límite de v1,
+que es el que manda).
+
+RED verificado: con el código viejo el test da `availableRAMMB = 3012 MB,
+want 512`; con el código nuevo pasa.
+
+Un efecto secundario **a favor**: si v2 es legible pero su uso no lo es, y v1
+sí es medible, ahora se usa la cifra de v1 en lugar de descartar la rama
+entera del cgroup. La rama de v2 sigue sin poder aportar nada (no se puede
+decir cuánto queda libre si no se sabe cuánto se usó), pero **v1 ya no se
+ignora por el mero hecho de que exista un v2 ilegible**.
 
 ---
 
