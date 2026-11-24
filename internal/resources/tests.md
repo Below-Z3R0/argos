@@ -4,11 +4,11 @@
 
 ```
 go test ./internal/resources/... -cover -count=1
-ok  github.com/Below-Z3R0/argos/internal/resources  0.010s  coverage: 100.0% of statements
+ok  github.com/Below-Z3R0/argos/internal/resources  0.026s  coverage: 97.3% of statements
 ```
 
 **Antes de esta pasada la cobertura era 63.2%** (3 tests, 62 líneas de test
-para 138 de producción). Ahora es **100%**, con 6 archivos de test:
+para 138 de producción). Ahora es **97.3%**, con 7 archivos de test:
 
 | Archivo | Líneas | Qué cubre |
 |---|---|---|
@@ -17,7 +17,12 @@ para 138 de producción). Ahora es **100%**, con 6 archivos de test:
 | `detect_ram_test.go` | 156 | La mitad RAM: contrato, truncamiento, invariantes |
 | `detect_ram_fakeproc_test.go` | 160 | Los tres caminos de error de `AvailableRAMMB` |
 | `detect_cgroup_test.go` | 121 | El cgroup manda, `max` en v2, v1, y los caminos donde no se puede medir |
+| `detect_cgroup_tree_test.go` | 210 | **BUG-10**: el cgroup del **proceso**, el mínimo de la cadena de ancestros, y el fallback a la raíz |
 | `detect_regresion_test.go` | 190 | Los bugs documentados en `bugs.md`, fijados por su nombre |
+
+**Los dos huecos que quedan** (preexistentes a BUG-10, que los subió de 96.5% a
+97.3%): `DetectWithError` (0%) y tres ramas de `reclaimableBytes` (77.8%, las
+del `memory.stat` de v1 y la del error de lectura).
 
 | Función | Antes | Ahora |
 |---|---|---|
@@ -116,6 +121,7 @@ equivocado se desvía 1024x, un campo equivocado, gigabytes.
 | `TestAvailableRAMMBIsStableAcrossCalls` | El número es un **snapshot vivo**, no un valor aleatorio ni una constante cacheada al inicio. Las dos llamadas tienen que caer dentro de una ventana medida alrededor |
 | `TestAvailableRAMMBCountsCacheAsAvailable` | El número incluye la caché reclamable (`>= MemFree`), no es `MemFree` puro, y nunca excede `MemTotal`. **La aserción está invertida respecto de la versión vieja**: el `>= MemFree` solo se exige cuando la rama del **host** es la que ganó; si ganó la rama del cgroup, el valor **puede** estar por debajo de `MemFree` (el `memory.current` del cgroup cuenta la page cache como usada) y eso es correcto, no un defecto. La versión vieja de esta aserción era la que quedaba **roja dentro de un contenedor con `--memory`** (**BUG-16**) |
 | `detect_cgroup_test.go` (nuevo en `4233140`) | El cgroup manda cuando es más estricto que el host; `max` en v2 = sin límite; v1; sin nada legible = `-1` (`UnknownRAMMB`); **uso ilegible** (v2 y v1) → cae al host, nunca el límite entero como libre (BUG-13); `free` negativo → 0 = "agotado"; archivo de cgroup con basura → se ignora. **Todos con rutas falsas**: el módulo nunca ve el cgroup real del proceso (**BUG-10**) |
+| `detect_cgroup_tree_test.go` (nuevo en `279be72`) | **BUG-10:** el módulo lee el cgroup **del proceso**. Con un árbol falso (`/proc/self/cgroup` + `sys/fs/cgroup/...`) se fija que el número es el del cgroup del proceso (128 MB), que un límite en un **slice padre** también se respeta (372 MB), que gana el **límite más chico** de la cadena (50 MB) y que sin `/proc/self/cgroup` se cae a la raíz (7812 MB). Además: el resolvedor de `/proc/self/cgroup` (v2 y v1) y el que busca el límite más chico |
 | `TestAvailableRAMMBPrefersTheCgroupLimit` | Un cgroup de 2 GiB con 1 GiB usado manda sobre el host: el módulo devuelve 1024 MB |
 | `TestAvailableRAMMBFallsBackToTheHostWithoutACgroupLimit` | `memory.max` = "max" (sin límite) → cae al host |
 | `TestAvailableRAMMBUsesTheCgroupWhenItIsBigger` | Un cgroup más grande que el host no inventa RAM: el host sigue siendo el techo |
@@ -128,7 +134,7 @@ equivocado se desvía 1024x, un campo equivocado, gigabytes.
 | `TestRegresionCgroupLimitUnderOneMegabyteReturnsZero` | **BUG-11:** un límite por debajo de 1 MiB da 0 MB por truncamiento, y `memory.max` = 0 es legal en v2 |
 | `TestRegresionStricterHierarchyWins` | **BUG-12:** con las dos jerarquías legibles gana la **más estricta** (512 MiB de v1, no los 4 GiB de v2) |
 | `TestRegresionUnreadableUsageFallsBackToTheHost` | **BUG-13:** `memory.current` ilegible → la rama del cgroup se descarta entera y el número es el del host, nunca el límite entero como libre |
-| `TestRegresionModuleReadsHierarchyRootNotOwnCgroup` | **BUG-10:** el módulo lee la **raíz** de la jerarquía, no el cgroup del proceso. Fija el comportamiento actual: en un host systemd la raíz no tiene `memory.max` y el límite del proceso se ignora. **Se skipea** en un contenedor (donde los dos paths coinciden) y en esta máquina (cgroup del proceso sin límite) |
+| `TestRegresionModuleReadsTheCgroupOfTheProcess` | **BUG-10:** el módulo lee el cgroup **del proceso** (`/proc/self/cgroup`) y no la raíz de la jerarquía, así que el número nunca puede ser mayor que el límite que lo gobierna. La aserción se **invirtió**: antes fijaba que el módulo devolviera la cifra del **host** (que es mayor que el límite) |
 | `TestRegresionCgroupCountsPageCacheAsUsed` | **BUG-14:** la page cache reclamable del cgroup se cuenta como **disponible**, igual que en la rama del host. `memory.stat` (al lado del archivo de límite) aporta la cifra: v2 usa `file` menos `shmem`, v1 usa `cache`. El valor esperado pasó de 466 MB (cache contada como usada) a 1143 MB (cache contada como disponible) |
 | `TestRegresionCgroupWithoutMemoryStatStaysConservative` | Sin `memory.stat` legible el módulo **no inventa** memoria: la rama del cgroup sigue siendo conservadora (466 MB) |
 | `TestRegresionCgroupSubtractsShmemFromReclaimable` | El tmpfs (`shmem`) **no** cuenta como reclamable: el kernel no puede tirarlo sin swapearlo |

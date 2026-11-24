@@ -13,6 +13,21 @@ que la medición sirva de poco.
 
 ---
 
+# Tanda HIGH — 2026-11-24 (`mod/resources-bug10`)
+
+| Entrada | Severidad | Estado | Commit | Qué quedó |
+|---|---|---|---|---|
+| BUG-10 | HIGH | ✅ arreglado | `279be72` | El guard de RAM lee el cgroup **del proceso** (`/proc/self/cgroup`) y el **mínimo** del límite en la cadena de ancestros, no la raíz de la jerarquía |
+
+**RED real**: los tres tests del árbol falso fallaban con el código viejo
+(`7812 MB`, la cifra del host) y pasan con el nuevo (`128`, `372` y `50 MB`).
+
+**Verificado con systemd de verdad**: fuera del scope el número es
+`4187 MB`; dentro de `systemd-run --user -p MemoryMax=256M --scope` baja a
+`232 MB`.
+
+---
+
 # Tanda MED/LOW — 2026-11-24 (`mod/resources-med2`)
 
 Las 13 entradas MED/LOW abiertas de este módulo quedaron con estado final. Ninguna quedó
@@ -133,7 +148,7 @@ encargo.
 
 ## BUG-02 — El guard lee la RAM del host, no la del contenedor
 
-**Estado:** ⚠️ **arreglado a medias** — `AvailableRAMMB` lee el límite de cgroup (v2 `memory.max`/`memory.current`, v1 `limit_in_bytes`/`usage_in_bytes`) y lo usa cuando es menor que `MemAvailable` del host. 5 tests con archivos falsos en `detect_cgroup_test.go`. **Pero** lee las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (ver **BUG-10**). Además el `0` de "cgroup agotado" se confundía con el `0` de "desconocido" (**BUG-11**, ya
+**Estado:** ✅ **arreglado** — `AvailableRAMMB` lee el límite de cgroup (v2 `memory.max`/`memory.current`, v1 `limit_in_bytes`/`usage_in_bytes`) y lo usa cuando es menor que `MemAvailable` del host. 5 tests con archivos falsos en `detect_cgroup_test.go`. La parte que quedaba —leer las rutas de la **raíz** de la jerarquía en vez de las del cgroup del proceso— la cerró **BUG-10** (`279be72`). Además el `0` de "cgroup agotado" se confundía con el `0` de "desconocido" (**BUG-11**, ya
 arreglado: el centinela de "no pude medir" pasó a ser `-1`).
 **Severidad:** HIGH
 **Archivo:** `internal/resources/detect.go:107-124`
@@ -669,6 +684,9 @@ Cada hallazgo dice **cómo se verifica** con comandos que se pueden repetir.
 
 ## BUG-10 — HIGH — El cgroup se lee en la RAÍZ de la jerarquía, no en el del proceso: el arreglo no funciona fuera de Docker
 
+**Estado:** ✅ **arreglado** — commit `279be72`. El módulo resuelve
+`/proc/self/cgroup`, lee los archivos del cgroup **del proceso** y toma el
+**mínimo** del límite a lo largo de la cadena de ancestros.
 **Archivo:** `internal/resources/detect.go:110-116` (las cuatro rutas
 hardcodeadas), `detect.go:155-171` (`cgroupMemoryMB`)
 
@@ -731,9 +749,46 @@ carga de 1,6 GB y el OOM killer del cgroup la mata. El BUG-02 figura como
 "✅ arreglado" en este mismo archivo, y para la mitad de los despliegues no
 lo está.
 
-**Arreglo:** resolver `/proc/self/cgroup` → la línea `0::<path>` →
+**Arreglo (aplicado):** resolver `/proc/self/cgroup` → la línea `0::<path>` →
 `/sys/fs/cgroup/<path>/memory.max` (v2) y el path del controlador `memory`
 en la jerarquía v1. Usar la raíz solo cuando el path es `/`.
+
+**Lo que se implementó (`279be72`):**
+
+- `processCgroupDirs()` lee `/proc/self/cgroup` y devuelve el directorio v2
+  (línea `0::<path>`) y el v1 (línea `<n>:memory:<path>`). Si el archivo no se
+  puede leer, o no nombra el controlador, devuelve `("", "")` y el módulo cae
+  a la raíz: el comportamiento histórico, y la única opción dentro de un
+  contenedor sin namespaces de cgroup.
+- `cgroupLimitFile()` sube desde el cgroup del proceso hasta la raíz y
+  devuelve el archivo con el **límite más chico** de la cadena. Un límite en
+  un slice padre acota a todos sus hijos, así que el archivo del cgroup
+  propio no es necesariamente el efectivo. `"max"` (v2) y el valor v1
+  "sin límite" no cuentan.
+- `cgroupHierarchyFiles()` empareja ese límite con el **uso del mismo nivel**
+  (`memory.current` / `memory.usage_in_bytes` de al lado), para que las dos
+  cifras describan el mismo cgroup: el uso de un slice padre cubre todo su
+  subárbol, incluidos los hermanos.
+- Los paths pasan a ser *seams* (`procSelfCgroupPath`, `cgroupRoot`,
+  `meminfoPath`), así que el test puede apuntar el módulo a un árbol falso.
+
+**Verificado en esta máquina**, con un scope de systemd de verdad:
+
+```
+$ go test ./internal/resources/ -count=1 -run TestAvailableRAMMB -v
+    AvailableRAMMB() = 4187 MB            <-- el host
+
+$ systemd-run --user -p MemoryMax=256M --scope go test ./internal/resources/ -count=1 -run TestAvailableRAMMB -v
+    AvailableRAMMB() = 232 MB             <-- 256 MiB de límite menos el uso
+```
+
+**RED real** (el árbol falso falla con el código viejo):
+
+| Test | Código viejo | Código nuevo |
+|---|---|---|
+| `TestCgroupTreeReadsTheLimitOfTheProcessCgroup` | `7812 MB` (el host) | `128 MB` |
+| `TestCgroupTreeHonoursALimitInAParentSlice` | `7812 MB` (el host) | `372 MB` |
+| `TestCgroupTreeTakesTheSmallestLimitInTheChain` | `7812 MB` (el host) | `50 MB` |
 
 ---
 
@@ -1080,7 +1135,7 @@ actualizó.
 `ramWindows` mide, alrededor de la llamada, la ventana del `MemAvailable` del
 host **y** la de cada cgroup que puede limitar al proceso (la raíz de la
 jerarquía **y** el cgroup del proceso, leído de `/proc/self/cgroup` — que
-también cubre el BUG-10 cuando se arregle). La aserción pasa a ser *"el
+también cubre el BUG-10 ya arreglado). La aserción pasa a ser *"el
 valor cae dentro de **alguna** ventana medida"*, que es el contrato real del
 módulo: el **menor** entre host y cgroup.
 
@@ -1091,10 +1146,10 @@ porque `memory.current` cuenta la page cache como usada, y eso es correcto,
 no un defecto. La versión vieja de esa aserción era justamente la que
 fallaba en el contenedor.
 
-Nota: el helper mide **las dos** rutas del cgroup a propósito. La del
-proceso (`/proc/self/cgroup`) todavía no la lee el módulo — es el **BUG-10**
-— pero el test queda preparado para cuando se arregle, y no depende de que
-el módulo lea una u otra.
+Nota: el helper mide **las dos** rutas del cgroup a propósito, y desde
+`279be72` también cada **ancestro** del cgroup del proceso: el módulo toma
+el mínimo del límite a lo largo de la cadena, así que la ventana tiene que
+cubrir ese mínimo y no solo la hoja.
 
 ---
 

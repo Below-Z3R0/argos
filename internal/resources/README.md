@@ -102,7 +102,7 @@ que dejaba pasar la carga (**BUG-08**, **BUG-11**).
 `detect.go:110-131`:
 
 ```go
-host := memAvailableMB("/proc/meminfo")   // -1 si no se pudo medir
+host := memAvailableMB(meminfoPath)      // -1 si no se pudo medir
 if limit, used, ok := cgroupMemoryMB(...); ok {
     free := limit - used
     if free < 0 { free = 0 }              // agotado de verdad, no desconocido
@@ -115,13 +115,23 @@ Si el cgroup tiene límite legible pero su uso (`memory.current`) **no**, la ram
 descarta entera (`cgroupMemoryMB` devuelve `false`) y el número cae al host: el módulo no
 inventa memoria libre (**BUG-13**, arreglado a medias).
 
+**De qué cgroup se lee el límite.** Del cgroup **del proceso**, no del de la
+raíz de la jerarquía: el módulo resuelve `/proc/self/cgroup` y lee los
+archivos de ahí. El límite que cuenta es el **más chico** de la cadena de
+ancestros (un `MemoryMax` en un slice padre acota a todos sus hijos), y el uso
+se lee del **mismo nivel** que ese límite, para que las dos cifras
+describan el mismo cgroup. Si `/proc/self/cgroup` no se puede leer, o no
+nombra el controlador, se cae a la raíz: el comportamiento histórico, y la
+única opción dentro de un contenedor sin namespaces de cgroup
+(**BUG-10**, arreglado en `279be72`).
+
 Lo que ve y lo que no ve:
 
 | Lectura | Qué es | Punto ciego |
 |---|---|---|
 | `MemAvailable` | **estimación** del host: libre + caché reclamable | no es `MemFree`. La caché se cuenta como disponible, pero bajo presión hay que reclamarla: la cifra **sobrestima** lo que una asignación nueva puede obtener sin swap |
 | `/proc/meminfo` | vista del **host** | por sí sola ignoraría los límites de cgroup; el módulo los corrige leyendo `memory.max`/`memory.current` |
-| `memory.max` / `memory.current` (cgroup v2) | el **límite** del cgroup y lo que ya se usa | se leen las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (**BUG-10**) |
+| `memory.max` / `memory.current` (cgroup v2) | el **límite** del cgroup y lo que ya se usa | se leen en el cgroup **del proceso** (`/proc/self/cgroup`), no en la raíz de la jerarquía, y el límite que cuenta es el **más chico** de la cadena de ancestros: un `MemoryMax` en un slice padre acota a todos sus hijos (**BUG-10**, arreglado en `279be72`) |
 | `memory.stat` (cgroup v1 y v2) | la page cache **reclamable** del cgroup | se **suma** al `free` del cgroup: `memory.current` la cuenta como usada y el `MemAvailable` del host la cuenta como disponible. Sumarla hace que las dos ramas midan lo mismo y evita el "RAM insuficiente" falso (**BUG-14**). El tmpfs (`shmem`) se resta: el kernel no puede tirarla sin swapearla |
 | — | — | el `0` de "cgroup agotado" se confundía con el `0` de "desconocido" y el guard dejaba pasar la carga (**BUG-11**, arreglado: el centinela de "no pude medir" es `-1`) |
 | — | — | **no mira swap** (`SwapTotal`/`SwapFree`, ni `memory.swap.max`): el swap no cuenta ni como disponible ni como unusable |
@@ -180,8 +190,9 @@ está implementado. Este módulo es el lugar natural donde viviría: es el que y
 
 - **No decide.** El umbral está en `internal/service`; el EP final, en `internal/embed`.
 - **No tiene override.** Nada fuerza una carga.
-- **No lee el cgroup del proceso.** Lee `memory.max`/`memory.current` de la **raíz** de la
-  jerarquía, no del cgroup donde vive Argos: solo acierta dentro de Docker (**BUG-10**).
+- **No mira los otros procesos del mismo cgroup.** El uso que resta es el del
+  cgroup (`memory.current`), que incluye a los hermanos: no sabe cuántos
+  procesos hay ni cuánto consume cada uno.
 - **No mira swap** (ni `SwapFree` ni `memory.swap.max`).
 - **No mira otros procesos** por nombre (Qdrant, otro `argosd`, un `argosctl` con su propio CLI).
 - **No mira el RSS propio** ni el de Argos.
@@ -203,7 +214,8 @@ está implementado. Este módulo es el lugar natural donde viviría: es el que y
 | `vendorOf`, `driverOf`, `readTrim` | sí, son funciones puras | se testean directo |
 | `GPU.Provider`, `GPU.Dedicated`, `Best` | sí, puras | se testean directo |
 | `Detect()` | **no** (`/sys/class/drm` fijo) | se testea solo que no rompa y que sus entradas sean coherentes, sin asumir qué GPU tiene la máquina |
-| `AvailableRAMMB()` | **no** (`/proc/meminfo` fijo) | se testea con **invariantes**, nunca con un número de RAM concreto: `0 ≤ valor ≤ MemTotal/1024` y el valor cae dentro de **alguna** de las ventanas medidas alrededor de la llamada — la del `MemAvailable` del host **o** la del cgroup que limita el proceso. Un test que fijara solo la ventana del host quedaba **rojo dentro de un contenedor con `--memory`**, que es justo donde el módulo existe para servir (**BUG-16**). Los caminos de error (archivo ausente, campo ausente, `Atoi` inválido) **no son alcanzables** sin tocar producción |
-| `availableRAMMB(...)` | **sí**, las cinco rutas son parámetros | es el core testeable del cgroup (`detect_cgroup_test.go`). Ojo: con rutas falsas el módulo **no puede** ver el cgroup real del proceso, que es justo lo que BUG-10 reporta |
+| `AvailableRAMMB()` | **no** (`/proc/meminfo` fijo) | se testea con **invariantes**, nunca con un número de RAM concreto: `0 ≤ valor ≤ MemTotal/1024` y el valor cae dentro de **alguna** de las ventanas medidas alrededor de la llamada — la del `MemAvailable` del host **o** la del cgroup que limita al proceso. Un test que fijara solo la ventana del host quedaba **rojo dentro de un contenedor con `--memory`**, que es justo donde el módulo existe para servir (**BUG-16**). Los caminos de error (archivo ausente, campo ausente, `Atoi` inválido) **no son alcanzables** sin tocar producción |
+| `availableRAMMB(...)` | **sí**, las cinco rutas son parámetros | es el core testeable del cgroup (`detect_cgroup_test.go`) |
+| `procSelfCgroupPath`, `cgroupRoot`, `meminfoPath` | **sí**, son *seams* | apuntan el módulo a un árbol de cgroup falso (`detect_cgroup_tree_test.go`): es lo que permite fijar el comportamiento del BUG-10 sin depender de la máquina |
 
 Detalle en `tests.md`.
