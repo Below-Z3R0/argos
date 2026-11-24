@@ -282,3 +282,73 @@ func TestPruneFallsBackToFileHashForEntriesWithoutIDs(t *testing.T) {
 		t.Fatalf("the legacy entry left %d points behind", n)
 	}
 }
+
+// BUG-11: la corrida no es transaccional — el prune no sabe qué falló.
+//
+// Una falla en medio del indexado de un archivo deja el store con puntos que
+// ninguna entrada del manifiesto conoce. El prune borra por los ids del
+// manifiesto, así que esos puntos no los puede borrar nunca: el contenido del
+// archivo sobrevive al archivo.
+//
+// BUG-8 cerró la ventana del upsert a medias y BUG-10 la del manifiesto que
+// falla. Faltaba la del borrado de chunks stale: el upsert ya había escrito
+// los puntos nuevos cuando el borrado falla.
+//
+// Toda falla de un archivo tiene que dejar el store como estaba.
+func TestAFailedStaleDeleteLeavesNoUntrackedPoints(t *testing.T) {
+	root, files, man := fixture(t)
+	store := newFakeStore()
+	if _, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, Options{Collection: "c", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	before := pathsIn(store)["a.md"]
+	if before == 0 {
+		t.Fatal("the fixture did not store the points of a.md")
+	}
+	prev, known, err := man.Get("a.md")
+	if err != nil || !known {
+		t.Fatalf("manifest %v %v", prev, known)
+	}
+
+	// La segunda sección cambia de texto: su chunk es nuevo (id nuevo) y el
+	// viejo queda stale. La primera sección no cambia: su chunk se reusa.
+	path := filepath.Join(root, "a.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTempFile(t, path, strings.Replace(string(data), "Más texto A.", "Texto nuevo de la otra sección.", 1))
+
+	// El primer DeleteByIDs de la corrida es el borrado de los chunks stale:
+	// ese falla, y el rollback que viene después sí.
+	stub := &stubStore{fakeStore: store, failDeleteByIDsCall: 1}
+	stats, err := Run(context.Background(), walk(t, root), parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, stub, man, Options{Collection: "c", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.Errors) == 0 {
+		t.Fatal("expected the failed delete to be recorded")
+	}
+
+	// Ningún punto del archivo fallido puede quedar sin rastrear.
+	for _, p := range store.points {
+		if p.Payload["path"] != "a.md" {
+			continue
+		}
+		if text, _ := p.Payload["text"].(string); strings.Contains(text, "nuevo") {
+			t.Fatalf("the failed delete left an untracked point behind: %q", text)
+		}
+	}
+	if got := pathsIn(store)["a.md"]; got != before {
+		t.Fatalf("the failed delete changed the store: %d points of a.md, want %d", got, before)
+	}
+	// El manifiesto sigue con el estado anterior: la próxima corrida reindexa
+	// el archivo porque su hash cambió.
+	st, known, err := man.Get("a.md")
+	if err != nil || !known {
+		t.Fatalf("manifest %v %v", st, known)
+	}
+	if st.Hash != prev.Hash {
+		t.Fatalf("the failed run rewrote the manifest: %q, want %q", st.Hash, prev.Hash)
+	}
+}

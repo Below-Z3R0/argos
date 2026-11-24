@@ -310,6 +310,13 @@ func indexFile(
 	// first and the upsert failed, the file would lose its content entirely.
 	if len(stale) > 0 {
 		if err := store.DeleteByIDs(ctx, opts.Collection, stale); err != nil {
+			// The upsert already wrote the new points and no manifest entry
+			// knows their ids: the prune can never delete them, so the
+			// content of the file would outlive it (BUG-11). Roll them back
+			// and leave the store as it was.
+			if rbErr := rollbackUntracked(ctx, store, opts.Collection, written, prev); rbErr != nil {
+				return "", 0, 0, 0, fmt.Errorf("%w (rollback: %v)", err, rbErr)
+			}
 			return "", 0, 0, 0, err
 		}
 	}

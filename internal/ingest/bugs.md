@@ -415,6 +415,8 @@ el error.
 ## BUG-11 — La corrida no es transaccional: el prune no sabe qué falló
 
 **Severidad:** LOW
+**Estado:** ✅ **arreglado** — commit `fix(ingest): una corrida fallida no deja puntos sin
+rastrear (BUG-11)`.
 **Dónde:** `internal/ingest/ingest.go:116-120` y `ingest.go:322-343`
 
 ### Qué se rompe
@@ -438,13 +440,47 @@ es un cambio en la interfaz interna de `prune`, no un parche de una línea.
 
 ### Cómo se verifica
 
-No hay test aislado: es la lectura conjunta de `ingest.go:117-120` (se acumula el error y se
-sigue) y `ingest.go:322-343` (el prune no recibe esa lista).
+`TestAFailedStaleDeleteLeavesNoUntrackedPoints` (`ingest_prune_test.go`): el borrado de los
+chunks stale falla **después** de que el upsert ya escribió los puntos nuevos. Esos ids no
+están en ninguna entrada del manifiesto, así que el prune no los puede borrar nunca.
+
+El test verifica que **el store quedó como estaba**: ningún punto con el texto nuevo quedó
+suelto, el número de puntos de `a.md` es el de antes de la corrida y el manifiesto sigue con
+el hash anterior (la próxima corrida lo reindexa).
 
 ### Qué se espera
 
 `prune` debería recibir el conjunto de archivos que fallaron y saltárselos, o `Run` debería
 dejar el manifiesto de esos archivos marcado para reindexar.
+
+### El arreglo (aplicado)
+
+Ninguna de las dos alternativas: **el prune no necesita saber qué falló** si el store nunca
+queda con puntos que el manifiesto no conoce. La garantía se aplica en el punto donde se
+decide, no en el prune.
+
+`indexFile` tiene tres momentos en los que puede fallar **después** de haber escrito algo:
+
+| momento | qué queda en el store | arreglo |
+|---|---|---|
+| el upsert falla a mitad | los lotes que entraron | `rollbackUntracked` (BUG-8) |
+| el `manifest.Put` falla | los puntos nuevos, sin entrada que los conozca | `rollbackUntracked` (BUG-10) |
+| el borrado de chunks stale falla | los puntos nuevos, sin entrada que los conozca | **`rollbackUntracked` (este)** |
+
+El tercero era el que faltaba: el upsert ya había escrito los puntos nuevos y el borrado de
+los stale falla después. El archivo queda con contenido nuevo en el índice y con el manifiesto
+sin su entrada — y como el prune borra por los ids del manifiesto, esos puntos son
+inborables. El contenido del archivo sobrevive al archivo.
+
+Ahora las tres ramas llaman al mismo `rollbackUntracked`, que borra los ids que ninguna entrada
+del manifiesto conoce y deja los que sí (los de la versión anterior del archivo, que el
+manifiesto todavía describe).
+
+Lo que **no** cambia: `Run` sigue acumulando los errores por archivo y sigue con los demás.
+Una corrida con 500 archivos buenos y 1 malo es un buen día. Lo que se arregla es que el
+archivo malo no deja basura.
+
+Efecto colateral: un borrado fallido cuesta un `DeleteByIDs` extra.
 
 ---
 
@@ -922,7 +958,7 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-8 | MEDIUM | `ingest.go:322-343` | ✅ arreglado: la corrida fallida dejaba puntos sin rastrear (el upsert a medias no se revertía) y el prune de una entrada vieja borraba por hash de contenido, llevándose los puntos del hermano con el mismo contenido |
 | BUG-9 | LOW | `ingest.go:89-91` | `resources.batch` no controla el lote de upsert: `argosctl index` manda un `64` hardcodeado |
 | BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
-| BUG-11 | LOW | `ingest.go:116-120` | la corrida no es transaccional: el prune no sabe qué archivos fallaron |
+| BUG-11 | LOW | `ingest.go:116-120` | ✅ arreglado: la corrida no era transaccional — el borrado de chunks stale que fallaba dejaba los puntos nuevos sin entrada en el manifiesto (inborables por el prune) |
 | **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
 | **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |
 | BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |

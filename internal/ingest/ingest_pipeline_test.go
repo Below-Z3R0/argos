@@ -31,6 +31,8 @@ type stubStore struct {
 	failUpsertAfter     int
 	upsertCalls         int
 	deleteByIDsErr      error
+	deleteByIDSCalls    int
+	failDeleteByIDsCall int
 	deleteByPayloadErr  error
 	deletedIDs          []string
 	calls               []string
@@ -75,6 +77,13 @@ func (s *stubStore) UpsertWithWait(ctx context.Context, c string, points []runti
 func (s *stubStore) DeleteByIDs(ctx context.Context, c string, ids []string) error {
 	s.calls = append(s.calls, "deleteByIDs")
 	s.deletedIDs = append(s.deletedIDs, ids...)
+	s.deleteByIDSCalls++
+	// failDeleteByIDsCall: the Nth call to DeleteByIDs fails, the others go
+	// through. It is how a delete fails while the rollback that follows it
+	// succeeds.
+	if s.failDeleteByIDsCall > 0 && s.deleteByIDSCalls == s.failDeleteByIDsCall {
+		return errors.New("qdrant: delete failed")
+	}
 	if s.deleteByIDsErr != nil {
 		return s.deleteByIDsErr
 	}
