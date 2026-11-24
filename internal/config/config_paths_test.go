@@ -496,6 +496,9 @@ func TestValidateRejectsEveryBadValue(t *testing.T) {
 	cases := map[string]func(*Config){
 		"empty home":        func(c *Config) { c.Paths.Home = "" },
 		"relative home":     func(c *Config) { c.Paths.Home = "relative/path" },
+		"empty vault":       func(c *Config) { c.Paths.Vault = "" },
+		"relative vault":    func(c *Config) { c.Paths.Vault = "relative/path" },
+		"relative compose":  func(c *Config) { c.Paths.Compose = "relative/path" },
 		"unknown mode":      func(c *Config) { c.Resources.Mode = "turbo" },
 		"empty qdrant url":  func(c *Config) { c.Qdrant.URL = "" },
 		"empty collection":  func(c *Config) { c.Index.Collection = "" },
@@ -520,6 +523,18 @@ func TestValidateRejectsEveryBadValue(t *testing.T) {
 				t.Fatalf("expected a validation error for %q", name)
 			}
 		})
+	}
+}
+
+func TestValidateAcceptsAnAbsoluteVaultAndAnEmptyCompose(t *testing.T) {
+	// BUG-6: the vault is the corpus root and is validated like the home.
+	// An empty compose is legal: it means "no checkout", and `argosctl init`
+	// skips the compose step when it is empty.
+	cfg := validConfig(t)
+	cfg.Paths.Vault = t.TempDir()
+	cfg.Paths.Compose = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("an absolute vault and an empty compose must be accepted: %v", err)
 	}
 }
 

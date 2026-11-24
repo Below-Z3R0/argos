@@ -130,11 +130,13 @@ paths:
 
 - `home`: **obligatoria y absoluta** (`Validate()` la rechaza si no). Bajo ella viven
   `config.yaml`, `models/`, `data/`, `dbs/`, `runtime/`.
-- `vault`: el corpus de solo lectura. **No se valida**: puede ser relativa o vacía sin que
-  `Validate()` se queje (ver BUG-6).
+- `vault`: el corpus de solo lectura. **Obligatoria y absoluta**, igual que la home: una
+  ruta relativa se resolvería contra el directorio desde el que se corra el binario
+  (BUG-6, cerrado).
 - `compose`: el checkout del repo donde `init` escribe el `.env` del stack. El default
   se **detecta**: es el primer checkout que exista y tenga un `compose.yaml`. Si no hay
-  ninguno, queda vacío y `init` salta el compose (BUG-3).
+  ninguno, queda vacío y `init` salta el compose (BUG-3, cerrado). Un valor **no vacío**
+  tiene que ser absoluto; vacío significa "no hay checkout" y es legal.
 
 ### `defaults` — un modelo por tarea
 
@@ -292,11 +294,11 @@ config viejo intacto; nunca un archivo truncado. El temporal se borra con `defer
 
 | Bug | Severidad | Qué pasa |
 |---|---|---|
-| **BUG-3** | HIGH | `paths.compose` por defecto apunta a `~/Documents/Github/argos`, ruta que ya no existe (el repo se movió a `~/Documents/Github/Argos/argos`). `argosctl init` no escribe el `.env` — y ni avisa, porque el error `ErrNotExist` está filtrado en `cmd/argosctl/main.go:210`. |
+| **BUG-3** | HIGH | `paths.compose` por defecto apuntaba a `~/Documents/Github/argos`, ruta que ya no existe (el repo se movió a `~/Documents/Github/Argos/argos`). `argosctl init` no escribía el `.env` — y ni avisaba, porque el error `ErrNotExist` está filtrado en `cmd/argosctl/main.go:210`. **Cerrado**: el default se detecta. |
 | **BUG-2** | MEDIUM | `index.collection` = `"argos_vault"` no existe: el sistema deriva `"argos_" + <nombre>`. Una búsqueda sin `db` apunta a una colección inexistente. |
 | **BUG-5** | MEDIUM | La precedencia real es `archivo > env > default`, al revés de lo que sugiere la convención del stack. Sin documentar. |
 | **BUG-4** | LOW | `resources.pause_at_pct` se parsea y se valida, pero ningún código lo lee. |
-| **BUG-6** | LOW | `paths.vault` no se valida: puede ser relativa o vacía. |
+| **BUG-6** | LOW | `paths.vault` no se validaba: podía ser relativa o vacía. **Cerrado**: se valida como la home. |
 | **BUG-7** | LOW | `Load()` con archivo inexistente devuelve los defaults **sin validarlos**. |
 | **BUG-8** | LOW | Las claves YAML desconocidas se ignoran en silencio. |
 | **BUG-9** | LOW | No hay expansión de `~`: una ruta con `~` se rechaza como relativa, con un mensaje que no menciona la `~`. |
