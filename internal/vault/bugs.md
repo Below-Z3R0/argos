@@ -451,7 +451,12 @@ decisión de la granularidad es de acá.
 
 **Archivo:** `vault.go:141-143`
 **Impacto en:** `cmd/argosctl/main.go:1672-1685` (`filterByPath`)
-**Estado:** verificado
+**Estado:** ✅ **arreglado** — la raíz resuelta se usa solo para **recorrer**; las rutas que salen
+del paquete se expresan bajo la raíz que el llamador configuró (`underRoot`). `File.Path` vuelve a
+empezar por la ruta configurada, así que `filterByPath` vuelve a matchear. `Rel` sigue siendo
+relativo a la raíz resuelta (mismo `Rel` caminando el link o el directorio real: el manifest no se
+rompe). Cubierto por `TestFilePathStaysUnderTheConfiguredRootWhenTheRootIsASymlink` (el test
+documentaba el bug: la aserción está invertida).
 
 El fix `9447283` resuelve la raíz antes de recorrer:
 
