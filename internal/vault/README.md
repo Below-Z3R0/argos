@@ -149,6 +149,12 @@ manifest aunque el contenido sea idéntico.
 `hash.Hash`, así que la memoria usada es la del buffer de `io.Copy` (32 KB), no la del archivo.
 Un PDF de 200 MB no se carga entero en RAM.
 
+`Hash` **verifica**. Antes de leer: la ruta tiene que ser un archivo regular —un directorio, un
+device o un fifo no describen ningún contenido, y abrir un fifo se queda bloqueado para
+siempre—. Después de leer: si el archivo cambió mientras se leía (tamaño o mtime), el hash no
+describe ningún contenido real, así que es un **error**, no un hash de un estado partido. Los dos
+errores salen con el prefijo `vault: `.
+
 ## Errores
 
 | Situación | Resultado |
