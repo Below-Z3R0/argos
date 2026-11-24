@@ -260,6 +260,7 @@ func indexFile(
 		return actionFor(known), len(chunksList), len(toEmbed), reused, nil
 	}
 
+	var written []runtime.Point
 	if len(toEmbed) > 0 {
 		vecs, err := emb.EmbedPassages(ctx, textsOf(toEmbed))
 		if err != nil {
@@ -269,6 +270,7 @@ func indexFile(
 			return "", 0, 0, 0, fmt.Errorf("embedder returned %d vectors for %d chunks", len(vecs), len(toEmbed))
 		}
 		points := make([]runtime.Point, len(toEmbed))
+		written = points
 		for i, c := range toEmbed {
 			sv := sparse.Encode(c.Text)
 			points[i] = runtime.Point{
@@ -292,6 +294,13 @@ func indexFile(
 			}
 		}
 		if err := upsertBatches(ctx, store, opts.Collection, points, opts.BatchSize); err != nil {
+			// A batched upsert can die halfway: the batches that went through
+			// already wrote points. Those ids are in no manifest entry, so the
+			// prune can never delete them and the content of the file would
+			// outlive it (BUG-8). Roll them back.
+			if rbErr := rollbackUntracked(ctx, store, opts.Collection, written, prev); rbErr != nil {
+				return "", 0, 0, 0, fmt.Errorf("%w (rollback: %v)", err, rbErr)
+			}
 			return "", 0, 0, 0, err
 		}
 		embedded = len(toEmbed)
@@ -322,6 +331,37 @@ func indexFile(
 		return "", 0, 0, 0, err
 	}
 	return actionFor(known), len(chunksList), embedded, reused, nil
+}
+
+// rollbackUntracked deletes the points of a failed file that no manifest
+// entry knows about.
+//
+// The manifest lists the chunk ids of the last successful index of a file. A
+// batched upsert that dies halfway leaves points whose ids are in no entry:
+// the prune deletes by the ids of the manifest, so those points would survive
+// the file that produced them and its content would stay searchable after the
+// file left the vault.
+//
+// The ids the manifest already knows are left alone: they are the points of
+// the previous version of the file, and the manifest still describes them.
+func rollbackUntracked(ctx context.Context, store Store, collection string, points []runtime.Point, prev manifest.FileState) error {
+	if len(points) == 0 {
+		return nil
+	}
+	known := make(map[string]bool, len(prev.Chunks))
+	for _, c := range prev.Chunks {
+		known[c.ID] = true
+	}
+	ids := make([]string, 0, len(points))
+	for _, p := range points {
+		if !known[p.ID] {
+			ids = append(ids, p.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return store.DeleteByIDs(ctx, collection, ids)
 }
 
 func upsertBatches(ctx context.Context, store Store, collection string, points []runtime.Point, size int) error {
@@ -378,8 +418,11 @@ func prune(ctx context.Context, present map[string]bool, store Store, man *manif
 			if len(ids) > 0 {
 				err = store.DeleteByIDs(ctx, opts.Collection, ids)
 			} else {
-				// Entries written before the ids were kept have no other handle.
-				err = store.DeleteByPayload(ctx, opts.Collection, "file_hash", st.Hash)
+				// Entries written before the ids were kept have no other handle:
+				// their points are found by path. By content hash would be
+				// wrong: the hash is the content, so a sibling with the same
+				// content would lose its points too (BUG-8).
+				err = store.DeleteByPayload(ctx, opts.Collection, "path", st.Rel)
 			}
 			if err != nil {
 				return removed, err

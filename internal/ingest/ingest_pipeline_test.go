@@ -28,6 +28,8 @@ type stubStore struct {
 	ensureCollectionErr error
 	ensurePayloadErr    error
 	upsertErr           error
+	failUpsertAfter     int
+	upsertCalls         int
 	deleteByIDsErr      error
 	deleteByPayloadErr  error
 	deletedIDs          []string
@@ -53,6 +55,12 @@ func (s *stubStore) UpsertWithWait(ctx context.Context, c string, points []runti
 	s.calls = append(s.calls, "upsert")
 	if s.upsertErr != nil {
 		return s.upsertErr
+	}
+	// failUpsertAfter: the first N upserts of this store go through, the next
+	// one fails. It is how a batched upsert dies halfway.
+	s.upsertCalls++
+	if s.failUpsertAfter > 0 && s.upsertCalls > s.failUpsertAfter {
+		return errors.New("qdrant: write failed")
 	}
 	return s.fakeStore.UpsertWithWait(ctx, c, points, wait)
 }
