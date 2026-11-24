@@ -267,13 +267,11 @@ func (s *Store) Search(ctx context.Context, collection string, vector []float32,
 		Limit:          ptr(uint64(limit)),
 		WithPayload:    qdrant.NewWithPayload(true),
 	}
-	if len(filter) > 0 {
-		flt, err := filterFor(filter)
-		if err != nil {
-			return nil, fmt.Errorf("qdrant: search %s: %w", collection, err)
-		}
-		req.Filter = flt
+	flt, err := filterFor(filter)
+	if err != nil {
+		return nil, fmt.Errorf("qdrant: search %s: %w", collection, err)
 	}
+	req.Filter = flt
 	res, err := s.client.Query(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("qdrant: search %s: %w", collection, err)
@@ -291,13 +289,9 @@ func (s *Store) SearchHybrid(ctx context.Context, collection string, dense []flo
 	if len(sparseIdx) == 0 {
 		return s.Search(ctx, collection, dense, limit, filter)
 	}
-	var flt *qdrant.Filter
-	if len(filter) > 0 {
-		f, err := filterFor(filter)
-		if err != nil {
-			return nil, fmt.Errorf("qdrant: hybrid search %s: %w", collection, err)
-		}
-		flt = f
+	flt, err := filterFor(filter)
+	if err != nil {
+		return nil, fmt.Errorf("qdrant: hybrid search %s: %w", collection, err)
 	}
 	req := &qdrant.QueryPoints{
 		CollectionName: collection,
@@ -380,13 +374,11 @@ func (s *Store) deleteIDs(ctx context.Context, collection string, ids []string) 
 // Count returns the number of points matching the filter.
 func (s *Store) Count(ctx context.Context, collection string, filter map[string]string) (uint64, error) {
 	req := &qdrant.CountPoints{CollectionName: collection, Exact: ptr(true)}
-	if len(filter) > 0 {
-		flt, err := filterFor(filter)
-		if err != nil {
-			return 0, fmt.Errorf("qdrant: count %s: %w", collection, err)
-		}
-		req.Filter = flt
+	flt, err := filterFor(filter)
+	if err != nil {
+		return 0, fmt.Errorf("qdrant: count %s: %w", collection, err)
 	}
+	req.Filter = flt
 	n, err := s.client.Count(ctx, req)
 	if err != nil {
 		return 0, fmt.Errorf("qdrant: count %s: %w", collection, err)
@@ -432,15 +424,6 @@ func fieldTypeOf(name string) (qdrant.FieldType, bool) {
 	return qdrant.FieldType_FieldTypeKeyword, false
 }
 
-// filterFor turns the string filters into Qdrant conditions.
-//
-// The type of the field decides the match: a keyword match against an
-// integer payload returns zero results and no error, so a filter that
-// matches nothing silently is the worst possible outcome. A field the store
-// indexes as an integer is matched as an integer, and a value that is not an
-// integer is an error. A field the store does not index has no known type, so
-// it gets both matches: the payload may hold it as a string or as a number,
-// and either one has to be found.
 // vectorNames lists the named vectors of a collection, so a diagnosis can
 // name the one the collection really uses.
 func vectorNames(vectors map[string]*qdrant.VectorParams) []string {
@@ -452,7 +435,22 @@ func vectorNames(vectors map[string]*qdrant.VectorParams) []string {
 	return names
 }
 
+// filterFor turns the string filters into Qdrant conditions.
+//
+// The type of the field decides the match: a keyword match against an
+// integer payload returns zero results and no error, so a filter that
+// matches nothing silently is the worst possible outcome. A field the store
+// indexes as an integer is matched as an integer, and a value that is not an
+// integer is an error. A field the store does not index has no known type, so
+// it gets both matches: the payload may hold it as a string or as a number,
+// and either one has to be found.
+//
+// An empty map means no filter at all: Qdrant reads an empty conjunction as
+// "match nothing", so there is nothing to send.
 func filterFor(fields map[string]string) (*qdrant.Filter, error) {
+	if len(fields) == 0 {
+		return nil, nil
+	}
 	must := make([]*qdrant.Condition, 0, len(fields))
 	for k, v := range fields {
 		cond, err := conditionFor(k, v)
@@ -471,7 +469,7 @@ func conditionFor(field, value string) (*qdrant.Condition, error) {
 	case known && ftype == qdrant.FieldType_FieldTypeInteger:
 		n, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("qdrant: filter on %s: %q is not an integer", field, value)
+			return nil, fmt.Errorf("filter on %s: %q is not an integer", field, value)
 		}
 		return qdrant.NewMatchInt(field, n), nil
 	case known:
@@ -493,38 +491,8 @@ func conditionFor(field, value string) (*qdrant.Condition, error) {
 func payloadOf(in map[string]*qdrant.Value) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		if v == nil {
-			continue
-		}
-		switch kind := v.Kind.(type) {
-		case *qdrant.Value_StringValue:
-			out[k] = kind.StringValue
-		case *qdrant.Value_IntegerValue:
-			out[k] = kind.IntegerValue
-		case *qdrant.Value_DoubleValue:
-			out[k] = kind.DoubleValue
-		case *qdrant.Value_BoolValue:
-			out[k] = kind.BoolValue
-		case *qdrant.Value_ListValue:
-			// Tags come back as a list; dropping them silently broke filters.
-			// Every item keeps its type: a list of numbers is not a list of
-			// empty strings, and the caller cannot guess what was there.
-			items := make([]any, 0, len(kind.ListValue.GetValues()))
-			for _, item := range kind.ListValue.GetValues() {
-				if v, ok := valueToAny(item); ok {
-					items = append(items, v)
-				}
-			}
-			out[k] = items
-		case *qdrant.Value_StructValue:
-			fields := kind.StructValue.GetFields()
-			m := make(map[string]any, len(fields))
-			for fk, fv := range fields {
-				if v, ok := valueToAny(fv); ok {
-					m[fk] = v
-				}
-			}
-			out[k] = m
+		if val, ok := valueToAny(v); ok {
+			out[k] = val
 		}
 	}
 	return out
@@ -546,6 +514,9 @@ func valueToAny(v *qdrant.Value) (any, bool) {
 	case *qdrant.Value_BoolValue:
 		return kind.BoolValue, true
 	case *qdrant.Value_ListValue:
+		// Tags come back as a list; dropping them silently broke filters.
+		// Every item keeps its type: a list of numbers is not a list of
+		// empty strings, and the caller cannot guess what was there.
 		items := make([]any, 0, len(kind.ListValue.GetValues()))
 		for _, item := range kind.ListValue.GetValues() {
 			if v, ok := valueToAny(item); ok {

@@ -46,7 +46,7 @@ sparse:  IDF modifier
 
 `EnsureCollection` falla con un mensaje explícito si encuentra una colección con el esquema viejo
 (unnamed), sin vector sparse, con otra métrica de distancia o con el sparse sin el modifier IDF
-(`store.go:74-100`). No migra: el error dice qué hacer y **qué encontró**.
+(`store.go:72-145`). No migra: el error dice qué hacer y **qué encontró**.
 
 La métrica importa: todo el pipeline asume coseno (los scores se comparan contra
 `--min-score`, el RRF fusiona scores de coseno, los embeddings están entrenados para coseno). Una
@@ -79,7 +79,7 @@ otro valor (incluido vacío) deja la colección sin cuantizar.
 
 ## Índices de payload
 
-`EnsurePayloadIndexes` crea seis campos (`store.go:153-177`):
+`EnsurePayloadIndexes` crea seis campos (`store.go:197-213`):
 
 | Campo | Tipo | Para qué |
 |---|---|---|
@@ -97,7 +97,7 @@ idempotente.
 
 ## Filtros
 
-`filterFor` (`store.go:392-450`) arma una conjunción de matches exactos. No hay rango, no hay
+`filterFor` (`store.go:450-463`) arma una conjunción de matches exactos. No hay rango, no hay
 negación. Es a propósito: los filtros de Argos son Equality (`lang: es`, `dirs: learning/projects`).
 
 El tipo del campo decide el tipo del match, y esto **no** es decorativo: un match de keyword
@@ -129,12 +129,12 @@ deliberada: el sparse es una mejora, no un requisito.
 ## Ingesta masiva
 
 `UpsertWithWait` con `wait=false` no bloquea por batch. La indexación manda lotes grandes y espera
-una sola vez al final. El comentario en `store.go:184-186` lo cuantifica: `wait=true` es 3-5x más
+una sola vez al final. El comentario en `store.go:220-222` lo cuantifica: `wait=true` es 3-5x más
 lento por lote.
 
 ## Límite de mensajes gRPC
 
-`DeleteByIDs` parte en lotes de 256 ids (`store.go:287-302`). gRPC rechaza mensajes grandes; 256
+`DeleteByIDs` parte en lotes de 256 ids (`store.go:341-356`). gRPC rechaza mensajes grandes; 256
 ids están muy por debajo del límite. El error de "message too large" salta si ese número sube.
 
 ## Snapshots
@@ -176,7 +176,7 @@ contrato usaban ids como `id-1`, que el servidor nunca habria aceptado.
 2. `DeleteCollection` es el único camino destructivo, y solo lo llama `db rm`.
 3. Los ids de punto son UUID: `qdrant.NewID(p.ID)`. El Qdrant real rechaza otro formato con
    `InvalidArgument`, y el falso en proceso ahora tambien.
-4. El payload conserva tipos: `payloadOf` (`store.go:400+`) mantiene el entero como entero, no
+4. El payload conserva tipos: `payloadOf` (`store.go:491-499`) mantiene el entero como entero, no
    como string, y cada elemento de una lista conserva el suyo. Perder eso obliga al caller a
    reparsear todo.
 5. La coleccion que Argos indexa es coseno con sparse IDF. Una coleccion con otra metrica o sin
