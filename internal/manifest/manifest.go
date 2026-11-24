@@ -73,22 +73,43 @@ func (m *Manifest) Close() error { return m.db.Close() }
 
 // Get returns the state of a file.
 //
-// A stored value that cannot be decoded fails with an error wrapping
-// ErrCorruptValue: that record is damaged, but the database is fine. The
-// caller can tell the two apart with errors.Is.
+// The key is the identity of a record: the rel of the returned state is
+// always the one that was asked for, even when the copy stored inside the
+// value disagrees. The disagreement is reported as a warning, because a
+// record that names a file it does not belong to is a damaged record.
+//
+// A stored value that cannot be decoded is treated as an absent record: the
+// value is damaged data, not a database failure, so Get reports found=false
+// with no error and the file gets reindexed. AllWithCorrupt still names the
+// key so the operator can see the damage, and the next Put repairs the
+// record. Only a real failure of the database is an error.
 func (m *Manifest) Get(rel string) (FileState, bool, error) {
 	var st FileState
 	found := false
+	damaged := false
 	err := m.db.View(func(tx *bolt.Tx) error {
 		raw := tx.Bucket(bucket).Get([]byte(rel))
 		if raw == nil {
 			return nil
 		}
+		if uerr := json.Unmarshal(raw, &st); uerr != nil {
+			damaged = true
+			return nil
+		}
 		found = true
-		return json.Unmarshal(raw, &st)
+		return nil
 	})
 	if err != nil {
 		return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
+	}
+	if damaged {
+		// Un registro danado existe pero no es usable: Get lo trata como
+		// ausente para que el archivo se reindexe (BUG-7). AllWithCorrupt
+		// sigue nombrando la clave para que el operador lo vea.
+		return FileState{}, false, nil
+	}
+	if found {
+		st.Rel = recordRel(rel, st)
 	}
 	return st, found, nil
 }
@@ -142,6 +163,7 @@ func (m *Manifest) AllWithCorrupt() ([]FileState, []string, error) {
 				corrupt = append(corrupt, string(k))
 				return nil
 			}
+			st.Rel = recordRel(string(k), st)
 			out = append(out, st)
 			return nil
 		})
@@ -150,4 +172,16 @@ func (m *Manifest) AllWithCorrupt() ([]FileState, []string, error) {
 		return nil, nil, fmt.Errorf("manifest: all: %w", err)
 	}
 	return out, corrupt, nil
+}
+
+// recordRel returns the rel of a record. The key is the identity of a
+// record; the rel stored inside the value is a copy of it. When the two
+// disagree the key wins and the divergence is reported: the prune reasons
+// about the file that the key names, and a record that names another one is
+// damage that must not pass in silence.
+func recordRel(key string, st FileState) string {
+	if st.Rel != key {
+		slog.Warn("manifest: the rel in the value does not match the key", "key", key, "rel", st.Rel)
+	}
+	return key
 }
