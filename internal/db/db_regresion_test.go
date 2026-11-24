@@ -161,9 +161,9 @@ func TestRemoveDeletesTheSymlinkNotTheTarget(t *testing.T) {
 
 // --- within() con parent vacío o raíz ----------------------------------------
 
-// within(child, "") da true para cualquier path absoluto: una base con
-// "source" vacío en su meta.json bloquea la creación de todas las demás.
-func TestEmptySourceInAMetaBlocksEveryNewBase(t *testing.T) {
+// within(child, "") ya no es true: una base con "source" vacío en su
+// meta.json no bloquea la creación de las demás.
+func TestEmptySourceInAMetaBlocksNothing(t *testing.T) {
 	m := manager(t)
 	dir := m.Dir("fantasma")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -173,12 +173,8 @@ func TestEmptySourceInAMetaBlocksEveryNewBase(t *testing.T) {
 		[]byte(`{"name":"fantasma","source":""}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := m.Create(Meta{Name: "otra", Source: source(t, "corpus")})
-	if err == nil {
-		t.Fatal("Create succeeded: it should have been rejected by the overlap rule")
-	}
-	if !strings.Contains(err.Error(), "fantasma") {
-		t.Fatalf("unexpected error: %v", err)
+	if _, err := m.Create(Meta{Name: "otra", Source: source(t, "corpus")}); err != nil {
+		t.Fatalf("Create was rejected by a base with an empty source: %v", err)
 	}
 }
 
