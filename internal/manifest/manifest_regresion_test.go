@@ -53,12 +53,14 @@ func TestGetMarksDatabaseErrorsAsCorruptValue(t *testing.T) {
 	}
 }
 
-// BUG-7: un valor ilegible es invisible para All() (el prune no lo ve) pero
-// sigue rompiendo Get(). El archivo queda sin indexar y sus puntos no se
-// pueden borrar nunca.
+// BUG-7: un valor ilegible es invisible para All() (el prune no lo ve) y
+// Get() lo trata como AUSENTE: el archivo se reindexa como si fuera nuevo y
+// el Put siguiente pisa el registro roto. Antes Get() fallaba y el archivo
+// quedaba muerto para siempre.
 //
-// Este test documenta el comportamiento ACTUAL.
-func TestCorruptRecordIsInvisibleToAllButFatalToGet(t *testing.T) {
+// Este test documentaba el bug. Ahora la asercion esta invertida.
+func TestCorruptRecordIsTreatedAsAbsentByGetAndRepairedByPut(t *testing.T) {
+	logs := captureWarnings(t)
 	m, _ := openTemp(t)
 	if err := m.Put(FileState{Rel: "good.md", Hash: "h"}); err != nil {
 		t.Fatal(err)
@@ -75,7 +77,7 @@ func TestCorruptRecordIsInvisibleToAllButFatalToGet(t *testing.T) {
 	if all[0].Rel != "good.md" {
 		t.Fatalf("expected good.md, got %+v", all[0])
 	}
-	// El registro roto no aparece en ningun lado de All: el prune no lo ve.
+	// El registro roto no aparece en All: el prune no lo ve.
 	_, corrupt, err := m.AllWithCorrupt()
 	if err != nil {
 		t.Fatal(err)
@@ -83,9 +85,42 @@ func TestCorruptRecordIsInvisibleToAllButFatalToGet(t *testing.T) {
 	if len(corrupt) != 1 || corrupt[0] != "bad.md" {
 		t.Fatalf("expected the corrupt rel to be reported, got %+v", corrupt)
 	}
-	// Pero Get del mismo registro sigue fallando: el archivo no se indexa.
-	if _, _, err := m.Get("bad.md"); err == nil {
-		t.Fatal("documenta el bug: Get on a corrupt value must fail")
+	// Get tampoco lo declara sano: lo trata como ausente, asi que el archivo
+	// se reindexa en la corrida siguiente.
+	st, found, err := m.Get("bad.md")
+	if err != nil {
+		t.Fatalf("Get must not fail on a damaged record: %v", err)
+	}
+	if found {
+		t.Fatal("a damaged record is not a usable record")
+	}
+	if st.Rel != "" || st.Hash != "" || len(st.Chunks) != 0 {
+		t.Fatalf("expected the zero state, got %+v", st)
+	}
+	// Y el archivo queda vivo: el Put siguiente repara el registro.
+	if err := m.Put(FileState{Rel: "bad.md", Hash: "h2"}); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := m.Get("bad.md")
+	if err != nil || !found {
+		t.Fatalf("Get after the repair: found=%v err=%v", found, err)
+	}
+	if got.Hash != "h2" {
+		t.Fatalf("expected the repaired record, got %+v", got)
+	}
+	all, corrupt, err = m.AllWithCorrupt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(corrupt) != 0 {
+		t.Fatalf("expected the record to be repaired, got %+v", corrupt)
+	}
+	if len(all) != 2 {
+		t.Fatalf("expected both records, got %+v", all)
+	}
+	// La reparacion no es silenciosa: el log nombra el registro danado.
+	if !strings.Contains(logs.String(), "bad.md") {
+		t.Fatalf("expected a warning naming the damaged record, got %q", logs.String())
 	}
 }
 

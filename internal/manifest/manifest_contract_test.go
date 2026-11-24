@@ -165,21 +165,28 @@ func TestOpenFailsWhenBucketNameIsTaken(t *testing.T) {
 	}
 }
 
-func TestGetFailsOnCorruptValue(t *testing.T) {
+// Un registro danado existe pero no es usable: Get lo trata como ausente
+// (estado cero, found == false, sin error) para que el archivo se reindexe,
+// y AllWithCorrupt sigue nombrando la clave para que el operador lo vea.
+func TestGetTreatsADamagedRecordAsAbsent(t *testing.T) {
 	m, _ := openTemp(t)
 	injectCorruptValue(t, m, "bad.md")
 	st, ok, err := m.Get("bad.md")
-	if err == nil {
-		t.Fatal("Get must fail on a value that is not valid JSON")
-	}
-	if !strings.Contains(err.Error(), "manifest: get bad.md") {
-		t.Fatalf("unexpected error: %v", err)
+	if err != nil {
+		t.Fatalf("Get must not fail on a damaged record: %v", err)
 	}
 	if ok {
-		t.Fatal("a corrupt value must not be reported as found")
+		t.Fatal("a damaged record must not be reported as found")
 	}
 	if st.Rel != "" || st.Hash != "" || st.Model != "" || len(st.Chunks) != 0 {
 		t.Fatalf("expected the zero state, got %+v", st)
+	}
+	_, corrupt, err := m.AllWithCorrupt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(corrupt) != 1 || corrupt[0] != "bad.md" {
+		t.Fatalf("expected the damaged key to be reported, got %+v", corrupt)
 	}
 }
 
@@ -245,17 +252,25 @@ func TestAllFailsOnDatabaseError(t *testing.T) {
 	}
 }
 
-// Get distingue "registro corrupto" de "error de la base": el primero se
-// puede reparar, el segundo no.
-func TestGetMarksCorruptValues(t *testing.T) {
+// Un registro ilegible ya no es un error de Get: se trata como ausente
+// (BUG-7) para que el archivo se reindexe y el Put siguiente repare la
+// entrada. El marcador ErrCorruptValue queda para los errores de la BASE
+// (ver TestGetMarksDatabaseErrorsAsCorruptValue).
+func TestGetDoesNotFailOnACorruptValue(t *testing.T) {
 	m, _ := openTemp(t)
 	injectCorruptValue(t, m, "bad.md")
-	_, _, err := m.Get("bad.md")
-	if err == nil {
-		t.Fatal("Get must fail on a corrupt value")
+	st, ok, err := m.Get("bad.md")
+	if err != nil {
+		t.Fatalf("Get must not fail on a corrupt value: %v", err)
 	}
-	if !errors.Is(err, ErrCorruptValue) {
-		t.Fatalf("the error must mark the value as corrupt: %v", err)
+	if errors.Is(err, ErrCorruptValue) {
+		t.Fatalf("a damaged value must not be reported as a corrupt-value error: %v", err)
+	}
+	if ok {
+		t.Fatal("a corrupt value must not be reported as found")
+	}
+	if st.Rel != "" || st.Hash != "" || len(st.Chunks) != 0 {
+		t.Fatalf("expected the zero state, got %+v", st)
 	}
 }
 

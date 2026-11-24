@@ -101,10 +101,12 @@ caen.
 
 **Nota sobre el estado de BUG-2:** el arreglo `7767617` está bien hecho en lo
 que dice hacer —`All()` ya no tumba el prune— pero la entrada de BUG-2 lo marca
-como "✅ arreglado" y no lo está: BUG-7 es el mismo problema de fondo (un valor
+como "✅ arreglado" y no lo estaba: BUG-7 es el mismo problema de fondo (un valor
 ilegible deja puntos huérfanos) que sobrevivió al arreglo, ahora acotado a un
-archivo en vez de a todo el índice. El estado de BUG-2 debería ser "⚠️
-parcialmente arreglado", con BUG-7 como el resto que queda.
+archivo en vez de a todo el índice. Por eso el estado de BUG-2 fue "⚠️
+parcialmente arreglado", con BUG-7 como el resto que quedaba. **Con BUG-7
+cerrado (este commit), BUG-2 queda ✅ arreglado**: un valor ilegible ya no
+tumba el prune ni deja el archivo muerto.
 
 ---
 
@@ -173,7 +175,7 @@ mergearlo, pero eso esconde el bug en vez de arreglarlo: el default seguro es
 **Severidad:** HIGH
 **Archivo:** `internal/manifest/manifest.go:101-116` (`All`), `manifest.go:65-80` (`Get`),
 consecuencia en `internal/ingest/ingest.go:137` y `internal/ingest/ingest.go:323`
-**Estado:** ⚠️ **parcialmente arreglado** — `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas). **Lo que queda:** el archivo cuyo registro está corrupto quedó **muerto** — `Get()` sigue fallando en él, así que no se reindexa nunca más, y `All()` lo saltea, así que el prune tampoco lo puede borrar. Ver **BUG-7**. Y la distinción de errores que `ErrCorruptValue` promete no se cumple en `Get`: ver **BUG-8**.
+**Estado:** ✅ **arreglado** — `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas). Lo que quedaba era **BUG-7**: el archivo cuyo registro estaba corrupto quedaba **muerto** (`Get()` fallaba en él, así que no se reindexaba nunca más, y el prune no lo podía borrar). Cerrado en este commit: `Get` trata el registro ilegible como ausente y el `Put` de la corrida siguiente repara la entrada. La distinción de errores que `ErrCorruptValue` promete no se cumple en `Get`: ver **BUG-8** (abierto).
 
 `All` aborta en el primer valor que no sea JSON válido:
 
@@ -390,8 +392,11 @@ para fallar de inmediato y que el llamador decida.
 **Archivos:** `internal/manifest/manifest.go:135-153` (`AllWithCorrupt`),
 `internal/manifest/manifest.go:79-94` (`Get`),
 `internal/ingest/ingest.go:155-158` (`indexFile`), `internal/ingest/ingest.go:338` (`prune`)
-**Estado:** ❌ **abierto** — el arreglo de BUG-2 (`7767617`) evitó que un valor
-corrupto tumbara el prune entero, pero creó un archivo **zombi**.
+**Estado:** ✅ **arreglado** — commit `fix(manifest): Get trata un registro dañado
+como ausente` (este commit; hash corto con `git log --oneline -1`). El arreglo
+de BUG-2 (`7767617`) evitó que un valor corrupto tumbara el prune entero, pero
+creaba un archivo **zombi**: ahora `Get` lo trata como ausente y el `Put` de la
+corrida siguiente repara la entrada.
 
 `7767617` arregló BUG-2 haciendo que `All()` salte los valores ilegibles en vez
 de abortar. La mitad del problema estaba resuelta: el prune ya no se cae. Pero
@@ -480,20 +485,64 @@ archivo, y tras borrarlo del disco sus puntos quedan en el store. La
 reparación por `Delete` está verificada por test.
 
 **Arreglo:** `Get` y `All` tienen que dar el **mismo** veredicto sobre un
-valor ilegible. Dos opciones, y la segunda es la que cierra el agujero:
+valor ilegible. Se implementó la **opción 1** de las dos de abajo.
 
-1. `Get` deja de fallar y devuelve `(FileState{}, false, nil)` — el archivo se
-   reindexa como si fuera nuevo y el `Put` pisa el registro corrupto. Se
-   arregla solo, sin intervención del operador. El precio: se pierde la
-   señalización de "esto estaba roto", que se puede recuperar con `slog.Warn`,
-   como ya hace `All()`.
-2. `Get` sigue fallando, pero `ingest` trata `ErrCorruptValue` como
-   "reindexá desde cero": borra el registro con `man.Delete(rel)` y sigue. Es
-   explícito y no pierde el aviso.
+### Lo que se hizo
 
-Además, `All()` debería **contar** los registros saltados en el `Stats` de la
-corrida, para que `argosctl index` diga "1 registro ilegible" y no solo
-"1 archivo falló".
+`Get` ya no falla con un valor ilegible: lo trata como **ausente**.
+
+```go
+func (m *Manifest) Get(rel string) (FileState, bool, error) {
+	var st FileState
+	found := false
+	damaged := false
+	err := m.db.View(func(tx *bolt.Tx) error {
+		raw := tx.Bucket(bucket).Get([]byte(rel))
+		if raw == nil {
+			return nil
+		}
+		if uerr := json.Unmarshal(raw, &st); uerr != nil {
+			damaged = true
+			return nil
+		}
+		found = true
+		return nil
+	})
+	if err != nil {
+		return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
+	}
+	if damaged {
+		// Un registro danado existe pero no es usable: Get lo trata como
+		// ausente para que el archivo se reindexe (BUG-7). AllWithCorrupt
+		// sigue nombrando la clave para que el operador lo vea.
+		return FileState{}, false, nil
+	}
+	if found {
+		st.Rel = recordRel(rel, st)
+	}
+	return st, found, nil
+}
+```
+
+Qué cambia, en concreto:
+
+- **El archivo se reindexa.** `ingest.indexFile` llama a `man.Get(file.Rel)` y
+  aborta si hay error. Con `found == false` y `err == nil`, el archivo se indexa
+  como si fuera nuevo y el `Put` de esa corrida **pisa el registro dañado**: la
+  entrada queda sana sin intervención del operador.
+- **El prune vuelve a tener el handle de sus puntos.** El `Put` deja anotados
+  otra vez los ids de chunk (el id depende del contenido y del `rel`), así que
+  el prune puede volver a borrar sus puntos en Qdrant.
+- **El operador lo sigue viendo.** `AllWithCorrupt` no cambió: sigue nombrando
+  la clave ilegible, y `All()` la loguea con `slog.Warn`.
+- **Lo que sigue siendo error:** la falla de la base (`m.db.View`), que no es
+  un dato del usuario. `ErrCorruptValue` sigue existiendo para esa ruta (ver
+  BUG-8, que está abierto).
+
+**Verificado:** `TestGetTreatsADamagedRecordAsAbsent` (`Get` no falla,
+`found == false`, estado cero, y la clave sigue en la lista de corruptos) y
+`TestCorruptRecordIsTreatedAsAbsentByGetAndRepairedByPut` (además, el `Put`
+siguiente repara el registro y la entrada vuelve a `All()`).
 
 ---
 

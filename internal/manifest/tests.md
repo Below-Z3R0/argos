@@ -52,7 +52,7 @@ manifiesto dañado en disco.
 | Test | Qué prueba |
 |---|---|
 | `TestGetMissingFileReturnsZeroState` | Un archivo ausente devuelve `(FileState{}, false, nil)`: estado cero, `found` en false, **sin error**. El zero value de `FileState` tiene `Chunks == nil`. |
-| `TestGetFailsOnCorruptValue` | Un valor que no es JSON válido hace fallar `Get` con `manifest: get bad.md: …` y devuelve `found == false`. Un registro corrupto **no** se reporta como encontrado. |
+| `TestGetTreatsADamagedRecordAsAbsent` | **BUG-7 (arreglado).** Un valor que no es JSON válido **no** hace fallar `Get`: devuelve `(FileState{}, false, nil)` —estado cero, `found == false`, sin error— para que el archivo se reindexe, y `AllWithCorrupt` sigue nombrando la clave para que el operador la vea. |
 | `TestAllSkipsCorruptValue` | Un valor ilegible **no** hace fallar `All`: se saltea y se loguea, y el resto de los registros se devuelve. Es el arreglo de BUG-2 (`7767617`). |
 | `TestAllWithCorruptReportsTheUnreadableEntries` | `AllWithCorrupt` devuelve, aparte de los registros sanos, **las claves** que no pudo leer. |
 | `TestAllFailsOnDatabaseError` | Un error de la **base** (no del valor) sí hace fallar `All`: la distinción entre "registro roto" y "base rota" se mantiene. |
@@ -84,14 +84,13 @@ assertan lo que el módulo *debería* hacer: assertan lo que *hace*, para que un
 arreglo futuro los haga fallar y no pase inadvertido. Cada uno dice a qué bug
 pertenece.
 
-**Los de BUG-9 están invertidos**: el bug está arreglado, así que el test
-asserta el comportamiento nuevo (la clave es la identidad) y el nombre dice lo
-que verifica.
+**Los de BUG-7 y BUG-9 están invertidos**: esos bugs están arreglados, así que
+el test asserta el comportamiento nuevo y el nombre dice lo que verifica.
 
 | Test | Qué prueba |
 |---|---|
 | `TestGetMarksDatabaseErrorsAsCorruptValue` | **BUG-8.** Sobre una base **cerrada**, `Get` devuelve un error que `errors.Is(err, ErrCorruptValue)` dice verdadero: el error de la base se marca como "el valor está corrupto". En cambio `All` devuelve el mismo error de base **sin** esa marca. Los dos verbos del módulo dan veredictos distintos sobre la misma taxonomía. |
-| `TestCorruptRecordIsInvisibleToAllButFatalToGet` | **BUG-7.** Un valor ilegible es invisible para `All()` (el prune no lo ve, así que sus puntos no se pueden borrar) pero `Get()` sigue fallando (el archivo no se reindexa nunca más). El mismo registro, dos veredictos opuestos. |
+| `TestCorruptRecordIsTreatedAsAbsentByGetAndRepairedByPut` | **BUG-7 (arreglado).** Un valor ilegible es invisible para `All()` (el prune no lo ve), pero `Get()` lo trata como **ausente** (`found == false`, sin error) y el `Put` siguiente **repara** el registro: la entrada vuelve a `All()` y la lista de corruptos queda vacía. |
 | `TestDeleteRepairsACorruptRecord` | **BUG-7.** `Delete(rel)` **sí** borra un registro corrupto, porque borra por clave y no mira el valor. Es el primitivo de reparación que existe en la API pero que ningún comando del producto usa. |
 | `TestEmptyJSONValueIsReportedAsAHealthyRecord` | **BUG-10.** Un valor `null` (JSON válido) decodifica sin error a un `FileState` vacío y se reporta como **registro sano** con `rel` vacío, no como corrupto. Y `Delete("")` no lo borra: bbolt hace `seek` de la clave vacía y el `bytes.Equal` falla, así que sale `nil` sin borrar nada. |
 | `TestAllReturnsTheRelOfTheKeyNotTheValue` | **BUG-9 (arreglado).** `All()` devuelve el `rel` de la **clave** del bucket, no el que dice el valor. Con la clave `clave.md` y el valor diciendo `otro.md`, `All` devuelve `clave.md`, la lista de chunks sobrevive, `Delete(st.Rel)` borra la entrada real, y el log nombra la divergencia. La aserción original (que `All` devolviera el `rel` del valor) quedó invertida. |
@@ -103,7 +102,7 @@ que verifica.
 | Escenario del encargo | Test |
 |---|---|
 | Manifiesto vacío | `TestAllOnEmptyManifestReturnsNoRecords`, `TestGetMissingFileReturnsZeroState` |
-| Manifiesto corrupto (JSON inválido) | `TestGetFailsOnCorruptValue`, `TestAllSkipsCorruptValue`, `TestAllWithCorruptReportsTheUnreadableEntries` |
+| Manifiesto corrupto (JSON inválido) | `TestGetTreatsADamagedRecordAsAbsent`, `TestGetDoesNotFailOnACorruptValue`, `TestCorruptRecordIsTreatedAsAbsentByGetAndRepairedByPut`, `TestAllSkipsCorruptValue`, `TestAllWithCorruptReportsTheUnreadableEntries` |
 | `Put` / `Get` | `TestPutGetAllDelete` (preexistente) + toda la sección de contrato |
 | Varios archivos | `TestSeveralFilesRoundTrip`, `TestAllReturnsRecordsSortedByKey` |
 | Archivo con lista de ids vacía | `TestFileWithEmptyChunkListRoundTrips` |
