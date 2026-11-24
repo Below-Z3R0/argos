@@ -374,6 +374,9 @@ func TestAbbreviationsDoNotSplitTheSentence(t *testing.T) {
 			[]string{"Comemos pan, queso, etc. y despues dormimos."}},
 		{"Ver p.ej. el manual. Fin.",
 			[]string{"Ver p.ej. el manual.", "Fin."}},
+		{"Ver e.g. el manual. Fin.",
+			[]string{"Ver e.g. el manual.", "Fin."}},
+		{"Ver 5. Hola", []string{"Ver 5.", "Hola"}},
 	}
 	for _, c := range cases {
 		got := splitSentences(c.in)
