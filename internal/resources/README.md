@@ -120,6 +120,7 @@ Lo que ve y lo que no ve:
 | `MemAvailable` | **estimación** del host: libre + caché reclamable | no es `MemFree`. La caché se cuenta como disponible, pero bajo presión hay que reclamarla: la cifra **sobrestima** lo que una asignación nueva puede obtener sin swap |
 | `/proc/meminfo` | vista del **host** | por sí sola ignoraría los límites de cgroup; el módulo los corrige leyendo `memory.max`/`memory.current` |
 | `memory.max` / `memory.current` (cgroup v2) | el **límite** del cgroup y lo que ya se usa | se leen las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (**BUG-10**) |
+| `memory.stat` (cgroup v1 y v2) | la page cache **reclamable** del cgroup | se **suma** al `free` del cgroup: `memory.current` la cuenta como usada y el `MemAvailable` del host la cuenta como disponible. Sumarla hace que las dos ramas midan lo mismo y evita el "RAM insuficiente" falso (**BUG-14**). El tmpfs (`shmem`) se resta: el kernel no puede tirarla sin swapearla |
 | — | — | el `0` de "cgroup agotado" se confundía con el `0` de "desconocido" y el guard dejaba pasar la carga (**BUG-11**, arreglado: el centinela de "no pude medir" es `-1`) |
 | — | — | **no mira swap** (`SwapTotal`/`SwapFree`, ni `memory.swap.max`): el swap no cuenta ni como disponible ni como unusable |
 | — | — | **no mira el RSS del proceso**: no sabe cuánto consume Argos ni cuántos otros procesos hay |

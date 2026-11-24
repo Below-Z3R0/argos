@@ -208,6 +208,14 @@ func memAvailableMB(path string) int {
 // "max" (v2) and a v1 value that is effectively infinite mean "no limit" and
 // do not count.
 //
+// The two branches have to measure the SAME magnitude. `memory.current`
+// includes the reclaimable page cache, while the host's MemAvailable counts
+// that cache as AVAILABLE: comparing them as they come would make the
+// cgroup branch look stricter than it is and produce a false "RAM
+// insuficiente" (BUG-14). The reclaimable page cache of the cgroup is
+// therefore added back, from `memory.stat`, so both branches answer "how
+// much memory can be handed out without going to swap".
+//
 // A hierarchy whose limit is readable but whose usage is NOT is unmeasurable
 // and contributes nothing: reporting the whole limit as free is the most
 // optimistic possible answer to an I/O error (BUG-13). When no hierarchy is
@@ -232,6 +240,7 @@ func cgroupFreeMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, bool) {
 			continue
 		}
 		f := int(l/(1<<20)) - int(u/(1<<20))
+		f += int(reclaimableBytes(h.limit)/(1<<20))
 		if f < 0 {
 			f = 0 // agotado de verdad, no desconocido
 		}
@@ -240,6 +249,47 @@ func cgroupFreeMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, bool) {
 		}
 	}
 	return free, ok
+}
+
+// reclaimableBytes returns the reclaimable page cache of a cgroup, in bytes.
+//
+// The file lives next to the limit file (`memory.stat` beside `memory.max`,
+// or beside `memory.limit_in_bytes`), so the path comes from the limit's
+// directory.
+//
+// v2 names it "file" (page cache and tmpfs) and v1 names it "cache"; both
+// are the figure the host's MemAvailable counts as available. The tmpfs
+// ("shmem") is subtracted: it is page cache by name but the kernel cannot
+// drop it without swapping it out, so it is not memory that can be handed
+// out.
+//
+// When the file is missing or unreadable the answer is 0: the cgroup branch
+// then stays conservative instead of inventing memory.
+func reclaimableBytes(limitPath string) int64 {
+	stat := filepath.Join(filepath.Dir(limitPath), "memory.stat")
+	data, err := os.ReadFile(stat)
+	if err != nil {
+		return 0
+	}
+	values := map[string]int64{}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		n, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		values[fields[0]] = n
+	}
+	if file, ok := values["file"]; ok {
+		return file - values["shmem"]
+	}
+	if cache, ok := values["cache"]; ok {
+		return cache
+	}
+	return 0
 }
 
 // readLimit reads a cgroup limit, rejecting the "no limit" values.
