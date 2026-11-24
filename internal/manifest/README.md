@@ -81,8 +81,8 @@ Cuatro detalles que no son obvios:
    la corrida siguiente repare la entrada (BUG-7). `All` tampoco falla: saltea
    el registro ilegible, lo loguea con `slog.Warn` y devuelve el resto, y
    `AllWithCorrupt` lo nombra aparte. Lo que **sí** falla es la base, y ese
-   error sale marcado con `ErrCorruptValue` — aunque hoy esa marca también
-   aparece en los errores **de la base**, no solo en los del valor (BUG-8).
+   error sale marcado con `ErrDatabase` — **nunca** con `ErrCorruptValue`: un
+   fallo de la base no vuelve dañado al dato (BUG-8).
 4. **`All` no es un snapshot ordenado por tiempo**: es el orden de clave de bbolt, o sea
    lexicográfico por `rel`. No confíes en el orden de `All` para nada temporal.
 

@@ -21,7 +21,17 @@ var bucket = []byte("files")
 // not a database failure: the database is fine, that one value is damaged.
 // The distinction matters because the first is repairable (delete that entry)
 // and the second is not.
+//
+// A damaged value is not an error for the caller: Get reports it as an absent
+// record so the file gets reindexed (BUG-7), and AllWithCorrupt names the key
+// so the operator sees it. This marker is the name of that class of damage; a
+// failure of the store itself is marked with ErrDatabase instead (BUG-8).
 var ErrCorruptValue = errors.New("corrupt value")
+
+// ErrDatabase marks a failure of the store itself: the database is closed,
+// the disk failed, the file is not a usable base. It is not a damaged record:
+// the entries are fine and must not be deleted because of it.
+var ErrDatabase = errors.New("database failure")
 
 // ChunkRef is the identity and content hash of one indexed chunk.
 type ChunkRef struct {
@@ -82,7 +92,10 @@ func (m *Manifest) Close() error { return m.db.Close() }
 // value is damaged data, not a database failure, so Get reports found=false
 // with no error and the file gets reindexed. AllWithCorrupt still names the
 // key so the operator can see the damage, and the next Put repairs the
-// record. Only a real failure of the database is an error.
+// record. Only a real failure of the database is an error, and it is marked
+// with ErrDatabase, never with ErrCorruptValue: a failed store does not
+// make the entry damaged, and the caller must not delete it because of it
+// (BUG-8).
 func (m *Manifest) Get(rel string) (FileState, bool, error) {
 	var st FileState
 	found := false
@@ -100,7 +113,9 @@ func (m *Manifest) Get(rel string) (FileState, bool, error) {
 		return nil
 	})
 	if err != nil {
-		return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
+		// The store failed. That is not a damaged value: the entry may be
+		// perfectly healthy and the caller must not treat it as repairable.
+		return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrDatabase, err)
 	}
 	if damaged {
 		// Un registro danado existe pero no es usable: Get lo trata como
@@ -169,7 +184,7 @@ func (m *Manifest) AllWithCorrupt() ([]FileState, []string, error) {
 		})
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("manifest: all: %w", err)
+		return nil, nil, fmt.Errorf("manifest: all: %w: %w", ErrDatabase, err)
 	}
 	return out, corrupt, nil
 }

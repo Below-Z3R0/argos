@@ -549,8 +549,10 @@ siguiente repara el registro y la entrada vuelve a `All()`).
 
 **Severidad:** MEDIUM
 **Archivo:** `internal/manifest/manifest.go:91` (`Get`), el tipo en `manifest.go:20-24`
-**Estado:** ❌ **abierto** — introducido por `7767617`, el mismo commit que
-quiso hacer la distinción explícita.
+**Estado:** ✅ **arreglado** — `fix(manifest): el error de la base no es un valor
+corrupto (BUG-8)`. Un fallo real de bbolt se marca con `ErrDatabase`; el marcador
+`ErrCorruptValue` queda solo para el dato dañado, y ningún verbo del módulo lo
+devuelve ya.
 
 `7767617` agregó `ErrCorruptValue` con esta promesa escrita en el propio tipo:
 
@@ -559,10 +561,10 @@ quiso hacer la distinción explícita.
 > The distinction matters because the first is repairable (delete that entry)
 > and the second is not.
 
-Y el comentario de `Get` promete lo mismo: *"that record is damaged, but the
+Y el comentario de `Get` prometía lo mismo: *"that record is damaged, but the
 database is fine. The caller can tell the two apart with errors.Is."*
 
-El problema: `Get` envuelve **toda** falla del `View` con `ErrCorruptValue`,
+El problema: `Get` envolvía **toda** falla del `View` con `ErrCorruptValue`,
 no solo la falla de `json.Unmarshal`:
 
 ```go
@@ -599,38 +601,55 @@ precisamente la operación que no se debería poder hacer.
 con `ErrCorruptValue`, mientras `All` devuelve el mismo error de base **sin**
 esa marca.
 
-**Arreglo:** separar los dos errores en `Get`. El `json.Unmarshal` va
-envuelto con `ErrCorruptValue`; el error del `View` sube pelado (o con otra
-marca propia, tipo `ErrDatabase`). Algo así:
+### Lo que se hizo
+
+La taxonomía ahora es explícita y los dos verbos la usan igual:
+
+- **`ErrDatabase`** (nuevo) marca un fallo **de la base**: está cerrada, el
+  disco falló, el archivo no es una base usable. `Get` y `All` lo envuelven con
+  esa marca. El llamador sabe que **no** debe borrar la entrada.
+- **`ErrCorruptValue`** queda con el significado que su propio tipo anuncia:
+  "el dato está dañado, el resto de la base está sana". Después de `4f7779b`
+  (BUG-7) ningún verbo lo devuelve como error: un valor ilegible es un registro
+  **ausente** para `Get` y una clave nombrada en `AllWithCorrupt`. El marcador
+  se conserva para los llamadores que clasifican daño por su cuenta, y sobre
+  todo para que la diferencia sea explícita en el código.
 
 ```go
-var st FileState
-var corrupt bool
-err := m.db.View(func(tx *bolt.Tx) error {
-    raw := tx.Bucket(bucket).Get([]byte(rel))
-    if raw == nil {
-        return nil
-    }
-    if err := json.Unmarshal(raw, &st); err != nil {
-        corrupt = true
-    }
-    return nil
-})
+var ErrCorruptValue = errors.New("corrupt value")
+var ErrDatabase = errors.New("database failure")
+```
+
+Y el error de `Get` cambió de marca:
+
+```go
 if err != nil {
-    return FileState{}, false, fmt.Errorf("manifest: get %s: %w", rel, err)
-}
-if corrupt {
-    return FileState{}, false, fmt.Errorf("manifest: get %s: %w", rel, ErrCorruptValue)
+    // The store failed. That is not a damaged value: the entry may be
+    // perfectly healthy and the caller must not treat it as repairable.
+    return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrDatabase, err)
 }
 ```
 
-Ojo con un detalle: hoy `Get` devuelve `found=false` cuando el valor está
-corrupto, y el test `TestGetFailsOnCorruptValue` lo exige. Un valor ilegible
-**existe**, así que `found` debería ser `true`: "está, pero no lo puedo leer".
-`ingest` no usa `found` cuando hay error, así que no rompe nada cambiarlo, pero
-el contrato escrito dice `(FileState{}, false, nil)` si no existe y
-`(estado, true, nil)` si existe — el caso "existe pero está roto" no está
-documentado en ningún lado.
+`All` (vía `AllWithCorrupt`) envuelve con la misma marca, así que los dos
+verbos dan el mismo veredicto sobre la misma taxonomía.
+
+**Lo que NO cambió (a propósito):** `Get` **no** empieza a fallar con un valor
+ilegible. `4f7779b` (BUG-7) fijó esa semántica — un valor ilegible es un
+registro **ausente**, no un error — y este arreglo no la toca. El cambio es
+**de clasificación de errores**, no de comportamiento: el valor ilegible sigue
+siendo ausente, y el error que sí existe (el de la base) deja de mentir sobre
+la salud del dato.
+
+**Verificado:** `TestGetDoesNotMarkDatabaseErrorsAsCorruptValue` (era
+`TestGetMarksDatabaseErrorsAsCorruptValue`, aserción invertida): sobre una base
+cerrada, `Get` **no** devuelve `ErrCorruptValue`, **sí** devuelve `ErrDatabase`,
+y `All` devuelve el mismo error de base con la misma marca.
+
+**Nota sobre el detalle que BUG-8 señalaba y que ya no aplica:** el comentario
+original proposes que `Get` devolviera `found=true` para un registro que
+existe pero está roto ("está, pero no lo puedo leer"). Con la semántica de
+BUG-7 eso quedó obsoleto: un registro ilegible **es** ausente para `Get`, y
+`AllWithCorrupt` es quien nombra la clave para que el operador la vea.
 
 ---
 
@@ -1051,6 +1070,7 @@ tests de esta revisión.
 | `7767617` | BUG-2 | `All` saltea los valores ilegibles en vez de bloquear el prune entero. `AllWithCorrupt` devuelve aparte las claves que no pudo leer. |
 | `ca4e546` | BUG-9 | La clave del bucket es la identidad: `All` y `Get` devuelven el `rel` de la clave, y la divergencia con el valor se reporta con `slog.Warn`. |
 | `4f7779b` | BUG-7 | `Get` trata un registro ilegible como **ausente** (`found == false`, sin error), así que el archivo se reindexa y el `Put` siguiente repara la entrada. `AllWithCorrupt` sigue nombrando la clave. |
+| este commit | BUG-8 | Un fallo real de bbolt se marca con `ErrDatabase` (nuevo); `ErrCorruptValue` queda para el dato dañado y ningún verbo lo devuelve como error. |
 
 ## Resumen
 

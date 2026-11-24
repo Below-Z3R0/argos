@@ -23,12 +23,13 @@ func captureWarnings(t *testing.T) *bytes.Buffer {
 	return buf
 }
 
-// BUG-8: Get marca como ErrCorruptValue los errores de la BASE, no solo los
-// del valor. El error de una base cerrada sale como "corrupt value", que es
-// justo la distincion que el tipo dice hacer.
+// BUG-8: Get marcaba como ErrCorruptValue los errores de la BASE, no solo los
+// del valor. El error de una base cerrada salia como "corrupt value", que es
+// justo la distincion que el tipo dice hacer: "no es una falla de la base".
 //
-// Este test documenta el comportamiento ACTUAL.
-func TestGetMarksDatabaseErrorsAsCorruptValue(t *testing.T) {
+// Este test documentaba el bug. Ahora la asercion esta invertida: el fallo de
+// la base se marca con ErrDatabase y NUNCA con ErrCorruptValue.
+func TestGetDoesNotMarkDatabaseErrorsAsCorruptValue(t *testing.T) {
 	m, _ := openTemp(t)
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
@@ -37,19 +38,26 @@ func TestGetMarksDatabaseErrorsAsCorruptValue(t *testing.T) {
 	if err == nil {
 		t.Fatal("Get on a closed database must fail")
 	}
-	if !errors.Is(err, ErrCorruptValue) {
-		t.Fatalf("documenta el bug: hoy Get marca el error de base como corrupt value: %v", err)
+	if errors.Is(err, ErrCorruptValue) {
+		t.Fatalf("a database failure must not be reported as a corrupt value: %v", err)
+	}
+	if !errors.Is(err, ErrDatabase) {
+		t.Fatalf("a database failure must be marked as such: %v", err)
 	}
 	if !strings.Contains(err.Error(), "database not open") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// All, en cambio, no lo marca: la distincion existe ahi y no en Get.
+	// All marca el mismo error de base con la misma marca: los dos verbos
+	// del módulo dan el mismo veredicto sobre la misma taxonomia.
 	all, aerr := m.All()
 	if aerr == nil {
 		t.Fatalf("expected an error, got %v", all)
 	}
 	if errors.Is(aerr, ErrCorruptValue) {
 		t.Fatalf("All must not mark a database error as a corrupt value: %v", aerr)
+	}
+	if !errors.Is(aerr, ErrDatabase) {
+		t.Fatalf("All must mark a database failure as such: %v", aerr)
 	}
 }
 
