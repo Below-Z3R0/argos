@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Options decide what is included.
@@ -322,8 +323,41 @@ func Summarize(files []File) Summary {
 	return s
 }
 
+// statFile is the stat `Hash` uses. It is a variable so the test can
+// simulate a file that changes while it is being read.
+var statFile = os.Stat
+
+// hashState is what `Hash` remembers about the file before reading it.
+type hashState struct {
+	size    int64
+	modTime time.Time
+}
+
+// stateOf takes the snapshot of a file that `Hash` compares against.
+func stateOf(info os.FileInfo) hashState {
+	return hashState{size: info.Size(), modTime: info.ModTime()}
+}
+
+// changedSince reports whether the file changed between two snapshots.
+func changedSince(before, after hashState) bool {
+	return before.size != after.size || !before.modTime.Equal(after.modTime)
+}
+
 // Hash returns the sha256 of a file's content.
+//
+// It verifies before reading: the path has to be a regular file (a directory,
+// a device or a fifo describes no content, and opening a fifo blocks
+// forever), and it verifies after reading: a file that changed while it was
+// read has no hash that describes anything, so it is an error instead of a
+// hash of a torn state.
 func Hash(path string) (string, error) {
+	info, err := statFile(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("vault: %s is not a regular file", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -332,6 +366,13 @@ func Hash(path string) (string, error) {
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
+	}
+	after, err := statFile(path)
+	if err != nil {
+		return "", err
+	}
+	if changedSince(stateOf(info), stateOf(after)) {
+		return "", fmt.Errorf("vault: %s changed while it was being hashed", path)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

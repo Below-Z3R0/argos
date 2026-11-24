@@ -176,6 +176,24 @@ inconsistentes.
 **Qué falta:** hashear el archivo y devolver su tamaño en la misma pasada, o al menos hashear
 desde el `File` que ya se leyó.
 
+**Estado:** ✅ **arreglado (la parte que no cambia la firma)** — `Hash` ahora **verifica antes de
+leer** (la ruta tiene que ser un archivo regular: un directorio, un device o un fifo no
+describen ningún contenido, y abrir un fifo se queda bloqueado para siempre) y **verifica después
+de leer** (si el archivo cambió mientras se leía —tamaño o mtime— el hash no describe nada real,
+así que es un error y no un hash de un estado partido). Cubierto por
+`TestHashRejectsWhatIsNotARegularFile`, `TestHashFailsWhenTheFileChangesWhileItIsRead` y
+`TestHashSucceedsWhenTheFileDoesNotChange`.
+
+**Lo que queda como PROPUESTA:** que `Hash` devuelva el tamaño que leyó, para que el manifest
+guarde `Hash` y `Size` de la **misma** pasada. Eso cambia la firma pública de `Hash` —
+`Hash(path string) (string, error)` → `Hash(path string) (hash string, size int64, err error)`— y
+por lo tanto toca `internal/ingest/ingest.go:178` y el contrato del manifest. No se hace acá.
+
+**Nota de contrato:** `Hash` ahora devuelve error en dos casos que antes pasaban: una ruta que no
+es un archivo regular, y un archivo que cambió mientras se leía. Los callers que dependían de que
+`Hash` nunca fallara (o que tolerate un hash de un estado partido) tienen que revisar eso. Hoy el
+único caller es `internal/ingest/ingest.go:178`, que ya trata el error como error.
+
 ---
 
 ## LOW — El error de la raíz y el error del recorrido no se envuelven igual
