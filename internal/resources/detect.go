@@ -224,20 +224,145 @@ func readTrim(path string) string {
 // guard exactly when it has to block.
 const UnknownRAMMB = -1
 
+// The files the module reads. They are variables so the tests can point it
+// at a fake tree instead of the machine it runs on (BUG-10).
+var (
+	procSelfCgroupPath = "/proc/self/cgroup"
+	cgroupRoot         = "/sys/fs/cgroup"
+	meminfoPath        = "/proc/meminfo"
+)
+
+// processCgroupDirs returns the cgroup v2 and v1 directories of this
+// process, relative to the hierarchy root.
+//
+// Both are "" when /proc/self/cgroup does not name the controller, in which
+// case the caller reads the root (historical behavior, and the only option
+// inside a container without cgroup namespaces).
+func processCgroupDirs() (v2, v1 string) {
+	data, err := os.ReadFile(procSelfCgroupPath)
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		switch {
+		case parts[0] == "0" && parts[1] == "":
+			v2 = strings.TrimSuffix(parts[2], "/")
+		case parts[1] == "memory":
+			v1 = strings.TrimSuffix(parts[2], "/")
+		}
+	}
+	return v2, v1
+}
+
+// cgroupAncestors returns dir and every ancestor up to the root of the
+// hierarchy, deepest first. The root of the hierarchy is the empty string.
+func cgroupAncestors(dir string) []string {
+	dir = strings.TrimSuffix(dir, "/")
+	if dir == "" {
+		return []string{""}
+	}
+	out := []string{}
+	for {
+		out = append(out, dir)
+		parent := filepath.Dir(dir)
+		if parent == dir || parent == "/" || parent == "." {
+			break
+		}
+		dir = parent
+	}
+	return append(out, "")
+}
+
+// cgroupLimitFile walks dir and its ancestors up to the root of the
+// hierarchy and returns the file that holds the SMALLEST limit among them.
+//
+// A limit in a parent slice bounds every child, so the limit of the
+// process's own cgroup is not necessarily the effective one: the minimum
+// along the chain is. "max" (v2) and the v1 "no limit" value do not count.
+func cgroupLimitFile(root, dir, name string) (string, bool) {
+	best := ""
+	var bestLimit int64
+	for _, d := range cgroupAncestors(dir) {
+		p := filepath.Join(root, d, name)
+		n, ok := readLimit(p)
+		if !ok {
+			continue
+		}
+		if best == "" || n < bestLimit {
+			best, bestLimit = p, n
+		}
+	}
+	return best, best != ""
+}
+
+// cgroupFiles resolves the four files that describe the memory limit that
+// governs this process: the v2 limit and usage, and the v1 limit and usage.
+//
+// The limit is the SMALLEST one along the chain of ancestors (a limit in a
+// parent slice bounds every child) and the usage is the one of that same
+// level, so that both numbers describe the same cgroup. When the level that
+// holds the limit has no readable usage, the usage of the process's own
+// cgroup is used instead: the limit still applies and the answer stays
+// honest.
+//
+// When the cgroup of the process cannot be resolved (no /proc/self/cgroup,
+// or no controller named in it) the ROOT of the hierarchy is used, which is
+// the historical behavior and the only option inside a container without
+// cgroup namespaces.
+func cgroupFiles() (v2Limit, v2Usage, v1Limit, v1Usage string) {
+	v2, v1 := processCgroupDirs()
+	v2Limit, v2Usage = cgroupHierarchyFiles(cgroupRoot, v2, "memory.max", "memory.current")
+	v1Root := filepath.Join(cgroupRoot, "memory")
+	v1Limit, v1Usage = cgroupHierarchyFiles(v1Root, v1, "memory.limit_in_bytes", "memory.usage_in_bytes")
+	return v2Limit, v2Usage, v1Limit, v1Usage
+}
+
+// cgroupHierarchyFiles returns the limit file and the usage file of one
+// hierarchy for the cgroup dir (relative to the hierarchy root).
+//
+// Both files describe the SAME level of the hierarchy: the one that holds
+// the effective limit. The usage of a parent slice covers the whole subtree
+// (the siblings included), so pairing it with that slice's limit is the
+// honest answer: the slice's limit is what the process really runs into.
+func cgroupHierarchyFiles(root, dir, limitName, usageName string) (limit, usage string) {
+	limit, ok := cgroupLimitFile(root, dir, limitName)
+	if !ok {
+		// No limit anywhere in the chain: the root of the hierarchy, as
+		// before (BUG-10). The root's limit file is unreadable as a limit
+		// (missing, "max" or the v1 "no limit" value), so this hierarchy
+		// contributes nothing and the module falls back to the host.
+		return filepath.Join(root, limitName), filepath.Join(root, usageName)
+	}
+	// The usage of the level that holds the limit.
+	sameLevel := filepath.Join(filepath.Dir(limit), usageName)
+	if _, err := os.Stat(sameLevel); err == nil {
+		return limit, sameLevel
+	}
+	// The level has no usage file: the usage of the process's own cgroup
+	// is the closest thing to it.
+	return limit, filepath.Join(root, dir, usageName)
+}
+
 // AvailableRAMMB returns the memory this process can still use.
 //
 // In a container /proc/meminfo still reports the host: a 7 GB laptop with a
 // 2 GB cgroup limit would look like 7 GB and the loader would approve a model
 // that the kernel then OOM-kills. The cgroup limit wins whenever it is lower.
 //
+// The limit that counts is the one of the cgroup of THIS PROCESS (and of its
+// ancestors), not the one at the root of the hierarchy: on a systemd host the
+// root has no limit file at all and the limit of the unit was ignored
+// (BUG-10).
+//
 // It returns UnknownRAMMB (-1) when the memory could not be measured, and 0
 // only when there is genuinely no memory left.
 func AvailableRAMMB() int {
-	return availableRAMMB(
-		"/proc/meminfo",
-		"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current",
-		"/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes",
-	)
+	v2Limit, v2Usage, v1Limit, v1Usage := cgroupFiles()
+	return availableRAMMB(meminfoPath, v2Limit, v2Usage, v1Limit, v1Usage)
 }
 
 // availableRAMMB is the testable core: every source is a path.
@@ -315,7 +440,7 @@ func cgroupFreeMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, bool) {
 			continue
 		}
 		f := int(l/(1<<20)) - int(u/(1<<20))
-		f += int(reclaimableBytes(h.limit) / (1 << 20))
+		f += int(reclaimableBytes(h.used) / (1 << 20))
 		if f < 0 {
 			f = 0 // agotado de verdad, no desconocido
 		}
@@ -328,9 +453,10 @@ func cgroupFreeMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, bool) {
 
 // reclaimableBytes returns the reclaimable page cache of a cgroup, in bytes.
 //
-// The file lives next to the limit file (`memory.stat` beside `memory.max`,
-// or beside `memory.limit_in_bytes`), so the path comes from the limit's
-// directory.
+// The file lives next to the usage file (`memory.stat` beside
+// `memory.current`, or beside `memory.usage_in_bytes`), so the path comes
+// from the usage's directory: it is the cache of the very cgroup whose usage
+// is being subtracted, and only that cache can be given back.
 //
 // v2 names it "file" (page cache and tmpfs) and v1 names it "cache"; both
 // are the figure the host's MemAvailable counts as available. The tmpfs
