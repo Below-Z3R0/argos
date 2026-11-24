@@ -59,12 +59,28 @@ func (g GPU) Dedicated() bool {
 }
 
 // Detect scans /sys/class/drm for cards.
-func Detect() []GPU { return detectIn("/sys/class/drm") }
+//
+// It cannot tell "this machine has no GPU" from "I could not look": every
+// failure of the scan comes back as an empty list. Use DetectWithError when
+// that difference matters (BUG-09).
+func Detect() []GPU {
+	gpus, _ := detectInWithError("/sys/class/drm")
+	return gpus
+}
 
-func detectIn(root string) []GPU {
+// DetectWithError scans /sys/class/drm for cards and says what happened.
+//
+// An empty list with a nil error means "there is no GPU here". A non-nil
+// error means "I could not look" — /sys is not mounted, permissions, a
+// platform that is not Linux. The two are different facts and the caller
+// should not have to guess which one it got (BUG-09).
+func DetectWithError() ([]GPU, error) { return detectInWithError("/sys/class/drm") }
+
+// detectInWithError is the testable core: every source is a path.
+func detectInWithError(root string) ([]GPU, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []GPU
 	for _, e := range entries {
@@ -93,7 +109,14 @@ func detectIn(root string) []GPU {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
-	return out
+	return out, nil
+}
+
+// detectIn is the old entry point: it keeps swallowing the error so the
+// callers of Detect() do not change.
+func detectIn(root string) []GPU {
+	gpus, _ := detectInWithError(root)
+	return gpus
 }
 
 // gpuName returns the most specific name the hardware offers.

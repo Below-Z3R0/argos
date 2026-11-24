@@ -344,6 +344,58 @@ func TestDetectInSortsByNumericIndex(t *testing.T) {
 	}
 }
 
+// TestDetectWithErrorDistinguishesNoGPUFromCannotLook pins BUG-09 (LOW):
+// Detect() returned nil for every failure of the scan — a missing
+// /sys/class/drm, a permission error, a container without the host mounted
+// — and the caller read that as "this machine has no GPU".
+//
+// Closed: DetectWithError() says what happened. Detect() keeps its old
+// behaviour (nil, no error) so its callers do not change.
+func TestDetectWithErrorDistinguishesNoGPUFromCannotLook(t *testing.T) {
+	// A root that does not exist: "no puedo mirar".
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if _, err := detectInWithError(missing); err == nil {
+		t.Fatal("un root inexistente tiene que dar error: no es 'no hay GPU'")
+	}
+
+	// A root that is a file, not a directory: also "no puedo mirar".
+	notADir := filepath.Join(t.TempDir(), "file")
+	writeFile(t, notADir, "x")
+	if _, err := detectInWithError(notADir); err == nil {
+		t.Fatal("un root que no es un directorio tiene que dar error")
+	}
+
+	// An empty directory: "no hay GPU", y no es un error.
+	root := t.TempDir()
+	gpus, err := detectInWithError(root)
+	if err != nil {
+		t.Fatalf("un directorio vacío no es un error: %v", err)
+	}
+	if len(gpus) != 0 {
+		t.Fatalf("expected 0 gpus, got %d: %+v", len(gpus), gpus)
+	}
+
+	// Un directorio con tarjetas: funciona y no da error.
+	root = fixture(t, map[string]map[string]string{
+		"card0": {"vendor": "0x8086\n", "uevent": "DRIVER=i915\n"},
+	})
+	gpus, err = detectInWithError(root)
+	if err != nil {
+		t.Fatalf("un directorio con tarjetas no es un error: %v", err)
+	}
+	if len(gpus) != 1 {
+		t.Fatalf("expected 1 gpu, got %d: %+v", len(gpus), gpus)
+	}
+}
+
+// TestDetectKeepsSwallowingTheError pins that the old entry point did not
+// change: Detect() returns nil and no error, exactly as before.
+func TestDetectKeepsSwallowingTheError(t *testing.T) {
+	if gpus := detectIn(filepath.Join(t.TempDir(), "does-not-exist")); gpus != nil {
+		t.Fatalf("expected nil for a missing root, got %+v", gpus)
+	}
+}
+
 // TestDetectInMissingRoot fixes the behaviour when /sys/class/drm does not
 // exist (non-Linux, container without the host mounted): no error, no cards.
 func TestDetectInMissingRoot(t *testing.T) {
