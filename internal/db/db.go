@@ -177,12 +177,18 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 	}
 	if meta.Name == "" {
 		meta.Name = Slugify(filepath.Base(meta.Source))
-	}
-	// The name has to be a directory name inside the root, the same one
-	// Remove accepts. Without this check Create could write a base that the
-	// API is then unable to delete (and, with "..", outside the root).
-	if !validName(meta.Name) {
-		return Meta{}, fmt.Errorf("db: invalid name %q", meta.Name)
+	} else {
+		// A name given by hand is checked before being slugified: it has to
+		// be a directory name inside the root, the same one Remove accepts.
+		// Without this check Create could write a base that the API is then
+		// unable to delete (and, with "..", outside the root).
+		if !validName(meta.Name) {
+			return Meta{}, fmt.Errorf("db: invalid name %q", meta.Name)
+		}
+		// The same name derives the same way whether it comes from the flag
+		// or from the folder. It also keeps the collection name legal for
+		// Qdrant: "argos_Mi Base" is not a valid collection.
+		meta.Name = Slugify(meta.Name)
 	}
 	// Two bases must not cover the same tree: indexing a folder twice wastes
 	// embeddings and makes search return duplicates.
