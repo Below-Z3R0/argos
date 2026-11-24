@@ -51,6 +51,11 @@ type Options struct {
 // See bugs.md, BUG-4.
 const defaultWindow = 8192
 
+// minPairTokens is the smallest number of tokens one side of a pair keeps
+// when the other side needs the room. Below that the side is not worth
+// scoring.
+const minPairTokens = 16
+
 // applyDefaults fills the options the caller left empty.
 func applyDefaults(opts Options) Options {
 	if opts.MaxTokens <= 0 {
@@ -236,10 +241,12 @@ func (r *Reranker) buildPair(query, passage string) ([]int64, error) {
 	if avail < 1 {
 		return nil, fmt.Errorf("rerank: the window of %d tokens is too small for a pair", r.window())
 	}
-	budget := avail - len(q)
-	if budget < 16 {
-		budget = 16
+	// The query never takes more than half of the window, so a runaway
+	// query cannot leave the passage with nothing to score.
+	if qMax := avail / 2; len(q) > qMax {
+		q = q[:qMax]
 	}
+	budget := avail - len(q)
 	if len(p) > budget {
 		p = p[:budget]
 	}
@@ -290,16 +297,36 @@ func (r *Reranker) buildQwenPair(query, passage string) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	pre, err := r.encode(qwenPrefix + "<Instruct>: " + instruct + "\n\n<Query>: " + query + "\n\n<Document>: ")
+	head := func(q string) string {
+		return qwenPrefix + "<Instruct>: " + instruct + "\n\n<Query>: " + q + "\n\n<Document>: "
+	}
+	pre, err := r.encode(head(query))
 	if err != nil {
 		return nil, err
 	}
-	budget := r.window() - len(pre) - len(suf)
-	if budget < 16 {
-		budget = 16
+	// The query is inside the prefix, so the pair only fits if the query
+	// fits. It is cut at word boundaries and the prompt is rebuilt.
+	for len(pre)+len(suf)+minPairTokens > r.window() {
+		excess := len(pre) + len(suf) + minPairTokens - r.window()
+		shorter, err := r.shorterQuery(query, excess)
+		if err != nil {
+			return nil, err
+		}
+		if shorter == query {
+			return nil, fmt.Errorf("rerank: the qwen3 prompt does not fit the window of %d tokens", r.window())
+		}
+		query = shorter
+		pre, err = r.encode(head(query))
+		if err != nil {
+			return nil, err
+		}
 	}
-	if len(doc) > budget {
-		doc = doc[:budget]
+	avail := r.window() - len(pre) - len(suf)
+	if avail < 1 {
+		return nil, fmt.Errorf("rerank: the window of %d tokens is too small for the qwen3 prompt", r.window())
+	}
+	if len(doc) > avail {
+		doc = doc[:avail]
 	}
 	ids := make([]int64, 0, len(pre)+len(doc)+len(suf))
 	ids = append(ids, pre...)
@@ -308,6 +335,44 @@ func (r *Reranker) buildQwenPair(query, passage string) ([]int64, error) {
 	return ids, nil
 }
 
+// shorterQuery cuts the tail of a query so that its encoding loses at
+// least excess tokens.
+//
+// The cut is at word boundaries: half a word is not a word. The beginning
+// of the query is kept, because that is where the intent usually is.
+func (r *Reranker) shorterQuery(query string, excess int) (string, error) {
+	if excess <= 0 {
+		return query, nil
+	}
+	words := strings.Fields(query)
+	if len(words) == 0 {
+		return "", nil
+	}
+	ids, err := r.encode(query)
+	if err != nil {
+		return "", err
+	}
+	target := len(ids) - excess
+	if target < 0 {
+		target = 0
+	}
+	// The longest prefix of words that fits the target.
+	lo, hi, best := 0, len(words), 0
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		cand, err := r.encode(strings.Join(words[:mid], " "))
+		if err != nil {
+			return "", err
+		}
+		if len(cand) <= target {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return strings.Join(words[:best], " "), nil
+}
 func (r *Reranker) runBatch(pairs [][]int64) ([]float32, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

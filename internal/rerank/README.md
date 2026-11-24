@@ -71,11 +71,21 @@ pasaje. El catálogo declara 8192 tokens de contexto para los rerankers, así qu
 default (800 tokens por chunk) se perdía más de la mitad de cada chunk antes
 de puntuarlo. Ver `bugs.md`, BUG-4.
 
+El presupuesto se reparte así:
+
+- la query nunca toma más de la mitad de la ventana, así que una query
+  desmedida no deja al pasaje sin nada que puntuar;
+- el pasaje se recorta al resto;
+- **el par completo nunca excede la ventana**, que es lo que rompía el modelo
+  (las position embeddings están dimensionadas para 8192). Ver `bugs.md`,
+  BUG-5.
+
 ## El camino de `Score`
 
 1. **Armar el par** (`buildPair` o `buildQwenPair`). Cada par es una lista de
-   ids de token. El truncado es del lado del pasaje, que es donde está la
-   longitud; la query entra completa.
+   ids de token. El presupuesto de la ventana se reparte entre la query y el
+   pasaje: la query nunca pasa de la mitad, el pasaje se recorta al resto, y
+   el par completo nunca excede la ventana del modelo.
 2. **Correr el lote** (`runBatch`). Se hace padding a la fila más larga del
    lote: `input_ids` con ceros y `attention_mask` con ceros en el padding.
 3. **Convertir a probabilidad**. `sigmoid(logit)` sobre el tensor `logits`,

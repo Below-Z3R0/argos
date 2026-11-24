@@ -284,6 +284,14 @@ chunk de 800 tokens entra entero.
 
 ## BUG-5 — La query no se recorta nunca: un par puede exceder la ventana
 
+**Estado:** ✅ **arreglado** — con BUG-4, `fix(rerank): el presupuesto del par sale de
+la ventana del catálogo`. `buildPair` recorta **las dos** claves del par y
+garantiza que el par completo entre en la ventana; `buildQwenPair` hace lo
+mismo rebuilding el prompt. Cubierto por `TestXlmrPairNeverExceedsTheWindow`,
+`TestXlmrQueryIsTruncatedToLeaveRoomForThePassage`,
+`TestQwen3PairNeverExceedsTheWindow` y
+`TestQwen3KeepsTheSuffixWhenTheQueryIsTruncated`.
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:159-189` (`buildPair`) y `internal/rerank/rerank.go:209-243` (`buildQwenPair`)
 
@@ -329,9 +337,19 @@ Verificado contra el modelo real: una query de 400 palabras y un pasaje de
 y la query de 400 entra), scores `0.0011584647` y `0.0037356562`. El
 problema aparece cuando la query sola excede la ventana.
 
-**Arreglo:** recortar la query también, por el lado del principio (o del
-final), y calcular el presupuesto como `limit - 4 - len(query_recortada)`;
-alternativamente, truncar el par completo al final.
+**Arreglo:** el par se recorta **de las dos lados**, con una regla que se
+puede escribir en una línea:
+
+- la query nunca toma más de la mitad de la ventana (`buildPair`), así que
+  una query desmedida no deja al pasaje sin nada que puntuar;
+- el pasaje se recorta al resto;
+- el par completo queda dentro de la ventana, siempre.
+
+En el formato qwen3 la query es parte del prompt (`pre`), así que no se puede
+recortar sin reconstruirlo: `buildQwenPair` recorta la query por **palabras**
+(`shorterQuery`, con búsqueda binaria sobre el prefijo más largo que entra) y
+vuelve a armar el prompt. El sufijo del assistant nunca se toca: cortarlo
+cambia la cabeza de score.
 
 ---
 
