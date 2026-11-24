@@ -312,7 +312,7 @@ func splitSentences(para string) []string {
 			continue
 		}
 		if i+1 < len(runes) && (runes[i+1] == ' ' || runes[i+1] == '\n') {
-			if isAbbreviation(b.String(), para[i+1:]) {
+			if isAbbreviation(b.String()) {
 				continue
 			}
 			out = append(out, strings.TrimSpace(b.String()))
@@ -332,24 +332,18 @@ var abbreviations = map[string]bool{
 	"gral": true, "cap": true, "cmte": true, "ej": true, "etc": true,
 	"pág": true, "pag": true, "núm": true, "num": true, "art": true,
 	"vol": true, "fig": true, "aprox": true, "vs": true, "mr": true,
-	"mrs": true, "ms": true, "p.ej": true, "i.e": true, "u.s": true,
-	"d.c": true, "a.c": true,
+	"mrs": true, "ms": true, "p.ej": true, "e.g": true, "i.e": true,
+	"u.s": true, "d.c": true, "a.c": true,
 }
 
 // isAbbreviation reports whether the terminator at the end of `before` closes
-// an abbreviation and not a sentence. `after` is the rest of the paragraph,
-// from the terminator on.
-func isAbbreviation(before, after string) bool {
+// an abbreviation and not a sentence.
+func isAbbreviation(before string) bool {
 	token := strings.TrimRight(trailingWord(before), ".")
 	if token == "" {
 		return false
 	}
-	if abbreviations[strings.ToLower(token)] {
-		return true
-	}
-	// "p.ej.": una letra suelta seguida de una palabra en minúscula es el
-	// arranque de una abreviatura con punto, no el fin de una frase.
-	return len([]rune(token)) == 1 && startsLower(after)
+	return abbreviations[strings.ToLower(token)]
 }
 
 // trailingWord returns the run of letters and dots that ends s.
@@ -364,18 +358,6 @@ func trailingWord(s string) string {
 		i--
 	}
 	return string(runes[i:])
-}
-
-// startsLower reports whether the first word of s starts with a lowercase
-// letter.
-func startsLower(s string) bool {
-	for _, r := range s {
-		if unicode.IsSpace(r) {
-			continue
-		}
-		return unicode.IsLower(r)
-	}
-	return false
 }
 
 func splitWords(text string, budget int, count Counter) []string {

@@ -10,24 +10,50 @@ no tocarlo. Los bugs son de `chunk`, salvo donde se indica.
 
 ## Índice
 
-| ID | Severidad | Qué |
-|---|---|---|
-| B-1 | media | La frase se parte en las abreviaturas |
-| B-2 | media | El presupuesto de tokens se estima por palabras: el error es de un solo lado |
-| B-3 | alta | Un chunk puede superar el tope duro `MaxTokens` |
-| B-4 | baja | El título se duplica en el encabezado del chunk |
-| B-5 | baja | Rama muerta: el recorte `budget > MaxTokens` |
-| B-6 | media | El `Heading` del chunk fusionado queda desactualizado |
-| B-7 | media | Cambiar la configuración de corte cambia todos los IDs |
-| B-8 | baja | Un heading sin cuerpo no genera chunk: su texto no se indexa |
-| B-9 | baja | El contador de repeticiones depende de la posición del duplicado |
-| B-10 | baja | El overlap es a nivel de pieza: o repite un párrafo entero o no repite nada |
-| **B-11** | **alta** | **El overlap se suma al presupuesto ya gastado: el chunk excede `MaxTokens`** |
-| **B-12** | **media** | **El chunk fusionado excede `MaxTokens` y lleva dos encabezados** |
-| **B-13** | **media** | **Los separadores `\n\n` entre piezas no están en el presupuesto** |
-| **B-14** | **media** | **`cutRunes` parte un cluster de grafemas: el emoji queda roto** |
-| **B-15** | **media** | **Con `MaxTokens < 20` el encabezado no se descuenta del presupuesto** |
-| **B-16** | **baja** | **La rama `budget > MaxTokens` no es rama muerta** |
+| ID | Severidad | Qué | Estado |
+|---|---|---|---|
+| B-1 | media | La frase se parte en las abreviaturas | ✅ ARREGLADO |
+| B-2 | media | El presupuesto de tokens se estima por palabras: el error es de un solo lado | 🟠 ACEPTADA |
+| B-3 | alta | Un chunk puede superar el tope duro `MaxTokens` | ⚠️ parcial (documentado) |
+| B-4 | baja | El título se duplica en el encabezado del chunk | 🟡 PROPUESTA |
+| B-5 | baja | Rama muerta: el recorte `budget > MaxTokens` | 🟠 ACEPTADA |
+| B-6 | media | El `Heading` del chunk fusionado queda desactualizado | ✅ ARREGLADO |
+| B-7 | media | Cambiar la configuración de corte cambia todos los IDs | 🟡 PROPUESTA |
+| B-8 | baja | Un heading sin cuerpo no genera chunk: su texto no se indexa | 🟠 ACEPTADA |
+| B-9 | baja | El contador de repeticiones depende de la posición del duplicado | 🟡 PROPUESTA |
+| B-10 | baja | El overlap es a nivel de pieza: o repite un párrafo entero o no repite nada | 🟡 PROPUESTA |
+| **B-11** | **alta** | **El overlap se suma al presupuesto ya gastado: el chunk excede `MaxTokens`** | **✅ ARREGLADO** |
+| **B-12** | **media** | **El chunk fusionado excede `MaxTokens` y lleva dos encabezados** | **✅ ARREGLADO** |
+| **B-13** | **media** | **Los separadores `\n\n` entre piezas no están en el presupuesto** | **✅ ARREGLADO** |
+| **B-14** | **media** | **`cutRunes` parte un cluster de grafemas: el emoji queda roto** | **✅ ARREGLADO** |
+| **B-15** | **media** | **Con `MaxTokens < 20` el encabezado no se descuenta del presupuesto** | **✅ ARREGLADO** |
+| **B-16** | **baja** | **La rama `budget > MaxTokens` no es rama muerta** | **🟠 ACEPTADA** |
+
+## Resumen de la segunda ola (2026-11-24)
+
+Las 13 entradas que quedaban abiertas en `internal/chunk`, con su estado
+final, el commit que las cierra y el test que las cubre.
+
+| ID | Estado | Commit | Test |
+|---|---|---|---|
+| B-1 | ✅ ARREGLADO | `d68bcb2` | `TestAbbreviationsDoNotSplitTheSentence` |
+| B-2 | 🟠 ACEPTADA | `771e622` | `TestCharacterization_CJKWithoutSpacesCountsAsOneToken` |
+| B-4 | 🟡 PROPUESTA | `e74b7e7` | `TestSplitKeepsNestedHeadingBreadcrumb` |
+| B-5 | 🟠 ACEPTADA | `5d954f0` | `TestPackClampsBudgetAboveMaxTokens` |
+| B-7 | 🟡 PROPUESTA | `61d6445` | `TestChunkIDsChangeWithTheCutConfiguration` |
+| B-8 | 🟠 ACEPTADA | `02c0858` | `TestSplitDocumentWithOnlyHeadingsProducesNoChunks` |
+| B-9 | 🟡 PROPUESTA | `6e90c15` | `TestChunkIDsAreStableAcrossRuns` |
+| B-10 | 🟡 PROPUESTA | `bdc58dc` | `TestOverlapIsDroppedWhenTheLastPieceDoesNotFit` |
+| B-12 | ✅ ARREGLADO | `ca96cc8` | `TestMergedChunkFitsTheBudgetWithASingleHeader` |
+| B-13 | ✅ ARREGLADO | `4af3a73` | `TestSeparatorsAreBudgeted` |
+| B-14 | ✅ ARREGLADO | `1240358` | `TestCutRunesKeepsGraphemeClustersIntact` |
+| B-15 | ✅ ARREGLADO | `4daaace` | `TestSmallMaxTokensStillDiscountsTheHeader` |
+| B-16 | 🟠 ACEPTADA | `1d90d94` | `TestBudgetClampIsUnreachableWithANormalCounter` |
+
+**Lo que cambió en el texto de los chunks** (y por lo tanto en sus `ID`): el
+chunk fusionado lleva **un** encabezado en vez de dos (B-12) y el presupuesto
+cuenta los separadores `\n\n` (B-13). Los chunks que no se fusionan no
+cambian de texto: sus `ID` son los mismos.
 
 ---
 
@@ -505,21 +531,20 @@ los chunks cuyo `Tokens` no viene de un tokenizer real.
 **después** de agregar la palabra (`>=`), así que cada pieza salía con una
 palabra de más; y un token suelto más largo que el presupuesto (una URL, un
 base64) pasaba entero. Ahora el chequeo va antes de agregar y el token
-desmedido se corta por runas (`cutRunes`). Tests: `TestChunkNeverExceedsMaxTokensWithARealisticCounter` y `TestSingleHugeTokenIsCutToFit`.
+desmedido se corta por clusters de grafemas (`cutRunes`). Tests: `TestChunkNeverExceedsMaxTokensWithARealisticCounter` y `TestSingleHugeTokenIsCutToFit`.
 
-⚠️ **Lo que sigue abierto (revisión 2026-11-19):** el arreglo cerró **una** de
-las cuatro vías por las que un chunk puede pasar `MaxTokens`. Siguen abiertas y
-documentadas abajo: **B-11** (el overlap se reinyecta sin volver a contrastarlo
-— verificado con los defaults de producción, 821 tokens con `MaxTokens: 800`),
-**B-12** (el chunk fusionado por `mergeShort` excede el tope y lleva dos
-encabezados), **B-13** (los separadores `\n\n` entre piezas no están en el
-presupuesto) y **B-15** (con `MaxTokens < 20` el encabezado no se descuenta).
-Ver la sección "Revisión 2026-11-19" de este archivo.
+✅ **Las cuatro vías de la revisión 2026-11-19 están cerradas** (2026-11-24):
+**B-11** (el overlap se reinyectaba sin volver a contrastarlo — 821 tokens con
+los defaults de producción), **B-12** (el chunk fusionado excedía el tope y
+llevaba dos encabezados), **B-13** (los separadores `\n\n` no estaban en el
+presupuesto) y **B-15** (con `MaxTokens < 20` el encabezado no se
+descontaba). Ver el resumen de la segunda ola, arriba.
 
 ⚠️ **Limitación que queda:** si el *heading path* (el prefijo) solo ya supera
 `MaxTokens`, el chunk lo supera igual: el presupuesto se calcula como
-`MaxTokens - prefijo` y se pisoña a 20. Cerrarlo exige truncar el contexto del
-heading, que es peor que el desborde. Documentado, no arreglado.
+`MaxTokens - prefijo` y su piso es de **1** token. Cerrarlo exigiría truncar
+el contexto del heading, que es peor que el desborde. Documentado, no
+arreglado.
 **Severidad:** alta · **Archivo:** `chunk.go:131-139` (piso del presupuesto),
 `chunk.go:154` (chequeo), `chunk.go:247` (corte por palabras)
 
