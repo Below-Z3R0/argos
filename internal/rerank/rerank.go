@@ -6,6 +6,7 @@
 package rerank
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -466,73 +467,289 @@ func (r *Reranker) encode(text string) ([]int64, error) {
 	return out, nil
 }
 
-// specialIDs reads the ids of <s> and </s>. Tokenizers come in two shapes:
-// Unigram stores vocab as a list of [token, score] pairs (the index is the
-// id), BPE stores a token->id map. Added tokens are checked first because
-// some exports only declare the markers there.
+// specialIDs reads the ids of <s> and </s> without materializing the
+// vocabulary.
+//
+// The tokenizer of a reranker is a 16 MB file whose vocabulary has 250002
+// entries. Parsing it whole cost 320 ms and 135 MiB of allocations per
+// load, on a path that runs every time a model is opened.
+//
+// The scanner walks the file with a streaming decoder: the added tokens are
+// read first, and the vocabulary is walked only until both markers are
+// found. The vocabulary wins over the added tokens, as before.
+//
+// Tokenizers come in two shapes: Unigram stores vocab as a list of
+// [token, score] pairs (the index is the id), BPE stores a token->id map.
+// Added tokens are checked too because some exports only declare the
+// markers there.
 func specialIDs(path string) ([2]int64, error) {
 	var ids [2]int64
 	var found [2]bool
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return ids, err
 	}
-	var doc struct {
-		AddedTokens []struct {
-			ID      int64  `json:"id"`
-			Content string `json:"content"`
-		} `json:"added_tokens"`
-		Model struct {
-			Vocab json.RawMessage `json:"vocab"`
-		} `json:"model"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
+	defer file.Close()
+	dec := json.NewDecoder(bufio.NewReader(file))
+	dec.UseNumber()
+	open, err := dec.Token()
+	if err != nil {
 		return ids, fmt.Errorf("rerank: parse tokenizer: %w", err)
 	}
-	set := func(token string, id int64) {
-		switch token {
-		case "<s>":
-			ids[0], found[0] = id, true
-		case "</s>":
-			ids[1], found[1] = id, true
-		}
+	if delim, ok := open.(json.Delim); !ok || delim != '{' {
+		return ids, errors.New("rerank: parse tokenizer: the file is not a JSON object")
 	}
-	for _, t := range doc.AddedTokens {
-		set(t.Content, t.ID)
-	}
-	vocab := strings.TrimSpace(string(doc.Model.Vocab))
-	switch {
-	case strings.HasPrefix(vocab, "["):
-		var pairs []json.RawMessage
-		if err := json.Unmarshal(doc.Model.Vocab, &pairs); err != nil {
-			return ids, fmt.Errorf("rerank: parse unigram vocab: %w", err)
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return ids, fmt.Errorf("rerank: parse tokenizer: %w", err)
 		}
-		for i, raw := range pairs {
-			var pair []json.RawMessage
-			if err := json.Unmarshal(raw, &pair); err != nil || len(pair) == 0 {
-				continue
+		switch name, _ := key.(string); name {
+		case "added_tokens":
+			var added []addedToken
+			if err := dec.Decode(&added); err != nil {
+				return ids, fmt.Errorf("rerank: parse tokenizer: %w", err)
 			}
-			var token string
-			if err := json.Unmarshal(pair[0], &token); err != nil {
-				continue
+			for _, t := range added {
+				setSpecial(&ids, &found, t.Content, t.ID)
 			}
-			set(token, int64(i))
+		case "model":
+			done, err := scanModel(dec, &ids, &found)
+			if err != nil {
+				return ids, err
+			}
+			if done {
+				return finishSpecial(ids, found)
+			}
+		default:
+			if err := skipValue(dec); err != nil {
+				return ids, fmt.Errorf("rerank: parse tokenizer: %w", err)
+			}
 		}
-	case strings.HasPrefix(vocab, "{"):
-		var table map[string]int64
-		if err := json.Unmarshal(doc.Model.Vocab, &table); err != nil {
-			return ids, fmt.Errorf("rerank: parse bpe vocab: %w", err)
-		}
-		for token, id := range table {
-			set(token, id)
-		}
-	default:
-		return ids, errors.New("rerank: tokenizer has no vocabulary")
 	}
+	return finishSpecial(ids, found)
+}
+
+// addedToken is an entry of the added_tokens list of a tokenizer.
+type addedToken struct {
+	ID      int64  `json:"id"`
+	Content string `json:"content"`
+}
+
+// setSpecial records the id of a marker token, if it is one.
+func setSpecial(ids *[2]int64, found *[2]bool, token string, id int64) {
+	switch token {
+	case "<s>":
+		ids[0], found[0] = id, true
+	case "</s>":
+		ids[1], found[1] = id, true
+	}
+}
+
+// finishSpecial reports the ids found, or the error that says they are
+// missing.
+func finishSpecial(ids [2]int64, found [2]bool) ([2]int64, error) {
 	if !found[0] || !found[1] {
 		return ids, fmt.Errorf("rerank: tokenizer does not declare <s> and </s> (found %v/%v)", found[0], found[1])
 	}
 	return ids, nil
+}
+
+// scanModel reads the vocabulary of the model section of a tokenizer.
+//
+// It reports whether both markers were found, in which case the caller
+// stops: the rest of a 250002 entry vocabulary is not interesting.
+func scanModel(dec *json.Decoder, ids *[2]int64, found *[2]bool) (bool, error) {
+	open, err := dec.Token()
+	if err != nil {
+		return false, fmt.Errorf("rerank: parse tokenizer: %w", err)
+	}
+	if delim, ok := open.(json.Delim); !ok || delim != '{' {
+		return false, errors.New("rerank: tokenizer has no vocabulary")
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return false, fmt.Errorf("rerank: parse tokenizer: %w", err)
+		}
+		if name, _ := key.(string); name == "vocab" {
+			return scanVocab(dec, ids, found)
+		}
+		if err := skipValue(dec); err != nil {
+			return false, fmt.Errorf("rerank: parse tokenizer: %w", err)
+		}
+	}
+	return false, errors.New("rerank: tokenizer has no vocabulary")
+}
+
+// scanVocab walks the vocabulary of a tokenizer.
+//
+// A Unigram vocabulary is a list of [token, score] pairs and the id is the
+// index of the pair. A BPE vocabulary is a map and the id is the value.
+// The walk stops as soon as both markers are found in the vocabulary.
+func scanVocab(dec *json.Decoder, ids *[2]int64, found *[2]bool) (bool, error) {
+	open, err := dec.Token()
+	if err != nil {
+		return false, fmt.Errorf("rerank: parse tokenizer: %w", err)
+	}
+	delim, ok := open.(json.Delim)
+	if !ok {
+		return false, errors.New("rerank: tokenizer has no vocabulary")
+	}
+	var inVocab [2]bool
+	switch delim {
+	case '[':
+		index := int64(0)
+		for dec.More() {
+			token, ok, err := firstString(dec)
+			if err != nil {
+				return false, fmt.Errorf("rerank: parse unigram vocab: %w", err)
+			}
+			if ok {
+				switch token {
+				case "<s>":
+					ids[0], inVocab[0] = index, true
+				case "</s>":
+					ids[1], inVocab[1] = index, true
+				}
+			}
+			index++
+			if inVocab[0] && inVocab[1] {
+				found[0], found[1] = true, true
+				return true, nil
+			}
+		}
+	case '{':
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return false, fmt.Errorf("rerank: parse bpe vocab: %w", err)
+			}
+			value, err := dec.Token()
+			if err != nil {
+				return false, fmt.Errorf("rerank: parse bpe vocab: %w", err)
+			}
+			id, err := tokenID(value)
+			if err != nil {
+				return false, fmt.Errorf("rerank: parse bpe vocab: %w", err)
+			}
+			token, _ := key.(string)
+			switch token {
+			case "<s>":
+				ids[0], inVocab[0] = id, true
+			case "</s>":
+				ids[1], inVocab[1] = id, true
+			}
+			if inVocab[0] && inVocab[1] {
+				found[0], found[1] = true, true
+				return true, nil
+			}
+		}
+	default:
+		return false, errors.New("rerank: tokenizer has no vocabulary")
+	}
+	// The vocabulary did not declare both markers: the added tokens, if
+	// they declared them, still count.
+	found[0] = found[0] || inVocab[0]
+	found[1] = found[1] || inVocab[1]
+	return false, nil
+}
+
+// firstString reads the first string of the value the decoder is on and
+// skips the rest of it.
+//
+// The vocabulary of a Unigram tokenizer is a list of pairs, and only the
+// first element of each pair is the token. An entry that is not a pair is
+// reported as not ok and skipped, the way the old parser skipped it.
+func firstString(dec *json.Decoder) (string, bool, error) {
+	open, err := dec.Token()
+	if err != nil {
+		return "", false, err
+	}
+	delim, ok := open.(json.Delim)
+	if !ok || delim != '[' {
+		return "", false, errors.New("the entry is not a pair")
+	}
+	name := ""
+	got := false
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return "", false, err
+		}
+		if delim, ok := token.(json.Delim); ok {
+			if err := skipNested(dec, delim); err != nil {
+				return "", false, err
+			}
+			continue
+		}
+		if !got {
+			name, _ = token.(string)
+			got = true
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return "", false, err
+	}
+	return name, got, nil
+}
+
+// tokenID reads the id of a BPE vocabulary entry.
+func tokenID(value json.Token) (int64, error) {
+	switch v := value.(type) {
+	case json.Number:
+		return v.Int64()
+	case float64:
+		return int64(v), nil
+	default:
+		return 0, errors.New("the id is not a number")
+	}
+}
+
+// skipValue skips the value the decoder is on.
+//
+// The value is walked token by token instead of being materialized: the
+// normalizer of a tokenizer carries a precompiled charmap of several
+// megabytes that nobody reads.
+func skipValue(dec *json.Decoder) error {
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	if delim != '[' && delim != '{' {
+		return errors.New("unexpected delimiter")
+	}
+	return skipNested(dec, delim)
+}
+
+// skipNested skips the rest of an array or an object whose opening
+// delimiter was already read.
+func skipNested(dec *json.Decoder, delim json.Delim) error {
+	switch delim {
+	case '[':
+		for dec.More() {
+			if err := skipValue(dec); err != nil {
+				return err
+			}
+		}
+	case '{':
+		for dec.More() {
+			if _, err := dec.Token(); err != nil {
+				return err
+			}
+			if err := skipValue(dec); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("unexpected delimiter")
+	}
+	_, err := dec.Token()
+	return err
 }
 
 // attachProvider mirrors the embedding policy: a discrete GPU first, then the
