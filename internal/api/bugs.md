@@ -50,25 +50,58 @@ para no mandar una segunda línea de estado sobre una respuesta empezada.
 ## BUG-002 — `ErrInvalidRequest` en `/v1/models/load` se traduce a 503 en vez de 400
 
 **Severidad:** MED
-**Archivo:** `server.go:148-150`
-**Estado:** verificado leyendo `internal/service/engine.go:490` y `engine.go:505`
+**Archivo:** `server.go` — `modelAction` + helper `statusForLoad`
+**Estado:** ✅ **arreglado** — `statusForLoad` (`server.go`): un `ErrInvalidRequest`
+puro es **400**; el resto sigue siendo **503**. Test:
+`TestModelLoadInvalidRequestIs400` y `TestModelUnloadInvalidRequestIs400`.
 
-**Qué se rompe.** El handler de `load` no consulta la tabla de errores: cualquier error
-del motor sale como 503. Pero `engine.LoadModel` devuelve
+**Qué se rompía.** El handler de `load` no consultaba la tabla de errores: cualquier
+error del motor salía como 503. Pero `engine.LoadModel` devuelve
 `fmt.Errorf("%w: %v", ErrInvalidRequest, err)` cuando el id no está en el catálogo
-(`engine.go:490`) o cuando la tarea no es embedding ni reranker (`engine.go:505`).
+(`internal/service/engine.go:505`) o cuando la tarea no es embedding ni reranker
+(`engine.go:520`).
 
-O sea: pedir `/v1/models/load` con `{"model":"no-existe"}` es **error del cliente**, y
-sin embargo sale **503 Service Unavailable**, que dice "reintentá".
+O sea: pedir `/v1/models/load` con `{"model":"no-existe"}` es **error del cliente**,
+y sin embargo salía **503 Service Unavailable**, que dice "reintentá".
 
-**Por qué importa.** La tabla de errores es un contrato. La fila `ErrInvalidRequest →
+**Por qué importaba.** La tabla de errores es un contrato. La fila `ErrInvalidRequest →
 400` es la que le dice al cliente "tu pedido está mal, no reintentes". Acá esa fila se
-pierde: un cliente con retry exponencial ante 503 reintenta un id inválido para
-siempre. `UnloadModel` sí usa 400 (`server.go:158`), así que **load y unload no son
-simétricos** para el mismo error.
+perdía: un cliente con retry exponencial ante 503 reintenta un id inválido para
+siempre. `UnloadModel` sí usaba 400, así que **load y unload no eran simétricos**
+para el mismo error.
 
-**Refactor sugerido.** En `modelAction`, aplicar la misma tabla de `search` antes del
-503 por defecto. O al menos: si `errors.Is(err, service.ErrInvalidRequest)` → 400.
+**Arreglo (aplicado).** `statusForLoad` mira el centinela del motor, del lado de
+`api` — no se tocó `internal/service`:
+
+```go
+func statusForLoad(err error) int {
+	if errors.Is(err, service.ErrInvalidRequest) {
+		return http.StatusBadRequest
+	}
+	return http.StatusServiceUnavailable
+}
+```
+
+La precedencia es la misma que la tabla de `search` (`ErrInvalidRequest` primero) y la
+misma que usa el motor: un id que no está en el catálogo vuelve como `ErrInvalidRequest`
+**puro**, sin envolver (`internal/service/engine.go:737` devuelve el error tal cual
+en vez de envolverlo con `ErrModelUnavailable`). Un `ErrModelUnavailable` puro —el
+modelo no está cargado o no entra en RAM— sigue siendo 503.
+
+**Contrato: antes / después.**
+
+| `POST /v1/models/load` | antes | después |
+|---|---|---|
+| `ErrInvalidRequest` (id inexistente, id que no es embedder ni reranker) | **503** | **400** |
+| `ErrModelUnavailable` (no cargado, sin RAM) | 503 | 503 |
+| cualquier otro error | 503 | 503 |
+| `POST /v1/models/unload`, `ErrInvalidRequest` | 400 | 400 (sin cambio) |
+
+**Quién lo ve.** El único cliente de esta ruta es el tool MCP
+(`internal/mcp/daemon/client.go:58`), que devuelve el status y el cuerpo del error
+tal cual (`StatusError`); `argosctl` no la llama. Ningún cliente **ramifica** entre
+400 y 503 acá: los dos son "error", y el texto del error viaja en el cuerpo. El
+cambio real es que el 400 le dice al cliente que reintentar es inútil.
 
 ---
 

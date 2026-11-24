@@ -157,6 +157,25 @@ type modelAction struct {
 	Model string `json:"model"`
 }
 
+// statusForLoad maps an error from a model load to an HTTP status.
+//
+// ErrInvalidRequest means the client asked for something that does not exist
+// (a catalogue id that is not there, or a model that is neither an embedder
+// nor a reranker): 400, "do not retry". Before this mapping EVERY load error
+// answered 503, so a client with exponential backoff retried a bad id forever.
+//
+// The precedence is the same as the search table (ErrInvalidRequest first,
+// then ErrModelUnavailable) and the same the engine uses: a catalogue miss
+// comes back as a pure ErrInvalidRequest, unwrapped
+// (internal/service/engine.go:737). Anything else is the model not being
+// available: 503.
+func statusForLoad(err error) int {
+	if errors.Is(err, service.ErrInvalidRequest) {
+		return http.StatusBadRequest
+	}
+	return http.StatusServiceUnavailable
+}
+
 func (s *Server) load(w http.ResponseWriter, r *http.Request) {
 	s.modelAction(w, r, true)
 }
@@ -190,7 +209,7 @@ func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) 
 			err = s.engine.LoadModel(ctx, req.Model)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			http.Error(w, err.Error(), statusForLoad(err))
 			return
 		}
 	} else {

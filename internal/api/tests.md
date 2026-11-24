@@ -84,6 +84,8 @@ Esta es la parte que no se debe tocar sin revisar `argosctl` y el tool MCP.
 | `TestModelLoadDefaultsToAll` | `{}` y `{"model":""}` → `Load(ctx, "all")`. `{"model":"  "}` → `LoadModel(ctx, "  ")` (no se trimea: BUG-010) |
 | `TestModelLoadSetsFiveMinuteTimeout` | Deadline de ~5 min en el contexto de load (`server.go:139`) |
 | `TestModelLoadErrorIs503` | Error de load → 503 con el mensaje del motor |
+| `TestModelLoadInvalidRequestIs400` | **BUG-002**: `ErrInvalidRequest` en load → **400**, no 503. 6 casos: por kind y por id, el centinela puro y envuelto, la precedencia `ErrInvalidRequest` sobre `ErrModelUnavailable`, y `ErrModelUnavailable` puro → 503 |
+| `TestModelUnloadInvalidRequestIs400` | El caso simétrico: unload ya respondía 400 por el mismo centinela, y sigue así |
 | `TestModelUnloadRoutesToTheRightEngineCall` | `embed`/`rerank`/`all` → `engine.Unload(kind)`; otro id → `engine.UnloadModel(id)`. Respuesta JSON `{"model":..., "loaded":false}` |
 | `TestModelUnloadModelErrorIs400` | Error de `UnloadModel` → 400 con el mensaje |
 | `TestModelRoutesRejectNonPost` | GET en ambas rutas → 405, motor sin tocar |
