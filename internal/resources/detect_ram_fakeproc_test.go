@@ -31,12 +31,17 @@ type fakeProcCase struct {
 
 // fakeProcCases covers the three error branches a normal process cannot
 // reach, plus the happy path and the near-miss field.
+//
+// The error branches expect UnknownRAMMB (-1) and not 0: "I could not
+// measure" is a different fact from "there is not a single byte left"
+// (BUG-08 and BUG-11 are the same hole). Before the fix all of them
+// returned 0 and the caller read that 0 as "unknown, do not block".
 var fakeProcCases = []fakeProcCase{
-	{"missing", "", 0}, // read error -> 0
-	{"nofield", "MemTotal:        2097152 kB\n", 0},                        // no MemAvailable line -> 0
-	{"badvalue", "MemTotal: 2097152 kB\nMemAvailable: notanumber kB\n", 0}, // not a number -> 0
+	{"missing", "", -1}, // read error -> unknown
+	{"nofield", "MemTotal:        2097152 kB\n", -1},                        // no MemAvailable line -> unknown
+	{"badvalue", "MemTotal: 2097152 kB\nMemAvailable: notanumber kB\n", -1}, // not a number -> unknown
 	{"ok", "MemTotal:        2097152 kB\nMemFree:          1048576 kB\nMemAvailable:    1572864 kB\n", 1536},
-	{"wrongfield", "MemTotal:        2097152 kB\nMemAvailableX:   1572864 kB\n", 0}, // exact match only
+	{"wrongfield", "MemTotal:        2097152 kB\nMemAvailableX:   1572864 kB\n", -1}, // exact match only
 }
 
 // TestAvailableRAMMBInFakeProc is the child half of

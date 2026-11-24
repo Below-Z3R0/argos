@@ -829,11 +829,15 @@ func (e *Engine) checkRAM(m registry.Model) error {
 	if m.Specs.RAMMB <= 0 {
 		return nil
 	}
-	available := 0
+	// -1 (resources.UnknownRAMMB) means "could not measure": fail-open, the
+	// load goes through. 0 means the memory is really exhausted, and that
+	// blocks. Reading "unknown" as 0 is what disabled the guard exactly when
+	// the RAM was gone (BUG-11).
+	available := resources.UnknownRAMMB
 	if e.ramAvailable != nil {
 		available = e.ramAvailable()
 	}
-	if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+	if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
 		return fmt.Errorf("%w: RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
 			ErrInsufficientRAM, m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
 	}

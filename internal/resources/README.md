@@ -79,22 +79,37 @@ func AvailableRAMMB() int
 
 Devuelve el **menor** entre la RAM disponible del host (`MemAvailable` de
 `/proc/meminfo`, en MB, truncado `kB / 1024`) y la que queda libre en el
-límite de cgroup, si hay uno. Devuelve **0** cuando la plataforma no lo
-expone.
+límite de cgroup, si hay uno.
+
+El contrato del número es explícito:
+
+| Valor | Significado |
+|---|---|
+| **`-1`** (`resources.UnknownRAMMB`) | **No pude medir**: el archivo no existe, no tiene la línea, el valor no es numérico, o el cgroup no se puede leer. El consumidor **no** bloquea |
+| **`0`** | La memoria está **agotada de verdad** (cgroup lleno, o límite de 0 bytes). El consumidor **bloquea** |
+| **`> 0`** | MB disponibles |
+
+El centinela `-1` existe porque `0` era ambiguo: con el `0` de "no pude leer" y el `0` de "no
+queda nada" sharing el mismo número, el guard resolvía la ambigüedad siempre en la dirección
+que dejaba pasar la carga (**BUG-08**, **BUG-11**).
 
 ### Cómo mide (y sus puntos ciegos)
 
 `detect.go:110-131`:
 
 ```go
-host := memAvailableMB("/proc/meminfo")
+host := memAvailableMB("/proc/meminfo")   // -1 si no se pudo medir
 if limit, used, ok := cgroupMemoryMB(...); ok {
     free := limit - used
-    if free < 0 { free = 0 }
-    if host == 0 || free < host { return free }
+    if free < 0 { free = 0 }              // agotado de verdad, no desconocido
+    if host < 0 || free < host { return free }
 }
 return host
 ```
+
+Si el cgroup tiene límite legible pero su uso (`memory.current`) **no**, la rama del cgroup se
+descarta entera (`cgroupMemoryMB` devuelve `false`) y el número cae al host: el módulo no
+inventa memoria libre (**BUG-13**, arreglado a medias).
 
 Lo que ve y lo que no ve:
 
@@ -103,14 +118,14 @@ Lo que ve y lo que no ve:
 | `MemAvailable` | **estimación** del host: libre + caché reclamable | no es `MemFree`. La caché se cuenta como disponible, pero bajo presión hay que reclamarla: la cifra **sobrestima** lo que una asignación nueva puede obtener sin swap |
 | `/proc/meminfo` | vista del **host** | por sí sola ignoraría los límites de cgroup; el módulo los corrige leyendo `memory.max`/`memory.current` |
 | `memory.max` / `memory.current` (cgroup v2) | el **límite** del cgroup y lo que ya se usa | se leen las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (**BUG-10**) |
-| — | — | el `0` de "cgroup agotado" se confunde con el `0` de "desconocido" y el guard deja pasar la carga (**BUG-11**) |
+| — | — | el `0` de "cgroup agotado" se confundía con el `0` de "desconocido" y el guard dejaba pasar la carga (**BUG-11**, arreglado: el centinela de "no pude medir" es `-1`) |
 | — | — | **no mira swap** (`SwapTotal`/`SwapFree`, ni `memory.swap.max`): el swap no cuenta ni como disponible ni como unusable |
 | — | — | **no mira el RSS del proceso**: no sabe cuánto consume Argos ni cuántos otros procesos hay |
 | — | — | es un **snapshot**: dos cargas concurrentes (embed + rerank) evalúan la misma cifra (**BUG-15**) |
 
-El 0 tiene un significado contractual: **`0` = "desconocido", no "no hay memoria"**. El service lo
-trata como *no bloquear* (`engine.go:805`: `if available > 0 && ...`). Con el cgroup ese 0
-también puede significar "no queda ni un byte" (**BUG-11**).
+El número tiene un significado contractual: **`-1` = "desconocido"**, **`0` = "no hay memoria"**.
+El service trata el `-1` como *no bloquear* (`engine.go:840`: `if available >= 0 && ...`) y el
+`0` como *bloquear*: un cgroup agotado ya no deja pasar la carga (**BUG-11**).
 
 ### El margen
 
@@ -120,8 +135,8 @@ El margen **no vive en este módulo**. Vive en el service:
 // internal/service/engine.go:34
 const ramHeadroomMB = 256
 
-// internal/service/engine.go:805
-if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+// internal/service/engine.go:840
+if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
     return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB", ...)
 }
 ```
@@ -169,7 +184,7 @@ está implementado. Este módulo es el lugar natural donde viviría: es el que y
 - **No lee `/sys/fs/cgroup`** para los threads: eso lo resuelve otro camino.
 - **No es multi-plataforma**: `Detect()` sólo funciona en Linux (`/sys/class/drm`); en macOS o
   Windows devuelve `nil` en silencio, sin error. `AvailableRAMMB()` tampoco funciona fuera de Linux
-  (devuelve 0 = "no bloquear").
+  (devuelve `-1` = `UnknownRAMMB` = "no bloquear").
 
 ---
 
