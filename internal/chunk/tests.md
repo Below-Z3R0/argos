@@ -10,9 +10,10 @@ go vet ./internal/chunk/... && gofmt -l internal/chunk/
 
 | | |
 |---|---|
-| Cobertura antes | **82.4%** (8 tests, 63/81 statements) |
-| Cobertura después | **100.0%** (31 tests, 81/81 statements) |
-| Tests | 31, todos verdes, deterministas, sin red y sin modelo |
+| Cobertura antes (2026-11-17) | **82.4%** (8 tests, 63/81 statements) |
+| Cobertura después de la primera ola | **100.0%** (31 tests, 81/81 statements) |
+| Cobertura después de la segunda ola (2026-11-24) | **95.9%** (40 tests) |
+| Tests | 40, todos verdes, deterministas, sin red y sin modelo |
 | `go vet` | limpio |
 | `gofmt -l internal/chunk/` | sin salida |
 
@@ -25,7 +26,8 @@ dependencias. No hay tokenizer, no hay modelo, no hay red.
 | Archivo | Tests | Qué cubre |
 |---|---|---|
 | `chunk_test.go` | 8 | El camino feliz del módulo: encabezado, límite, overlap, fusión, IDs. |
-| `chunk_edge_test.go` | 23 | Bordes, defaults, unicode, IDs estables y los bugs de `bugs.md`. |
+| `chunk_edge_test.go` | 25 | Bordes, defaults, unicode, IDs estables y los bugs de `bugs.md`. |
+| `chunk_regresion_test.go` | 7 | El presupuesto, el overlap y el corte: B-11 a B-16. |
 
 ---
 
@@ -38,7 +40,7 @@ dependencias. No hay tokenizer, no hay modelo, no hay red.
 | `TestOverlapRepeatsTheTail` | El overlap repite la cola del chunk anterior | 6 párrafos de 10 palabras, `Overlap = 10` | El chunk 2 arranca con el texto del párrafo 1 |
 | `TestIDsAreDeterministic` | Dos corridas dan los mismos IDs y hashes | Mismo documento dos veces | `ID` y `Hash` idénticos chunk a chunk |
 | `TestEmptySectionIsSkipped` | Una sección sin cuerpo no genera chunk | Cuerpo `"  "` | 0 chunks |
-| `TestMergeShortJoinsSmallSections` | `MinTokens` fusiona secciones cortas | 2 secciones de 10 palabras, `MinTokens = 30` | 1 chunk con las dos secciones |
+| `TestMergeShortJoinsSmallSections` | `MinTokens` fusiona secciones cortas | 2 secciones de 10 palabras, `MinTokens = 30` | 1 chunk con los dos cuerpos y **un solo** encabezado (B-12) |
 | `TestMergeNeverExceedsMaxTokens` | La fusión respeta el tope | 6 secciones de 10 palabras, `MinTokens = 30`, `MaxTokens = 40` | `Tokens <= 40` en todos |
 | `TestDuplicateSectionsGetDifferentIDs` | Dos secciones con el mismo cuerpo no comparten punto | Mismo cuerpo en 2 secciones | 2 chunks con `ID` distinto |
 
@@ -72,7 +74,7 @@ del presupuesto y el recorte `budget > MaxTokens`.
 | Test | Qué prueba | Entrada | Salida esperada |
 |---|---|---|---|
 | `TestSplitLongParagraphKeepsEveryWordInOrder` | Al partir por palabras no se pierde ni se reordena texto | 200 palabras sin terminador, `MaxTokens = 60` | ≥4 chunks; las 200 palabras están, en orden, sin repetir ni perder |
-| `TestCharacterization_ChunkCanExceedMaxTokensWithARealisticCounter` | Con un contador no aditivo el chunk se pasa del tope (B-3b) | Contador = nº de runas, `MaxTokens = 60` | El primer chunk tiene **más** de 60 tokens (67) |
+| `TestChunkNeverExceedsMaxTokensWithARealisticCounter` | Con un contador no aditivo el chunk no se pasa del tope (B-3b) | Contador = nº de runas, `MaxTokens = 60` | Ningún chunk pasa los 60 tokens |
 
 ### Unicode multibyte
 
@@ -107,33 +109,57 @@ alguien cambia la fórmula del `ID`, el test falla.
 
 ### Bugs caracterizados
 
-Estos **afirman el comportamiento actual**, no el deseado: cuando alguien
-corrija el bug, el test falla a propósito.
+Después de la segunda ola (2026-11-24) queda **uno** que sigue afirmando el
+comportamiento actual, no el deseado: cuando alguien corrija el bug, el test
+falla a propósito.
 
 | Test | Bug | Qué afirma |
 |---|---|---|
-| `TestCharacterization_AbbreviationsSplitTheSentence` | B-1 | `splitSentences("El Sr. Garcia dijo que si.")` → `["El Sr.", "Garcia dijo que si."]` |
 | `TestCharacterization_CJKWithoutSpacesCountsAsOneToken` | B-2 | 50 runas de CJK = 1 token |
-| `TestCharacterization_LongHeaderCanPushTheChunkOverMaxTokens` | B-3a | Encabezado de 12 palabras y `MaxTokens = 25` → chunk de 32 tokens |
-| `TestCharacterization_ChunkCanExceedMaxTokensWithARealisticCounter` | B-3b | Contador por runas → chunk de 67 tokens con tope de 60 |
-| `TestCharacterization_MergedChunkKeepsTheFirstHeading` | B-6 | El chunk fusionado dice `Heading == "A > S1"` y su texto contiene "A > S2" |
+
+### Tests que se invirtieron (2026-11-24)
+
+Los tests de caracterización que afirmaban el bug viejo se **invirtieron** y
+se renombraron (perdieron el prefijo `TestCharacterization_`): ahora afirman
+el comportamiento correcto. **Ningún test se borró.**
+
+| Test nuevo (invertido) | Bug | Qué afirma ahora |
+|---|---|---|
+| `TestAbbreviationsDoNotSplitTheSentence` | B-1 | `splitSentences("El Sr. Garcia dijo que si.")` → una sola frase |
+| `TestLongHeaderNeverPushesTheChunkOverMaxTokens` | B-3a | Encabezado de 12 palabras y `MaxTokens = 25` → ningún chunk pasa los 25 |
+| `TestMergedChunkHeadingIsTheCommonPath` | B-6 | El chunk fusionado dice `Heading == "A"` y su texto trae los dos cuerpos |
+| `TestMergedChunkFitsTheBudgetWithASingleHeader` | B-12 | El chunk fusionado entra en `MaxTokens` y lleva **un** encabezado |
+| `TestSeparatorsAreBudgeted` | B-13 | Con `MaxTokens = 60` y diez párrafos, ningún chunk pasa los 60 y no se pierde texto |
+| `TestCutRunesKeepsGraphemeClustersIntact` | B-14 | El emoji con ZWJ aparece entero en algún chunk y ninguno queda con ZWJ suelto |
+| `TestSmallMaxTokensStillDiscountsTheHeader` | B-15 | Con `MaxTokens: 10` y encabezado de 2 palabras, el chunk mide 10 |
+| `TestBudgetClampIsUnreachableWithANormalCounter` | B-16 | Con `MaxTokens = 10` y un contador normal, el chunk mide 10 |
+
+Y un test nuevo: `TestCutRunesKeepsTheFlagIntact` (B-14): un par de
+indicadores regionales es una bandera y no se parte por la mitad.
 
 ---
 
 ## Cobertura por función
 
-| Función | Antes | Ahora |
-|---|---|---|
-| `Split` | 77.8% | 100% |
-| `mergeShort` | 92.9% | 100% |
-| `finalize` | 100% | 100% |
-| `header` | 80.0% | 100% |
-| `pack` | 88.0% | 100% |
-| `overlapTail` | 84.6% | 100% |
-| `splitPieces` | 90.9% | 100% |
-| `splitParagraphs` | 100% | 100% |
-| `splitSentences` | 100% | 100% |
-| `splitWords` | **0.0%** | 100% |
+| Función | Antes | Primera ola | Segunda ola |
+|---|---|---|---|
+| `Split` | 77.8% | 100% | 100% |
+| `mergeShort` | 92.9% | 100% | 100% |
+| `finalize` | 100% | 100% | 100% |
+| `header` | 80.0% | 100% | 100% |
+| `pack` | 88.0% | 100% | 94.1% |
+| `overlapTail` | 84.6% | 100% | 100% |
+| `splitPieces` | 90.9% | 100% | 100% |
+| `splitParagraphs` | 100% | 100% | 100% |
+| `splitSentences` | 100% | 100% | 100% |
+| `splitWords` | **0.0%** | 100% | 95.0% |
+| `concat` (nueva) | — | — | 100% |
+| `countChunk` (nueva) | — | — | 100% |
+| `commonPath` | 92.9% | 100% | 88.9% |
+| `isAbbreviation` (nueva) | — | — | 100% |
+| `trailingWord` (nueva) | — | — | 100% |
+| `cutRunes` | 84.6% | 100% | 92.3% |
+| `graphemeClusters` (nueva) | — | — | 87.9% |
 
 Lo que estaba en 0% (`splitWords`) era el único agujero grande: sin un párrafo
 más largo que el límite, el corte por palabras nunca se ejecutaba.
@@ -142,29 +168,30 @@ más largo que el límite, el corte por palabras nunca se ejecutaba.
 
 ## Tests de la revisión de regresión 2026-11-19
 
-Archivo nuevo: **`chunk_regresion_test.go`**. Seis tests, todos de
-caracterización (`TestCharacterization_`): **afirman el comportamiento actual**
-de los bugs B-11 a B-16 de `bugs.md`, así que van a fallar a propósito cuando
-alguien los arregle. Ningún test existente se modificó.
+Archivo: **`chunk_regresion_test.go`**. Empezó con seis tests de
+caracterización (`TestCharacterization_`) que afirmaban el comportamiento
+actual de los bugs B-11 a B-16. Con la segunda ola (2026-11-24) todos se
+invirtieron: ahora afirman el comportamiento correcto, y el archivo tiene 7
+tests.
 
 | Test | Qué afirma | Bug |
 |---|---|---|
-| `TestCharacterization_OverlapPushesChunkOverMaxTokens` | Con `MaxTokens: 100, Overlap: 40`, el segundo chunk mide **121** tokens | B-11 |
-| `TestCharacterization_OverlapPushesChunkOverMaxTokensWithProdDefaults` | Con los defaults de producción (800/500/120), el segundo chunk mide **821** tokens | B-11 |
-| `TestCharacterization_MergedChunkExceedsMaxTokens` | El chunk fusionado mide **102** tokens con `MaxTokens: 100` y lleva **dos** encabezados | B-12 |
-| `TestCharacterization_SeparatorsAreNotBudgeted` | Con `MaxTokens: 60` y diez párrafos, el primer chunk mide **67** tokens | B-13 |
-| `TestCharacterization_CutRunesSplitsGraphemeCluster` | El corte deja un **ZWJ colgando** y el emoji original no aparece en ningún chunk | B-14 |
-| `TestCharacterization_SmallMaxTokensIgnoresTheHeader` | Con `MaxTokens: 10` y encabezado de 2 palabras, el chunk mide **12** tokens | B-15 |
-| `TestCharacterization_BudgetClampIsReachableWithANormalCounter` | Con `MaxTokens: 10` y un contador normal, el chunk mide **11** tokens: la rama `budget > MaxTokens` se ejecuta siempre | B-16 |
+| `TestOverlapNeverPushesTheChunkOverMaxTokens` | Con `MaxTokens: 100, Overlap: 40`, ningún chunk pasa los 100 | B-11 |
+| `TestOverlapNeverPushesTheChunkOverMaxTokensWithProdDefaults` | Con los defaults de producción (800/500/120), ningún chunk pasa los 800 | B-11 |
+| `TestMergedChunkFitsTheBudgetWithASingleHeader` | El chunk fusionado entra en `MaxTokens` y lleva **un** encabezado | B-12 |
+| `TestSeparatorsAreBudgeted` | Con `MaxTokens: 60` y diez párrafos, ningún chunk pasa los 60 | B-13 |
+| `TestCutRunesKeepsGraphemeClustersIntact` | El emoji con ZWJ no se parte y no queda ZWJ suelto | B-14 |
+| `TestSmallMaxTokensStillDiscountsTheHeader` | Con `MaxTokens: 10` y encabezado de 2 palabras, el chunk mide 10 | B-15 |
+| `TestBudgetClampIsUnreachableWithANormalCounter` | Con `MaxTokens = 10` y un contador normal, el chunk mide 10 | B-16 |
 
-Los seis pasan hoy (`go test ./internal/chunk/... -count=1` → `ok`).
+Los siete pasan hoy (`go test ./internal/chunk/... -count=1` → `ok`).
 
 **Lo que estos tests NO cubren:** el desborde real depende del `Counter` que
 inyecte el indexador. Con el conteo de palabras de los tests, el separador
-`\n\n` no cuesta nada (B-13 no se ve) y el overlap sí (B-11 sí se ve). Con un
-tokenizer BPE real, B-13 y B-12 crecen. Los tests usan contadores sintéticos
-(runas) para hacer el efecto visible y determinista, no el tokenizer del
-modelo: eso es de `internal/embed`.
+`\n\n` no cuesta nada (B-13 no se ve con ese contador: el test de B-13 usa uno
+de runas) y el overlap sí. Con un tokenizer BPE real, B-13 y B-12 crecen. Los
+tests usan contadores sintéticos (runas) para hacer el efecto visible y
+determinista, no el tokenizer del modelo: eso es de `internal/embed`.
 
 ---
 
