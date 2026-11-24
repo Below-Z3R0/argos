@@ -308,7 +308,12 @@ func (s *Store) SearchHybrid(ctx context.Context, collection string, dense []flo
 		Query:       qdrant.NewQueryFusion(qdrant.Fusion_RRF),
 		Limit:       ptr(uint64(limit)),
 		WithPayload: qdrant.NewWithPayload(true),
-		Filter:      flt,
+		// The filter goes in the three places on purpose: Qdrant applies the
+		// filter of the fusion query BEFORE the fusion, so it does not
+		// filter the fused result. The prefetches carry it so each leg
+		// retrieves only what matches. Removing one of the three changes
+		// the result, so all three stay.
+		Filter: flt,
 	}
 	res, err := s.client.Query(ctx, req)
 	if err != nil {
