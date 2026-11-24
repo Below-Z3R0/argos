@@ -10,10 +10,11 @@ go test ./internal/rerank/ -cover -count=1
 | | |
 |---|---|
 | Cobertura antes | **14.3%** (solo `special_ids_test.go` y un test que skipeaba) |
-| Cobertura después | **79.3%** |
-| Tests | 4 preexistentes + 16 nuevos |
+| Cobertura después | **79.3%** (tras la tanda MED/LOW) |
+| Tests | 4 preexistentes + 16 nuevos (2026-11-17) |
+| Tests de la tanda MED/LOW | +21 nuevos |
 | Pasan | todos |
-| Skipean | 3 (por diseño, explicados abajo) |
+| Skipean | 2 (por diseño, explicados abajo) |
 
 ## La decisión del stub: el binario va commiteado
 
@@ -84,9 +85,11 @@ idénticos dan el mismo logit.
 | generador | `testdata/generate_stub_model.py` |
 
 `testdata/stub_reranker_2col.onnx` (374 bytes) es el mismo stub pero con
-**dos columnas** de salida. Existe para exponer BUG-1: el módulo lee el
-buffer de logits como `data[i*1]`, que con `[batch, 2]` se lleva el valor
-equivocado. Generador: `testdata/generate_stub_model_2col.py`.
+**dos columnas** de salida. Existe para exponer BUG-1: el módulo leía el
+buffer de logits como `data[i*1]`, que con `[batch, 2]` se llevaba el valor
+equivocado (la segunda columna de la fila anterior). Ahora `runBatch`
+calcula el ancho real de la fila y lee `data[i*width]`.
+Generador: `testdata/generate_stub_model_2col.py`.
 
 ## Qué prueba cada test
 
@@ -117,7 +120,68 @@ lotes. No tocan el modelo de 570 MB.
 | `TestQwen3PairTemplate` | El par qwen3 arranca con el prompt ChatML exacto (system + instruct + query + `<Document>:`) y **termina** con el sufijo del assistant, token por token. El sufijo no se puede cortar: cortarlo cambia la cabeza de score. |
 | `TestQwen3TruncatesDocumentNotSuffix` | Con `PairTokens: 96` y un documento de 200 palabras, el documento es lo que se recorta y el sufijo sigue intacto al final. |
 | `TestQwen3ScoreIsDeterministic` | Dos corridas del mismo input dan los mismos scores y todos están en `[0, 1]`. |
-| `TestStubTwoColumnLogits` | Con un modelo de **dos columnas** de salida, cada fila tiene que llevar su propio logit. **Skipea** mientras BUG-1 esté abierto, con el detalle de la fila equivocada en el mensaje. Cuando se arregle `runBatch`, el mismo test pasa. |
+| `TestStubTwoColumnLogits` | Con un modelo de **dos columnas** de salida, cada fila tiene que llevar su propio logit. |''')
+
+t = t.replace(### `logits_test.go` — la forma del tensor de salida (tanda MED/LOW)
+
+| Test | Qué prueba |
+|---|---|
+| `TestLogitWidthOneColumn` | La forma `[batch, 1]` (la del catálogo) da un ancho de 1. |
+| `TestLogitWidthTwoColumns` | La forma `[batch, 2]` da un ancho de 2: el ancho real, no el que se suponía. |
+| `TestLogitWidthRejectsUnknownWidth` | Una fila de tres columnas no es una cabeza de score que el módulo sepa leer: error en vez de adivinar. |
+| `TestLogitWidthRejectsShapeMismatch` | Cuando la forma que reportó el runtime no coincide con el buffer, error: el módulo no sabe qué fila es cuál. |
+| `TestLogitWidthRejectsRaggedBuffer` | Un buffer que no es múltiplo del número de pares significa que falta una fila: error. |
+| `TestLogitWidthRejectsEmptyBatch` | Un lote vacío no divide por cero: error. |
+
+### `pair_budget_test.go` — el presupuesto de tokens del par (tanda MED/LOW)
+
+| Test | Qué prueba |
+|---|---|
+| `TestXlmrPairNeverExceedsTheWindow` | Con una query de 400 palabras y una ventana de 64 tokens, **el par no la excede**. Es la garantía de BUG-5. |
+| `TestXlmrQueryIsTruncatedToLeaveRoomForThePassage` | Cuando la query no entra, **la query es la que se recorta** (no llega ni la mitad de la ventana) y el pasaje sigue llegando con tokens. |
+| `TestXlmrShortQueryKeepsTheWholePassage` | Con una query corta, el pasaje entra entero: el recorte no toca lo que no hace falta. |
+| `TestQwen3PairNeverExceedsTheWindow` | La misma garantía en la plantilla ChatML, donde la query vive dentro del prompt. |
+| `TestQwen3KeepsTheSuffixWhenTheQueryIsTruncated` | Al recortar la query del prompt, **el sufijo del assistant sigue intacto**: cortarlo cambia la cabeza de score. |
+
+### `defaults_test.go` — los defaults del módulo (tanda MED/LOW)
+
+| Test | Qué prueba |
+|---|---|
+| `TestApplyDefaultsUsesTheCatalogueWindow` | Sin opciones, la ventana es la del catálogo (8192) y `PairTokens` sigue a `MaxTokens`. **BUG-4.** |
+| `TestApplyDefaultsKeepsAnExplicitPairBudget` | Un `PairTokens` explícito se respeta: el caller puede pedir un par más chico. |
+
+### `catalog_window_test.go` — la ventana contra el catálogo real (tanda MED/LOW)
+
+| Test | Qué prueba |
+|---|---|
+| `TestDefaultWindowMatchesTheCatalog` | La constante `defaultWindow` es la que declara `internal/registry` para cada reranker. Si un modelo cambia su `max_tokens`, el test lo dice en vez de que el módulo trunque en silencio. |
+
+### `library_test.go` — el runtime de ONNX (tanda MED/LOW)
+
+| Test | Qué prueba |
+|---|---|
+| `TestResolveLibraryPrefersTheBundledRuntime` | Sin ruta explícita, se usa la copia que Argos trae bajo su home, no la del sistema (que puede ser más vieja que el API que pide el binding). **BUG-3.** |
+| `TestResolveLibraryKeepsTheExplicitPath` | Una ruta explícita siempre gana. |
+| `TestResolveLibraryFallsBackToTheSystemPath` | Sin nada empaquetado, el último recurso es la del sistema. |
+| `TestResolveLibraryHonorsTheEnvOverride` | `ARGOS_ORT_LIB` fija el runtime para quien pregunte. |
+
+### `lifecycle_test.go` — la vida del tokenizer (tanda MED/LOW)
+
+| Test | Qué prueba |
+|---|---|
+| `TestNewReleasesTheTokenizerWhenTheSessionFails` | Un modelo que no abre **no deja el tokenizer vivo**: se libera exactamente una vez. **BUG-7.** |
+| `TestNewKeepsTheTokenizerOfAWorkingModel` | El tokenizer de un modelo que sí abre queda en el reranker: la ruta de error no lo toca. |
+| `TestCloseIsIdempotent` | `Close` dos veces libera el tokenizer **una sola vez**. **BUG-8.** |
+| `TestCloseReportsTheErrorOfTheRelease` | El error de la liberación se devuelve, no se traga. |
+
+### `special_ids_scan_test.go` — el escaneo del tokenizador (tanda MED/LOW)
+
+| Test | Qué prueba |
+|---|---|
+| `TestSpecialIDsOnALargeTokenizer` | El escaneo encuentra los ids en un tokenizador con vocabulario grande, y gana el vocabulario sobre los added tokens. **BUG-6.** |
+| `TestSpecialIDsDoesNotMaterializeTheVocabulary` | Un vocabulario 20 veces más grande **no** significa 20 veces más memoria: el escaneo no materializa el vocabulario. |
+
+### `rerank_test.go` — preexistente, sin cambios
 
 ### `special_ids_test.go` — preexistente, sin cambios
 
@@ -140,7 +204,6 @@ lotes. No tocan el modelo de 570 MB.
 |---|---|
 | `TestScoresRelevantHigher` | Requiere el modelo real de 570 MB instalado. Se corre con `ARGOS_RERANKER_DIR` apuntando al directorio del modelo. Es el único test que valida la **semántica** (que un gato puntúe más que un índice bursátil); todo lo demás es plumbing. |
 | `TestStubModelMatchesGenerator` | Requiere `python3` con el paquete `onnx`, que no está instalado en esta máquina. |
-| `TestStubTwoColumnLogits` | Es un bug abierto (BUG-1). El skip lleva el detalle de la fila equivocada. Cuando se arregle, el test pasa. |
 
 Además, **todos** los tests que abren una sesión ONNX skipean si no se
 encuentra un runtime usable. `ortLibrary()` busca, en orden:
@@ -174,6 +237,11 @@ El runtime es un singleton por proceso: la resolución se cachea con un
   haría, pero acá skipea por falta del paquete `onnx`. Con `onnx` instalado se
   puede agregar la comparación de sha256 entre el binario commiteado y el
   regenerado.
+- **La semántica del presupuesto de tokens.** Los tests de `pair_budget_test.go`
+  verifican que el par entre en la ventana y que el reparto sea el esperado,
+  pero no miden **si el reparto es el bueno**. Eso solo se sabe con el modelo
+  real: puntuar el mismo passage con la ventana de 384 y con la de 8192 y
+  comparar el ordering.
 - **El camino de error de `New` con un modelo que existe pero es inválido**
   (no un path inexistente, sino un archivo que no es un modelo ONNX). El error
   de ORT en ese caso no se verificó.

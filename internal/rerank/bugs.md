@@ -12,6 +12,13 @@ Fecha de verificación: 2026-11-17. Entorno: ORT 1.31, Go 1.27.3, modelo real
 
 ## BUG-1 — `runBatch` lee el buffer de logits como si tuviera una sola columna
 
+**Estado:** ✅ **arreglado** — `fix(rerank): los logits se leen por fila, no como una
+columna`. `runBatch` calcula el ancho de la fila (`logitWidth`) y toma
+`data[i*width]`: el primer elemento de la fila del par `i`. Antes leía
+`data[i*1]`, que con un tensor `[batch, 2]` daba la **segunda columna de la fila
+anterior**. Cubierto por `TestStubTwoColumnLogits` (que ya no skipea: skipeaba
+mientras el bug estaba abierto) y por `TestLogitWidth*` en `logits_test.go`.
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:288`
 
@@ -21,43 +28,48 @@ out[i] = float32(1 / (1 + math.Exp(-float64(data[i*1]))))
 
 `data` es el buffer plano del tensor `logits`. La forma real que emite el
 modelo del catálogo (`bge-reranker-v2-m3-int8`) es `[batch_size, 1]`, así que
-`data[i*1]` coincide con `data[i]` y el resultado es correcto **por suerte**,
+`data[i*1]` coincide con `data[i]` y el resultado era correcto **por suerte**,
 no por construcción.
 
-El bug aparece en cuanto el tensor tiene más de una columna por fila: la
-expresión `i*1` no multiplica por el ancho de la fila, así que con `[batch, 2]`
-lee `data[0]` para la fila 0 y `data[1]` para la fila 1, que es la **segunda
+El bug aparecía en cuanto el tensor tenía más de una columna por fila: la
+expresión `i*1` no multiplicaba por el ancho de la fila, así que con `[batch, 2]`
+leía `data[0]` para la fila 0 y `data[1]` para la fila 1, que es la **segunda
 columna de la fila 0**.
 
 **Verificado** con `testdata/stub_reranker_2col.onnx` (374 bytes, generado por
 `testdata/generate_stub_model_2col.py`), que emite `[batch, 2]` duplicando la
-suma de la fila:
+suma de la fila. Antes del arreglo (test en rojo):
 
 ```
 passage "cafe":  score 0.99999386, want 0.99999917
 passage "perro": score 0.99999917, want 0.99999774
 ```
 
-La fila 1 se lleva el valor de la columna 2 de la fila 0 y la fila 2 el de la
-columna 1 de la fila 1. **Los scores quedan corridos una fila**: el resultado
-es un rerank con la fila equivocada, sin error ni warning.
+La fila 1 se llevaba el valor de la columna 2 de la fila 0 y la fila 2 el de la
+columna 1 de la fila 1. **Los scores quedaban corridos una fila**: el resultado
+era un rerank con la fila equivocada, sin error ni warning.
 
-**Por qué importa:** hoy no dispara porque los dos modelos del catálogo
+**Por qué importa:** hoy no disparaba porque los dos modelos del catálogo
 exportan `[batch, 1]`. Pero la sesión se abre con
 `ort.NewDynamicAdvancedSession(..., []string{"logits"}, ...)`, que no valida
-la forma, y el chequeo `if len(data) < rows` (línea 283) solo verifica que
-haya suficientes valores, no que la forma sea la correcta. Cualquier export
+la forma, y el chequeo `if len(data) < rows` (línea 283) solo verificaba que
+hubiera suficientes valores, no que la forma fuera la correcta. Cualquier export
 futuro con cabeza de dos clases —el caso normal de un clasificador
-yes/no— entra por la puerta y rerankea con valores corrida.
+yes/no— entraba por la puerta y rerankeaba con valores corrida.
 
-**Test:** `TestStubTwoColumnLogits` (en `qwen3_test.go`) skipea mientras el
-bug esté abierto, con el detalle de la fila equivocada en el mensaje. Cuando
-se arregle, el mismo test pasa y deja de ser un skip.
+**Arreglo:** `runBatch` ahora calcula el ancho real de la fila con
+`logitWidth(logits.GetShape(), len(data), rows)` y lee `data[i*width]`. La
+función además **rechaza con un error claro** lo que no sabe leer:
 
-**Arreglo:** multiplicar por el ancho real de la fila, que se puede leer del
-tensor: `data[i*width]`, con `width = len(data) / rows`. Y validar que
-`len(data) % rows == 0` y que la forma del tensor sea `[rows, 1]` o
-`[rows, 2]`, rechazando el resto con un error claro.
+| Situación | Error |
+|---|---|
+| el buffer no es múltiplo del número de pares | `rerank: output has N values for M pairs` |
+| la forma que reportó el runtime no coincide con el buffer | `rerank: logits shape [..] does not match N values for M pairs` |
+| la fila tiene más de dos columnas | `rerank: unsupported logits width 3: the model must emit one or two columns` |
+| el lote está vacío | `rerank: no pairs to score` |
+
+La forma del tensor se lee del tensor (`GetShape()`), no de una constante: así
+el chequeo aguanta un export cuya cabeza cambie de columnas.
 
 ---
 
@@ -133,6 +145,13 @@ inicialice una vez y devuelva la ruta usada.
 
 ## BUG-3 — El módulo no usa el discovery del runtime: cae al del sistema, que puede ser viejo
 
+**Estado:** ✅ **arreglado** — `fix(rerank): el runtime se resuelve con el discovery del
+proyecto`. `New` llama a `resolveLibrary(opts.LibraryPath)`: una ruta explícita gana; si
+no, usa `runtime.DiscoverRuntime(config.Home())`, que prefiere la copia que Argos trae
+bajo `<home>/runtime` sobre el paquete del sistema. El error de inicialización ahora
+**nombra la librería** que se intentó cargar. Cubierto por `TestResolveLibrary*` en
+`library_test.go`.
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:78-84`
 
@@ -179,12 +198,29 @@ error confuso ("Error setting ORT API base: 2") en vez de "el runtime del
 sistema es viejo, instalá el de Argos". El error no dice nada del origen real
 del problema.
 
-**Arreglo:** que `internal/rerank` use `embed.DiscoverRuntime` (o el helper
-compartido que proponga el arreglo de BUG-2) en vez de la ruta fija.
+**Arreglo:** `resolveLibrary` (en `internal/rerank/rerank.go`) delega en
+`internal/runtime.DiscoverRuntime`, el helper compartido que `internal/embed`
+ya usa. El módulo **no importa `internal/embed`**: `internal/embed` importa a
+`internal/rerank` en su test de inicialización, así que importarlo desde acá
+sería un ciclo.
+
+El mensaje de error ahora incluye la librería:
+
+```
+rerank: onnxruntime /usr/lib/libonnxruntime.so: Platform-specific initialization failed: ...
+```
 
 ---
 
 ## BUG-4 — `PairTokens` default 384 recorta el pasaje a un cuarto de lo que el modelo aguanta
+
+**Estado:** ✅ **arreglado** — `fix(rerank): el presupuesto del par sale de la ventana
+del catálogo`. El default de `PairTokens` ya no es 384: `applyDefaults` deja
+`PairTokens` en `MaxTokens`, y `MaxTokens` default es 8192, la ventana que
+declara el catálogo para los dos rerankers. Con el chunking por default (800
+tokens por chunk) el pasaje **deja de truncarse**. Cubierto por
+`TestApplyDefaults*` y `TestDefaultWindowMatchesTheCatalog` (que ata la
+constante al catálogo real).
 
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:59-61` y `internal/rerank/rerank.go:175-181`
@@ -223,7 +259,7 @@ mayoría de los chunks pierde más de la mitad antes de puntuar.
 importa. Recortar la mitad del pasaje significa puntuar contra un texto que
 el usuario no escribió, y el orden que sale es peor que el que daría el
 modelo entero. El costo de subirlo es tiempo de inferencia (que es lineal en
-los tokens), pero el default actual no es "el más barato que funciona": es
+los tokens), pero el default anterior no es "el más barato que funciona": es
 "el más barato que nadie midió".
 
 Ojo con el otro extremo: `limit = min(PairTokens, MaxTokens)` y
@@ -234,27 +270,38 @@ sale de 15 tokens; con una query de 500 palabras el par sale de **505**,
 porque el recorte es solo del lado del pasaje y la query no se recorta nunca.
 Ver `TestStubTruncatesPassageToWindow`, que mide el recorte real.
 
-**Arreglo:** que el default de `PairTokens` salga del modelo (8192 en el
-catálogo) o que el catálogo sea la fuente; y que la query también se recorte
-cuando no entra (BUG-5).
+**Arreglo:** `applyDefaults` (en `internal/rerank/rerank.go`) pone
+`MaxTokens = 8192` (la constante `defaultWindow`) y `PairTokens = MaxTokens`
+cuando el caller no dice nada. La constante está atada al catálogo real por
+`TestDefaultWindowMatchesTheCatalog`, que lee `internal/registry` y falla si
+un reranker cambia su `max_tokens`: el catálogo es la fuente y el test lo
+hace notar.
+
+El recorte del pasaje se conserva, pero ahora contra la ventana real: un
+chunk de 800 tokens entra entero.
 
 ---
 
 ## BUG-5 — La query no se recorta nunca: un par puede exceder la ventana
 
+**Estado:** ✅ **arreglado** — con BUG-4, `fix(rerank): el presupuesto del par sale de
+la ventana del catálogo`. `buildPair` recorta **las dos** claves del par y
+garantiza que el par completo entre en la ventana; `buildQwenPair` hace lo
+mismo rebuilding el prompt. Cubierto por `TestXlmrPairNeverExceedsTheWindow`,
+`TestXlmrQueryIsTruncatedToLeaveRoomForThePassage`,
+`TestQwen3PairNeverExceedsTheWindow` y
+`TestQwen3KeepsTheSuffixWhenTheQueryIsTruncated`.
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:159-189` (`buildPair`) y `internal/rerank/rerank.go:209-243` (`buildQwenPair`)
 
-El presupuesto se reparte entre query y pasaje, pero **solo el pasaje se
-recorta**:
+El presupuesto se repartía entre query y pasaje, pero **solo el pasaje se
+recortaba**:
 
 ```go
 budget := limit - len(q) - 4
 if budget < 16 {
     budget = 16
-}
-if len(p) > budget {
-    p = p[:budget]
 }
 ```
 
@@ -278,7 +325,7 @@ query, y el `if budget < 16` salva el caso de "no entra" letting al par
 quedar largo.
 
 **Por qué importa:** el modelo tiene 8192 posiciones, así que un par de 505
-tokens no lo rompe hoy. Pero el par puede llegar a thousands de tokens si la
+tokens no lo rompe hoy. Pero el par puede llegar a miles de tokens si la
 query es larga, y ahí el modelo **sí** revienta (position embedding fuera de
 rango). Una query de 9000 palabras genera un par de ~9000 tokens contra un
 modelo que tiene 8192. Con el `PairTokens` default tampoco hay red de
@@ -290,13 +337,33 @@ Verificado contra el modelo real: una query de 400 palabras y un pasaje de
 y la query de 400 entra), scores `0.0011584647` y `0.0037356562`. El
 problema aparece cuando la query sola excede la ventana.
 
-**Arreglo:** recortar la query también, por el lado del principio (o del
-final), y calcular el presupuesto como `limit - 4 - len(query_recortada)`;
-alternativamente, truncar el par completo al final.
+**Arreglo:** el par se recorta **de las dos lados**, con una regla que se
+puede escribir en una línea:
+
+- la query nunca toma más de la mitad de la ventana (`buildPair`), así que
+  una query desmedida no deja al pasaje sin nada que puntuar;
+- el pasaje se recorta al resto;
+- el par completo queda dentro de la ventana, siempre.
+
+En el formato qwen3 la query es parte del prompt (`pre`), así que no se puede
+recortar sin reconstruirlo: `buildQwenPair` recorta la query por **palabras**
+(`shorterQuery`, con búsqueda binaria sobre el prefijo más largo que entra) y
+vuelve a armar el prompt. El sufijo del assistant nunca se toca: cortarlo
+cambia la cabeza de score.
 
 ---
 
 ## BUG-6 — `specialIDs` parsea el tokenizer entero para leer dos ids
+
+**Estado:** ✅ **arreglado** — `fix(rerank): el tokenizador se escanea sin materializar el
+vocabulario`. `specialIDs` ahora recorre el archivo con un decoder de streaming:
+los `added_tokens` se leen primero y el vocabulario se camina **solo hasta
+encontrar los dos markers**, que en el tokenizer real están en los índices 0 y
+2. Sobre el tokenizer real de `bge-reranker-v2-m3-int8` (16 MB): **982 µs y
+1.3 MiB** de asignaciones, contra los 320 ms y 135 MiB que documentaba esta
+misma entrada. Los ids siguen siendo los mismos (`[0 2]`). Cubierto por
+`TestSpecialIDsOnALargeTokenizer` y
+`TestSpecialIDsDoesNotMaterializeTheVocabulary`.
 
 **Severidad:** LOW
 **Archivo:** `internal/rerank/rerank.go:309-372`
@@ -319,14 +386,33 @@ consulta (que es lo que pasa con el modelo no cacheado), son 135 MiB de
 basura por carga. No es un bug de correctitud —el resultado es correcto—,
 es un costo que se paga en el camino caliente.
 
-**Arreglo:** buscar `<s>` y `</s>` con un scanner sobre el JSON en vez de
-materializar el vocabulario entero, o leerlos del tokenizer ya cargado (la
-libreria de Rust sabe los ids: `tokenizers.VocabSize` y los ids de los
-added tokens).
+**Arreglo:** recorrer el archivo con `json.Decoder` en modo streaming:
+
+- los `added_tokens` se leen primero (son una lista corta);
+- el `vocab` se camina entrada por entrada y el recorrido **termina en
+  cuanto aparecen los dos markers**: en el tokenizer real son los índices 0 y
+  2, así que de 250002 entradas se leen tres;
+- el resto del archivo (el `normalizer` con su charmap de varios megabytes,
+  el `pre_tokenizer`, el `decoder`) se salta token por token, sin
+  materializarlo;
+- la precedencia no cambia: **el vocabulario gana sobre los added tokens**,
+  como antes.
+
+La librería de Rust que carga el tokenizer no expone los ids de los tokens
+added (`tokenizers.Tokenizer` solo ofrece `VocabSize`, `Encode` y `Decode`),
+así que el escaneo del JSON es la vía.
 
 ---
 
 ## BUG-7 — `New` no libera el tokenizer si la sesión falla
+
+**Estado:** ✅ **arreglado** — `fix(rerank): el tokenizer se libera cuando el modelo no
+abre`. `New` marca el tokenizer como suyo desde el momento en que lo carga y
+lo libera en el camino de error (`defer` con el flag `opened`). El campo
+`tok` pasó a ser una interfaz mínima (`tokenizer`) para que el test pueda
+poner un fake que cuenta las liberaciones. Cubierto por
+`TestNewReleasesTheTokenizerWhenTheSessionFails` y
+`TestNewKeepsTheTokenizerOfAWorkingModel`.
 
 **Severidad:** LOW
 **Archivo:** `internal/rerank/rerank.go:73-112`
@@ -354,12 +440,26 @@ limpian a medias.
 instrumentar el allocator de Rust). **No verificado en ejecución**: queda
 como lectura de código.
 
-**Arreglo:** `defer tok.Close()` apenas se carga, con un flag para no
-cerrarlo dos veces en el camino feliz.
+**Arreglo:** un `defer` con un flag `opened` apenas se carga el tokenizer:
+en el camino feliz el flag queda en `true` y el `defer` no hace nada; en
+cualquier error el tokenizer se libera.
+
+El campo `tok` pasó de `*tokenizers.Tokenizer` a una interfaz con los dos
+métodos que el módulo usa (`EncodeWithOptionsErr` y `Close`). La firma
+pública de `New` no cambia: es un cambio interno que además permite
+verificar la liberación con un fake.
 
 ---
 
 ## BUG-8 — `Close` no es idempotente: el segundo llamado puede liberar dos veces
+
+**Estado:** ✅ **arreglado** — con BUG-7, `fix(rerank): el tokenizer se libera cuando
+el modelo no abre`. `Close` libera la sesión y el tokenizer **una sola vez**:
+después de liberar, `session` y `tok` quedan en `nil`, así que el segundo
+llamado no hace nada y devuelve `nil`. El error de la liberación ya no se
+traga: se devuelve. Un `Score` después de un `Close` da un error claro
+("the reranker is closed") en vez de llegar a una sesión liberada. Cubierto
+por `TestCloseIsIdempotent` y `TestCloseReportsTheErrorOfTheRelease`.
 
 **Severidad:** LOW
 **Archivo:** `internal/rerank/rerank.go:121-124`
@@ -383,8 +483,15 @@ que las dos librerías tengan guards para no hacer doble free. No es un bug
 verificado: **no verificado en ejecución**, queda como lectura de código, y
 las guardas de ambas librerías existen.
 
-**Arreglo:** poner `r.session = nil` y `r.tok = nil` después de liberar, para
-que el estado refleje que el objeto ya no sirve.
+**Arreglo:** `Close` libera la sesión y el tokenizer y deja los dos en
+`nil`. El segundo llamado ve que no hay nada que liberar y devuelve `nil`.
+El estado del objeto dice que ya no sirve, y `runBatch` y `encode` lo
+comprueban: un `Score` posterior al `Close` devuelve un error en vez de
+usar una sesión liberada.
+
+El `defer so.Destroy()` y el `defer` del tokenizer liberan cosas de
+distinto: el primero las opciones de la sesión (que son de ORT) y el segundo
+el tokenizer (que es de Rust).
 
 ---
 
