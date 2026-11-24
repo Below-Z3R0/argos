@@ -410,6 +410,9 @@ func TestWithinUsesPathSeparator(t *testing.T) {
 		{"/a/b", "/a/b/c", false},
 		{"/a", "", false},
 		{"", "/a", false},
+		{"/a", "/", true},
+		{"/", "/", true},
+		{"/", "/a", false},
 	}
 	for _, c := range cases {
 		if got := within(c.child, c.parent); got != c.want {

@@ -178,9 +178,9 @@ func TestEmptySourceInAMetaBlocksNothing(t *testing.T) {
 	}
 }
 
-// within(child, "/") es false para "/a": una base con source "/" no se
-// superpone con una base "/a", aunque "/" la contiene.
-func TestRootSourceDoesNotOverlapWithSubdir(t *testing.T) {
+// within(child, "/") ya no es false para "/a": una base con source "/" se
+// superpone con una base "/a", porque "/" la contiene.
+func TestRootSourceOverlapsWithSubdir(t *testing.T) {
 	tmp := t.TempDir()
 	m := New(filepath.Join(tmp, "dbs"))
 	if _, err := m.Create(Meta{Name: "root", Source: "/"}); err != nil {
@@ -190,8 +190,8 @@ func TestRootSourceDoesNotOverlapWithSubdir(t *testing.T) {
 	if err := os.MkdirAll(corpus, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Create(Meta{Name: "sub", Source: corpus}); err != nil {
-		t.Fatalf("Create was rejected: the overlap with source %q is not detected", "/")
+	if _, err := m.Create(Meta{Name: "sub", Source: corpus}); err == nil {
+		t.Fatalf("Create was accepted: the overlap with source %q is not detected", "/")
 	}
 }
 
