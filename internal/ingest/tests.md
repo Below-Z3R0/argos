@@ -184,7 +184,7 @@ afirman el comportamiento correcto.
 |---|---|
 | `TestReusedChunksKeepTheOldPayload` | **BUG-13 (MEDIUM)**: un chunk reusado no se re-escribe, así que su payload conserva los `tags` y el `file_hash` viejos. Un cambio de frontmatter no llega al índice. |
 | `TestReusedChunksKeepTheOldChunkIndex` | **BUG-13 (MEDIUM)**: el `chunk_index` del payload de un chunk reusado queda desfasado al insertar una sección antes. |
-| `TestEmptyFileIgnoresTheManifestPutError` | **BUG-14 (MEDIUM)**: la ruta de archivo vacío descarta el error del `manifest.Put` (`_ =`): `Stats.Errors` queda vacío y el manifiesto sigue con los chunks que ya no existen. |
+| `TestEmptyFileReportsTheManifestPutError` | **BUG-14 (MEDIUM, arreglado)**: la ruta de archivo vacío **propaga** el error del `manifest.Put` (`_ =` → `if err := ...; err != nil`): `Stats.Errors` lista `a.md` y el manifiesto sigue con los chunks que ya no existen (el `Put` falló). |
 | `TestEmptiedFileIsReportedAsSkipped` | **BUG-15 (LOW)**: vaciar un archivo se reporta como `skipped` ("sin cambios") aunque sus puntos se acabaron de borrar. |
 | `TestFastPathSkipsAFileWhoseContentChanged` | **BUG-16 (MEDIUM)**: la puerta rápida (`mtime` + tamaño) saltea un archivo cuyo contenido cambió pero conserva el mtime y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo). |
 

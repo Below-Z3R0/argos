@@ -602,8 +602,8 @@ mismo texto, el mismo modelo), pero los metadatos sí. Opciones:
 ## BUG-14 — La ruta de "archivo vacío" se come el error del `manifest.Put`
 
 **Severidad:** MEDIUM
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
-**Dónde:** `internal/ingest/ingest.go:203`
+**Estado:** ✅ **arreglado** — commit `fix(ingest): la ruta de archivo vacío reporta el error del manifiesto`
+**Dónde:** `internal/ingest/ingest.go:215` (la ruta de "documento sin chunks")
 
 ### Qué se rompe
 
@@ -644,14 +644,14 @@ inconsistente sin que nadie lo note.
 
 ### Cómo se verifica
 
-`TestEmptyFileIgnoresTheManifestPutError` (`ingest_regresion_test.go`):
+`TestEmptyFileReportsTheManifestPutError` (`ingest_regresion_test.go`):
 
 1. `a.md` con contenido → indexado → 5 puntos y una entrada con 5 chunks en el manifiesto.
 2. Se vacía el archivo.
 3. El store cierra el manifiesto en el momento del `DeleteByIDs` (`stubStore.onDeleteByIDs`), así
    que el `Put` que viene después falla.
-4. El test verifica que `stats.Errors` está **vacío** (el error se tragó) y que la entrada del
-   manifiesto **sigue con los 5 chunks viejos**, mientras los puntos ya no están en el store.
+4. El test verifica que `stats.Errors` **lista `a.md`** (el error ya no se traga) y que la entrada
+   del manifiesto **sigue con los 5 chunks viejos**, mientras los puntos ya no están en el store.
 
 ### Qué se espera
 
@@ -668,6 +668,17 @@ Ojo con el orden: si el `Put` falla **después** del `DeleteByIDs`, los puntos y
 El arreglo mínimo (propagar el error) deja el store y el manifiesto desincronizados igual, pero
 al menos **lo dice**. El arreglo completo es escribir el estado del manifiesto **antes** de
 borrar los puntos y revertirlo si el borrado falla.
+
+### El arreglo (aplicado)
+
+El `_ =` desapareció: la ruta de "documento sin chunks" propaga el error del `Put` como error por
+archivo, igual que la ruta normal. `Run` lo mete en `stats.Errors` y sigue con el archivo
+siguiente, así que la corrida ya no se reporta exitosa con el manifiesto roto.
+
+Lo que queda (es BUG-10, no este bug): el `DeleteByIDs` ya corrió, así que el store y el
+manifiesto pueden quedar desincronizados. La próxima corrida lo arregla sola: el archivo se
+reprocesa, `prev.Chunks` sigue listando los ids que ya no existen, el `DeleteByIDs` vuelve a
+correr (no-op) y el `Put` reescribe la entrada vacía.
 
 ---
 
@@ -804,7 +815,7 @@ La puerta rápida tiene que usar una señal que sí cambie con el contenido. Opc
 | BUG-11 | LOW | `ingest.go:116-120` | la corrida no es transaccional: el prune no sabe qué archivos fallaron |
 | **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
 | **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |
-| **BUG-14** | **MEDIUM** | `ingest.go:203` | **la ruta de archivo vacío descarta el error del `manifest.Put`**: el store y el manifiesto quedan desincronizados y la corrida se reporta exitosa |
+| BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |
 | **BUG-15** | **LOW** | `ingest.go:205` | **vaciar un archivo se reporta como "skipped"**: el usuario ve "sin cambios" cuando perdió contenido del índice |
 | **BUG-16** | **MEDIUM** | `ingest.go:162-165` | **la puerta rápida se come un cambio de contenido** si el mtime y el tamaño no cambian (`rsync -a`, `cp -p`, resolución de un segundo) |
 
