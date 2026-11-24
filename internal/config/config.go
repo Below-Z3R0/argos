@@ -210,6 +210,20 @@ func (c Config) Validate() error {
 	if !filepath.IsAbs(c.Paths.Home) {
 		return fmt.Errorf("paths.home must be absolute, got %q", c.Paths.Home)
 	}
+	// The vault is the corpus root: it is read the same way the home is
+	// and a relative path would be resolved against whatever directory the
+	// binary happens to run in.
+	if c.Paths.Vault == "" {
+		return errors.New("paths.vault is required")
+	}
+	if !filepath.IsAbs(c.Paths.Vault) {
+		return fmt.Errorf("paths.vault must be absolute, got %q", c.Paths.Vault)
+	}
+	// An empty compose is legal: it means "no checkout found" and `argosctl
+	// init` skips the compose step. A relative one is not.
+	if c.Paths.Compose != "" && !filepath.IsAbs(c.Paths.Compose) {
+		return fmt.Errorf("paths.compose must be absolute, got %q", c.Paths.Compose)
+	}
 	switch c.Resources.Mode {
 	case "", "auto", "cpu", "gpu", "mixed":
 	default:
