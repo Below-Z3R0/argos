@@ -215,14 +215,15 @@ func TestEmptyFileReportsTheManifestPutError(t *testing.T) {
 	}
 }
 
-// --- BUG-15: vaciar un archivo se reporta como "sin cambios" -----------------
+// --- BUG-15: vaciar un archivo se reporta como "updated" ---------------------
 //
-// La ruta de "documento sin chunks" devuelve "skipped", así que un archivo
-// cuyos puntos acaban de ser borrados cuenta como "sin cambios". La stats que
-// ve el usuario no refleja lo que pasó.
+// La ruta de "documento sin chunks" devolvía "skipped", así que un archivo
+// cuyos puntos acaban de ser borrados contaba como "sin cambios". La stats
+// que ve el usuario no refletaba lo que pasó.
 //
-// Cuando la ruta vacía devuelva "updated", hay que invertir la aserción.
-func TestEmptiedFileIsReportedAsSkipped(t *testing.T) {
+// Ahora la ruta vacía devuelve "updated" cuando había puntos que borrar, y
+// "skipped" cuando el archivo nunca tuvo chunks (no cambió nada).
+func TestEmptiedFileIsReportedAsUpdated(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.md")
 	writeTempFile(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 30)+"\n")
@@ -238,8 +239,8 @@ func TestEmptiedFileIsReportedAsSkipped(t *testing.T) {
 	writeTempFile(t, path, "")
 
 	stats := index(t, walkOne(t, root, ".md"), store, man)
-	if stats.Skipped != 1 || stats.Updated != 0 {
-		t.Fatalf("BUG-15 was fixed: update this test to assert the emptied file is reported as updated (%+v)", stats)
+	if stats.Updated != 1 || stats.Skipped != 0 {
+		t.Fatalf("the emptied file has to be reported as updated, not as unchanged (%+v)", stats)
 	}
 	if len(store.points) != 0 {
 		t.Fatalf("the points of the emptied file survived: %d", len(store.points))

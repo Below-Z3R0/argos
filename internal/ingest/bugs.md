@@ -685,8 +685,8 @@ correr (no-op) y el `Put` reescribe la entrada vacía.
 ## BUG-15 — Vaciar un archivo se reporta como "sin cambios"
 
 **Severidad:** LOW
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
-**Dónde:** `internal/ingest/ingest.go:205`
+**Estado:** ✅ **arreglado** — commit `fix(ingest): vaciar un archivo se reporta como updated (BUG-15)`
+**Dónde:** `internal/ingest/ingest.go:201-227` (la ruta de "documento sin chunks")
 
 ### Qué se rompe
 
@@ -716,9 +716,13 @@ mirar.
 
 ### Cómo se verifica
 
-`TestEmptiedFileIsReportedAsSkipped` (`ingest_regresion_test.go`): se indexa `a.md`, se vacía, se
-reindexa. La corrida da `Skipped: 1, Updated: 0` y el store queda sin puntos. El test afirma
-ese comportamiento actual.
+`TestEmptiedFileIsReportedAsUpdated` (`ingest_regresion_test.go`): se indexa `a.md`, se vacía, se
+reindexa. La corrida da `Updated: 1, Skipped: 0` y el store queda sin puntos. El test afirma que
+el archivo vaciado **no** se reporta como "sin cambios".
+
+`TestEmptyingAFileDeletesItsPoints` (`ingest_pipeline_test.go`) afirmaba lo contrario
+(`Skipped: 2`): su aserción se **invirtió** a `Updated: 1, Skipped: 1` — el fixture tiene dos
+archivos y el que no cambió sigue siendo `skipped`.
 
 ### Qué se espera
 
@@ -730,6 +734,26 @@ return "updated", 0, 0, 0, nil
 
 Y en `Run`, separar el conteo: `stats.Skipped` para los que no cambiaron, `stats.Updated` (o un
 `stats.Emptied`) para los que quedaron vacíos.
+
+### El arreglo (aplicado)
+
+La ruta de "documento sin chunks" calcula la acción **antes** de devolver:
+
+```go
+action := "skipped"
+if len(prev.Chunks) > 0 {
+    action = "updated"
+}
+```
+
+`prev.Chunks` es el discriminante correcto: si el archivo tenía chunks, sus puntos acaban de
+borrarse y el índice cambió → `"updated"`. Si nunca tuvo chunks (un `.docx` vacío, un frontmatter
+sin cuerpo), no se borró nada y el archivo sigue igual → `"skipped"`.
+
+Se reutiliza la acción `"updated"`, que ya existe en el contrato de `Event.Action` y en el
+conteo de `Stats`: no hace falta una acción nueva ni un `Stats.Emptied`, así que **la API
+pública no cambia**. Un archivo vaciado ahora cuenta en `stats.Updated`, que es lo que el
+usuario lee para saber si el índice está al día.
 
 ---
 
@@ -816,7 +840,7 @@ La puerta rápida tiene que usar una señal que sí cambie con el contenido. Opc
 | **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
 | **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |
 | BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |
-| **BUG-15** | **LOW** | `ingest.go:205` | **vaciar un archivo se reporta como "skipped"**: el usuario ve "sin cambios" cuando perdió contenido del índice |
+| BUG-15 | LOW | `ingest.go:201-227` | ✅ arreglado: vaciar un archivo se reportaba como "skipped" — el usuario veía "sin cambios" cuando había perdido contenido del índice |
 | **BUG-16** | **MEDIUM** | `ingest.go:162-165` | **la puerta rápida se come un cambio de contenido** si el mtime y el tamaño no cambian (`rsync -a`, `cp -p`, resolución de un segundo) |
 
 ### Nota sobre el alcance

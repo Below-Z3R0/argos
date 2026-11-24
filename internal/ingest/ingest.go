@@ -199,6 +199,14 @@ func indexFile(
 	}
 	chunksList := splitter.Split(doc)
 	if len(chunksList) == 0 {
+		// The file lost its content: the points of the previous run are
+		// deleted below, so the run has to say "updated" and not "skipped"
+		// (BUG-15). A file that never had chunks did not change anything and
+		// stays "skipped".
+		action := "skipped"
+		if len(prev.Chunks) > 0 {
+			action = "updated"
+		}
 		// Record the file so the next run skips it instead of parsing it again.
 		if !opts.DryRun {
 			// The file used to have chunks: their ids are the only handle to the
@@ -219,7 +227,7 @@ func indexFile(
 				return "", 0, 0, 0, err
 			}
 		}
-		return "skipped", 0, 0, 0, nil
+		return action, 0, 0, 0, nil
 	}
 
 	desired := make(map[string]bool, len(chunksList))
