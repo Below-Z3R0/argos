@@ -223,6 +223,110 @@ func TestDedicatedIgnoresAnUnparsableVRAM(t *testing.T) {
 	}
 }
 
+// writeFile writes a file, creating the directories it needs.
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGPUNameFallsBackToTheNvidiaModel pins BUG-17 (LOW): the only source
+// the module read for the name was `product_name`, which in practice only
+// exists on some amdgpu server cards. The name of an NVIDIA card lives in
+// /proc/driver/nvidia/gpus/<slot>/information.
+//
+// Closed: the name falls back to the driver's own file, and to the PCI id
+// when the driver publishes no name at all. A card with no name source
+// keeps an empty name (no invented strings).
+func TestGPUNameFallsBackToTheNvidiaModel(t *testing.T) {
+	nvidia := t.TempDir()
+	writeFile(t, filepath.Join(nvidia, "0000:01:00.0", "information"),
+		"Model: \tNVIDIA GeForce RTX 3060\nIRQ: \t11\n")
+	restore := setNvidiaInfoRoot(nvidia)
+	defer restore()
+
+	root := fixture(t, map[string]map[string]string{
+		"card0": {
+			"vendor": "0x10de\n",
+			"uevent": "DRIVER=nvidia\nPCI_ID=10DE:2504\nPCI_SLOT_NAME=0000:01:00.0\n",
+		},
+	})
+	gpus := detectIn(root)
+	if len(gpus) != 1 {
+		t.Fatalf("expected 1 gpu, got %d: %+v", len(gpus), gpus)
+	}
+	if gpus[0].Name != "NVIDIA GeForce RTX 3060" {
+		t.Fatalf("Name = %q, want %q", gpus[0].Name, "NVIDIA GeForce RTX 3060")
+	}
+}
+
+// TestGPUNameFallsBackToThePCIID pins the last resort of BUG-17's fix: a
+// driver that publishes no name still leaves the card identifiable, so the
+// name is the PCI id. It is not a marketing name, but it is a fact about the
+// hardware, and it is better than an empty string in `argosctl resources`.
+func TestGPUNameFallsBackToThePCIID(t *testing.T) {
+	restore := setNvidiaInfoRoot(t.TempDir())
+	defer restore()
+
+	root := fixture(t, map[string]map[string]string{
+		"card0": {
+			"vendor": "0x8086\n",
+			"uevent": "DRIVER=i915\nPCI_ID=8086:46A3\nPCI_SLOT_NAME=0000:00:02.0\n",
+		},
+	})
+	gpus := detectIn(root)
+	if len(gpus) != 1 {
+		t.Fatalf("expected 1 gpu, got %d: %+v", len(gpus), gpus)
+	}
+	if gpus[0].Name != "8086:46A3" {
+		t.Fatalf("Name = %q, want %q", gpus[0].Name, "8086:46A3")
+	}
+}
+
+// TestGPUNameKeepsProductNameWhenItExists pins the priority: the driver's
+// own name file wins over the PCI id.
+func TestGPUNameKeepsProductNameWhenItExists(t *testing.T) {
+	restore := setNvidiaInfoRoot(t.TempDir())
+	defer restore()
+
+	root := fixture(t, map[string]map[string]string{
+		"card0": {
+			"vendor":       "0x1002\n",
+			"product_name": "Radeon Pro W7900\n",
+			"uevent":       "DRIVER=amdgpu\nPCI_ID=1002:74BF\n",
+		},
+	})
+	gpus := detectIn(root)
+	if len(gpus) != 1 {
+		t.Fatalf("expected 1 gpu, got %d: %+v", len(gpus), gpus)
+	}
+	if gpus[0].Name != "Radeon Pro W7900" {
+		t.Fatalf("Name = %q, want %q", gpus[0].Name, "Radeon Pro W7900")
+	}
+}
+
+// TestGPUNameEmptyWithoutAnySource pins that nothing is invented: a card
+// with no name source at all keeps an empty name.
+func TestGPUNameEmptyWithoutAnySource(t *testing.T) {
+	restore := setNvidiaInfoRoot(t.TempDir())
+	defer restore()
+
+	root := fixture(t, map[string]map[string]string{
+		"card0": {"vendor": "0x8086\n"},
+	})
+	gpus := detectIn(root)
+	if len(gpus) != 1 {
+		t.Fatalf("expected 1 gpu, got %d: %+v", len(gpus), gpus)
+	}
+	if gpus[0].Name != "" {
+		t.Fatalf("Name = %q, want empty (no hay fuente de nombre)", gpus[0].Name)
+	}
+}
+
 // TestDetectInSortsByNumericIndex fixes the ordering: card9 must come before
 // card10, even though the lexicographic order of the directory is the
 // opposite.

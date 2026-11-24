@@ -886,6 +886,10 @@ el módulo lea una u otra.
 
 ## BUG-17 — LOW — `GPU.Name` nunca se llena en la práctica: `product_name` no existe en sysfs salvo en tarjetas servidor de amdgpu
 
+**Estado:** ✅ **arreglado** — el nombre sale de la mejor fuente disponible: `product_name` primero, el
+`Model:` que publica el driver NVIDIA en `/proc/driver/nvidia/gpus/<slot>/information` después, y
+como último recurso el **PCI id** del `uevent`. Una tarjeta sin ninguna fuente de nombre conserva el
+nombre vacío: el módulo no inventa strings.
 **Archivo:** `internal/resources/detect.go:67`
 
 ```go
@@ -913,6 +917,33 @@ dan una confianza falsa.
 **Por qué importa:** `argosctl resources` imprime la GPU sin modelo:
 `gpu ✓ card1 intel integrada · driver i915 · OpenVINO`. No rompe nada, pero
 el campo es decorativo y el README lo presenta como el nombre del device.
+
+**Arreglo (aplicado):** `gpuName` recorre las fuentes en orden de
+especificidad:
+
+| Orden | Fuente | Qué da |
+|---|---|---|
+| 1 | `cardN/device/product_name` | el nombre de marketing (solo amdgpu server) |
+| 2 | `/proc/driver/nvidia/gpus/<PCI_SLOT_NAME>/information`, línea `Model:` | el nombre real de una NVIDIA |
+| 3 | `PCI_ID` del `uevent` (`8086:46A3`) | el identificador del hardware: no es un nombre de marketing, pero identifica la tarjeta |
+| — | ninguna | `""` (no se inventa nada) |
+
+El `PCI_SLOT_NAME` del `uevent` es lo que correlaciona la tarjeta de DRM con
+el directorio del driver NVIDIA, así que la correlación es exacta y no una
+suposición por orden de aparición.
+
+**Tests:** `TestGPUNameFallsBackToTheNvidiaModel` (el nombre de NVIDIA sale
+del archivo del driver), `TestGPUNameFallsBackToThePCIID` (el PCI id es el
+último recurso), `TestGPUNameKeepsProductNameWhenItExists` (la prioridad) y
+`TestGPUNameEmptyWithoutAnySource` (nada de nombres inventados).
+
+RED verificado: con el nombre viejo los dos primeros dan `Name = ""`.
+
+**Lo que se pierde:** el PCI id no es un nombre de marketing: `argosctl
+resources` va a mostrar `(8086:46A3)` en vez de "Intel Iris Xe". Es un
+identificador, no un nombre, y el README lo dice. Para un nombre de
+marketing en Intel hace falta `lspci` (que lee `/usr/share/hwdata/pci.ids`),
+o sea una dependencia que este módulo no tiene y no debería tener.
 
 ---
 

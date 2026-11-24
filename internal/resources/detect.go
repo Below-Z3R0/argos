@@ -81,18 +81,78 @@ func detectIn(root string) []GPU {
 		if vendor == "unknown" {
 			continue
 		}
+		uevent := readTrim(filepath.Join(device, "uevent"))
 		discrete, hasEvidence := discreteFromVRAM(device)
 		out = append(out, GPU{
 			Index:       idx,
 			Vendor:      vendor,
-			Name:        readTrim(filepath.Join(device, "product_name")),
-			Driver:      driverOf(readTrim(filepath.Join(device, "uevent"))),
+			Name:        gpuName(device, uevent),
+			Driver:      driverOf(uevent),
 			discrete:    discrete,
 			hasEvidence: hasEvidence,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
 	return out
+}
+
+// gpuName returns the most specific name the hardware offers.
+//
+// `product_name` is the first choice, but in practice it only exists on some
+// amdgpu server cards. The NVIDIA driver publishes the real model name in
+// /proc/driver/nvidia/gpus/<slot>/information, and the PCI id is the last
+// resort: it is not a marketing name, but it identifies the card (BUG-17).
+//
+// A card with no name source at all keeps an empty name: the module does
+// not invent strings.
+func gpuName(device, uevent string) string {
+	if name := readTrim(filepath.Join(device, "product_name")); name != "" {
+		return name
+	}
+	if name := nvidiaModel(uevent); name != "" {
+		return name
+	}
+	return pciID(uevent)
+}
+
+// nvidiaInfoRoot is where the NVIDIA driver publishes one directory per
+// GPU. It is a variable so the tests can point it at a fake tree.
+var nvidiaInfoRoot = "/proc/driver/nvidia/gpus"
+
+// setNvidiaInfoRoot points the NVIDIA lookup at another directory and
+// returns the function that restores it.
+func setNvidiaInfoRoot(root string) func() {
+	previous := nvidiaInfoRoot
+	nvidiaInfoRoot = root
+	return func() { nvidiaInfoRoot = previous }
+}
+
+// nvidiaModel reads the model name the NVIDIA driver publishes for the
+// card, or "" when the driver publishes none.
+func nvidiaModel(uevent string) string {
+	slot := ueventField(uevent, "PCI_SLOT_NAME")
+	if slot == "" {
+		return ""
+	}
+	for _, line := range strings.Split(readTrim(filepath.Join(nvidiaInfoRoot, slot, "information")), "\n") {
+		if value, ok := strings.CutPrefix(line, "Model:"); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// pciID reads the PCI id the uevent publishes ("8086:46A3"), or "".
+func pciID(uevent string) string { return ueventField(uevent, "PCI_ID") }
+
+// ueventField returns the value of a KEY= line of the uevent file.
+func ueventField(uevent, key string) string {
+	for _, line := range strings.Split(uevent, "\n") {
+		if value, ok := strings.CutPrefix(line, key+"="); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 // discreteFromVRAM reads the size of the dedicated VRAM the driver
