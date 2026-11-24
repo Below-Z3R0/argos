@@ -332,10 +332,10 @@ func TestCorruptBaseIsInvisibleToTheOverlapCheck(t *testing.T) {
 
 // --- El nombre del meta.json puede no ser el del directorio ------------------
 
-// db rm hace Get(nombre) -> borra la colección -> Remove(meta.Name). Si el
-// name del meta.json no es el del directorio, Remove busca otro path y falla
-// DESPUÉS de que la colección ya se borró.
-func TestMetaNameDifferentFromDirectoryLeavesTheBaseHalfRemoved(t *testing.T) {
+// El directorio es la identidad de la base: Get devuelve el nombre del
+// directorio, no el que dice el meta.json. Así Remove(meta.Name) borra la
+// base real y no otra cosa.
+func TestMetaNameDifferentFromDirectoryStillRemovesTheBase(t *testing.T) {
 	m := manager(t)
 	dir := m.Dir("realname")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -349,16 +349,15 @@ func TestMetaNameDifferentFromDirectoryLeavesTheBaseHalfRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.Name == "realname" {
-		t.Fatal("the meta name should differ from the directory name")
+	if meta.Name != "realname" {
+		t.Fatalf("name %q: the directory is the identity of the base", meta.Name)
 	}
-	// Paso 3 de db rm: borra meta.Name, no el directorio del que se leyó.
-	if err := m.Remove(meta.Name); err == nil {
-		t.Fatal("el bug ya no existe: Remove(meta.Name) funcionó (borrar este bloque)")
+	// Paso 3 de db rm: borra meta.Name, que es el directorio del que se leyó.
+	if err := m.Remove(meta.Name); err != nil {
+		t.Fatalf("Remove(%q): %v", meta.Name, err)
 	}
-	// Y el directorio real sigue en disco.
-	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("the directory was removed anyway: %v", err)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the base directory survived the removal: %v", err)
 	}
 }
 
