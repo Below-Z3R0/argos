@@ -482,6 +482,61 @@ func TestModelLoadErrorIs503(t *testing.T) {
 	}
 }
 
+// TestModelLoadInvalidRequestIs400 pins BUG-002. An unknown model id is the
+// client's mistake: the answer must be 400 ("your request is wrong, do not
+// retry"), not 503 ("come back later"). A client with exponential backoff on
+// 503 would retry a bad id forever. Both engine calls can report it: Load
+// (embed|rerank|all) and LoadModel (a catalogue id).
+func TestModelLoadInvalidRequestIs400(t *testing.T) {
+	cases := []struct {
+		name  string
+		model string
+		err   error
+		want  int
+	}{
+		{"load by kind", "embed", service.ErrInvalidRequest, http.StatusBadRequest},
+		{"load by kind wrapped", "embed", fmt.Errorf("load: %w", service.ErrInvalidRequest), http.StatusBadRequest},
+		{"load by id", "no-existe", service.ErrInvalidRequest, http.StatusBadRequest},
+		{"load by id wrapped", "no-existe", fmt.Errorf("catalogo: %w", service.ErrInvalidRequest), http.StatusBadRequest},
+		// ErrInvalidRequest wins over ErrModelUnavailable, the same
+		// precedence the search table has (server.go) and the same one the
+		// engine uses (internal/service/engine.go:737 returns the
+		// ErrInvalidRequest unwrapped instead of wrapping it).
+		{"invalid request wins", "embed", fmt.Errorf("%w: %w", service.ErrModelUnavailable, service.ErrInvalidRequest), http.StatusBadRequest},
+		// A model that is simply not available is not the client's fault:
+		// 503, "come back later".
+		{"model unavailable", "embed", service.ErrModelUnavailable, http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		eng := &stubEngine{loadErr: tc.err, loadModelErr: tc.err}
+		srv := httptest.NewServer(New(eng).Handler())
+		resp := post(t, srv, "/v1/models/load", fmt.Sprintf(`{"model":%q}`, tc.model))
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s: status %d, want %d", tc.name, resp.StatusCode, tc.want)
+		}
+		if got := body(t, resp); !strings.Contains(got, tc.err.Error()) {
+			t.Fatalf("%s: body %q", tc.name, got)
+		}
+		srv.Close()
+	}
+}
+
+// TestModelUnloadInvalidRequestIs400 is the symmetric case: unload already
+// answers 400 for the same sentinel, and it keeps doing so.
+func TestModelUnloadInvalidRequestIs400(t *testing.T) {
+	eng := &stubEngine{unloadModelErr: fmt.Errorf("unload: %w", service.ErrInvalidRequest)}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/models/unload", `{"model":"no-existe"}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400", resp.StatusCode)
+	}
+	if got := body(t, resp); !strings.Contains(got, service.ErrInvalidRequest.Error()) {
+		t.Fatalf("body %q", got)
+	}
+}
+
 func TestModelUnloadRoutesToTheRightEngineCall(t *testing.T) {
 	cases := []struct {
 		model string

@@ -54,8 +54,10 @@ La respuesta es `service.SearchResponse`: `query`, `db`, `collection`, `model`, 
 
 `model` ausente o vacío → `"all"`.
 
-Los errores de `load` → **503**. Los errores de `UnloadModel` → **400**. Ojo: la tabla de
-errores de abajo **no aplica acá**; `/v1/models/*` tiene su propio mapeo de dos casos.
+Los errores de `load` → **503**, **excepto** `ErrInvalidRequest` (un id que no está
+en el catálogo, o que no es embedder ni reranker) → **400**: es error del cliente y
+reintentar es inútil. Los errores de `UnloadModel` → **400**. Ojo: el resto de la
+tabla de errores de abajo **no aplica acá**; `/v1/models/*` tiene su propio mapeo.
 
 ### `GET /v1/status`
 
@@ -115,7 +117,7 @@ Tabla de errores, versión 1:
 405  método incorrecto en /v1/search, /v1/models/load, /v1/models/unload
 500  error no clasificado del motor
 502  ErrStoreUnavailable
-503  ErrModelUnavailable / error de load / /readyz no listo
+503  ErrModelUnavailable / error de load que no sea inválido / /readyz no listo
 504  context.Canceled / context.DeadlineExceeded
 ```
 
