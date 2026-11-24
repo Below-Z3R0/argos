@@ -1921,8 +1921,16 @@ func dbRemove(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 		return fmt.Errorf("%w: db rm <nombre> [--force]", errUsage)
 	}
 	meta, err := mgr.Get(positional[0])
+	corrupt := false
 	if err != nil {
-		return err
+		// Una base con el meta.json ilegible no se puede leer, pero si
+		// borrar: es justamente la que el operador necesita sacar. Se sigue
+		// con el nombre pedido y la coleccion por convencion.
+		if _, statErr := os.Stat(mgr.Dir(positional[0])); statErr != nil {
+			return err
+		}
+		meta = dbpkg.Meta{Name: positional[0], Collection: "argos_" + positional[0]}
+		corrupt = true
 	}
 	if !force {
 		return fmt.Errorf("esto borra la base %s y su colección; repetí con --force", meta.Name)
@@ -1937,15 +1945,23 @@ func dbRemove(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	}
 	st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
 	if err != nil {
-		return fmt.Errorf("qdrant no disponible: %w (la base no se borró)", err)
+		if !corrupt {
+			return fmt.Errorf("qdrant no disponible: %w (la base no se borró)", err)
+		}
+		fmt.Fprintf(os.Stderr, "aviso: qdrant no disponible; la coleccion %s puede quedar huerfana\n", meta.Collection)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := st.DeleteCollection(ctx, meta.Collection); err != nil {
+			st.Close()
+			if !corrupt {
+				return fmt.Errorf("no se pudo borrar la colección %s: %w (la base no se borró)", meta.Collection, err)
+			}
+			fmt.Fprintf(os.Stderr, "aviso: no se pudo borrar la coleccion %s: %v\n", meta.Collection, err)
+		} else {
+			st.Close()
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := st.DeleteCollection(ctx, meta.Collection); err != nil {
-		st.Close()
-		return fmt.Errorf("no se pudo borrar la colección %s: %w (la base no se borró)", meta.Collection, err)
-	}
-	st.Close()
 	if err := mgr.Remove(meta.Name); err != nil {
 		return err
 	}
