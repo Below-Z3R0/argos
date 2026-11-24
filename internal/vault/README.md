@@ -164,7 +164,7 @@ errores salen con el prefijo `vault: `.
 | Sin permiso para leer un subdirectorio | Se saltea ese subdirectorio, el resto del recorrido sigue, y **queda en `Skipped`** |
 | Sin permiso para leer un archivo | Se saltea el archivo, sin aviso |
 | Un archivo desaparece durante el recorrido | Se saltea y queda en `Skipped` con `ENOENT`: no es un recorrido parcial (el archivo ya no está) |
-| Cualquier error a mitad del recorrido | La entrada se saltea, **quelta en `Skipped`** y el recorrido sigue |
+| Cualquier error a mitad del recorrido | La entrada se saltea, **queda en `Skipped`** y el recorrido sigue |
 | El recorrido entero falla | `vault: <error del recorrido>`, con la causa intacta (`errors.Is` funciona) |
 | La raíz es un symlink que no se puede resolver | `vault: cannot resolve the root symlink <ruta>: <error>` |
 | `Hash` sobre algo que no es un archivo regular | `vault: <ruta> is not a regular file` |
