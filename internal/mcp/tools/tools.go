@@ -38,7 +38,9 @@ func Register(s *mcp.Server, d Deps) {
 		Description: "Busca pasajes en una base de Argos. Devuelve JSON con path, heading, text y score.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
 		// Prefer the resident service: it keeps the models loaded. The CLI
-		// fallback works, but pays a model load on every call.
+		// fallback pays a model load on every call, so it is reserved for
+		// the one case where there is no answer to forward: the daemon
+		// not responding at all.
 		if d.Daemon != nil {
 			raw, err := d.Daemon.Search(ctx, map[string]any{
 				"query": in.Query, "db": in.DB, "k": in.K,
