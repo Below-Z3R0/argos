@@ -82,7 +82,8 @@ Esta es la parte que no se debe tocar sin revisar `argosctl` y el tool MCP.
 | Test | Qué prueba |
 |---|---|
 | `TestModelLoadRoutesToTheRightEngineCall` | `embed`/`rerank`/`all` → `engine.Load(ctx, kind)`; cualquier otro id → `engine.LoadModel(ctx, id)`. Respuesta JSON `{"model":..., "loaded":true}` |
-| `TestModelLoadDefaultsToAll` | `{}` y `{"model":""}` → `Load(ctx, "all")`. `{"model":"  "}` → `LoadModel(ctx, "  ")` (no se trimea: BUG-010) |
+| `TestModelLoadDefaultsToAll` | **BUG-010**: `{}`, `{"model":""}`, `{"model":"  "}` y un modelo de tab+newline+espacio → `Load(ctx, "all")`, nunca `LoadModel`, y la respuesta devuelve `"model":"all"` |
+| `TestModelLoadTrimsTheModelID` | **BUG-010**: `{"model":"  nomic-embed-text  "}` → `LoadModel(ctx, "nomic-embed-text")` (el id llega al catálogo sin el padding) y la respuesta devuelve el id recortado |
 | `TestModelLoadSetsFiveMinuteTimeout` | Deadline de ~5 min en el contexto de load (`server.go:139`) |
 | `TestModelLoadErrorIs503` | Error de load → 503 con el mensaje del motor |
 | `TestModelLoadInvalidRequestIs400` | **BUG-002**: `ErrInvalidRequest` en load → **400**, no 503. 6 casos: por kind y por id, el centinela puro y envuelto, la precedencia `ErrInvalidRequest` sobre `ErrModelUnavailable`, y `ErrModelUnavailable` puro → 503 |

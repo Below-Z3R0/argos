@@ -395,20 +395,51 @@ mensaje de error.
 ## BUG-010 — `model` con espacios va a `LoadModel` en vez de a `Load`
 
 **Severidad:** LOW
-**Archivo:** `server.go:135-137`
-**Estado:** verificado — `TestModelLoadDefaultsToAll`
+**Archivo:** `server.go` — `modelAction`
+**Estado:** ✅ **arreglado** — `req.Model = strings.TrimSpace(req.Model)` antes del
+chequeo de `"all"`. Tests: `TestModelLoadDefaultsToAll` (el viejo **afirmaba el
+bug**: se invirtió la aserción) y `TestModelLoadTrimsTheModelID` (nuevo).
 
-**Qué se rompe.** Solo el string **exactamente vacío** se convierte en `"all"`.
-`{"model":"  "}` (dos espacios) pasa el chequeo de `== ""` y cae en el `default` del
-switch (`server.go:146`): se busca un modelo llamado `"  "` en el catálogo y falla con
-`ErrInvalidRequest` → 503 (ver BUG-002).
+**Qué se rompía.** Solo el string **exactamente vacío** se convertía en `"all"`.
+`{"model":"  "}` (dos espacios) pasaba el chequeo de `== ""` y caía en el `default`
+del switch: se buscaba un modelo llamado `"  "` en el catálogo y fallaba con
+`ErrInvalidRequest` → 503 (hoy 400, ver BUG-002).
 
-**Por qué importa.** Un cliente que arma el JSON con espacios en blanco accidental
-recibe un error confuso ("modelo desconocido") en lugar de la intención evidente
+**Por qué importaba.** Un cliente que arma el JSON con espacios en blanco accidental
+recibía un error confuso ("modelo desconocido") en lugar de la intención evidente
 ("cargá todo").
 
-**Refactor sugerido.** `strings.TrimSpace(req.Model)` antes del `== ""`, como hace
-`search` con `req.Query` (`server.go:63`).
+**Arreglo (aplicado).** Una línea, igual que hace `search` con `req.Query`:
+
+```go
+req.Model = strings.TrimSpace(req.Model)
+if req.Model == "" {
+    req.Model = "all"
+}
+```
+
+Aplica igual a `load` y a `unload`: los dos comparten `modelAction`, y un `unload`
+con espacios también buscaba un modelo inexistente.
+
+**Contrato: antes / después.**
+
+| body | antes | después |
+|---|---|---|
+| `{"model":"  "}` | **400/503** "modelo desconocido" | **200** `{"model":"all","loaded":true}` |
+| `{"model":"\t\n "}` | 400/503 | **200** `{"model":"all","loaded":true}` |
+| `{"model":" nomic-embed-text "}` | 400/503 "modelo desconocido" | **200** `{"model":"nomic-embed-text",...}` — el id llega al catálogo sin el padding |
+| `{"model":""}` | 200 `{"model":"all",...}` | 200 (sin cambio) |
+| `{}` | 200 `{"model":"all",...}` | 200 (sin cambio) |
+| `{"model":"embed"}` | 200 | 200 (sin cambio) |
+
+**El cuerpo de la respuesta también cambia**: `model` ahora devuelve el modelo
+**resuelto** (el que se pidió, ya recortado), no el string crudo que vino. Para
+`{"model":"  "}` eso es `"all"`; para `{"model":" nomic-embed-text "}` es
+`"nomic-embed-text"`. Es lo mismo que ya hacía `search` con `query`.
+
+**Quién lo ve.** El tool MCP manda el modelo que le pasó el usuario
+(`internal/mcp/daemon/client.go:58`); antes de este arreglo, un modelo con espacios
+alrededor fallaba con "modelo desconocido".
 
 ---
 

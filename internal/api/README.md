@@ -60,7 +60,9 @@ La respuesta es `service.SearchResponse`: `query`, `db`, `collection`, `model`, 
 | `"all"` | `engine.Load(ctx, "all")` | `engine.Unload("all")` |
 | otra cosa | `engine.LoadModel(ctx, id)` | `engine.UnloadModel(id)` |
 
-`model` ausente o vacío → `"all"`.
+`model` ausente, vacío **o solo espacios** → `"all"`. Un id con padding alrededor
+(`" nomic-embed-text "`) se recorta antes de buscarlo en el catálogo, y la
+respuesta devuelve el modelo **resuelto** (el que se pidió, ya recortado).
 
 Los errores de `load` → **503**, **excepto** `ErrInvalidRequest` (un id que no está
 en el catálogo, o que no es embedder ni reranker) → **400**: es error del cliente y
