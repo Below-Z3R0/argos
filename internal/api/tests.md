@@ -64,7 +64,7 @@ Esta es la parte que no se debe tocar sin revisar `argosctl` y el tool MCP.
 | `TestSearchDistinguishesTooLargeFromInvalidJSON` | **BUG-003**: los dos casos que comparten el 400 tienen mensajes distintos. 4 casos (search/load × cuerpo grande/JSON inválido): el cuerpo grande **no** dice "JSON inválido", el JSON inválido **no** dice "too large", y en los dos el motor no se toca |
 | `TestSearchEmptyQueryNeverReachesEngine` | `""`, `"   "` y `"\t\n "` → 400 y **0 llamadas al motor**. Distingue el guard de `server.go:63` del error del motor |
 | `TestSearchRejectsNonPostMethods` | GET/PUT/DELETE/PATCH/HEAD en `/v1/search` → 405, motor sin tocar |
-| `TestSearchIgnoresTrailingGarbage` | Fija el comportamiento actual: basura después del JSON se ignora (BUG-006) |
+| `TestSearchRejectsTrailingGarbage` | **BUG-006**: el body tiene que ser **un** valor JSON. 4 casos: basura, un segundo objeto JSON y un número → 400 y **0 llamadas al motor**; espacios al final → 200, el body sigue siendo válido |
 
 ### Las otras rutas
 

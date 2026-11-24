@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"runtime/debug"
@@ -99,8 +100,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 	var req service.SearchRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, 1<<20, &req); err != nil {
 		http.Error(w, decodeError(err), http.StatusBadRequest)
 		return
 	}
@@ -131,6 +131,33 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.engine.Status(r.Context()))
+}
+
+// errTrailingJSON is what decodeJSON returns when the body holds more than
+// one JSON value.
+var errTrailingJSON = errors.New("el cuerpo tiene más de un valor JSON")
+
+// decodeJSON decodes EXACTLY ONE JSON value from the request body.
+//
+// json.Decoder.Decode reads one value and leaves the rest of the stream
+// untouched, so a body like `{"query":"x"} <basura>` used to be accepted with
+// 200 and the garbage was dropped on the floor. The second Decode must hit
+// io.EOF; anything else means there is more data than one value (BUG-006).
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	err := dec.Decode(&extra)
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return err
+	default:
+		return errTrailingJSON
+	}
 }
 
 // decodeError explains why a body could not be decoded. A body over the
@@ -203,7 +230,7 @@ func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) 
 	}
 	defer r.Body.Close()
 	var req modelAction
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, 1<<16, &req); err != nil {
 		http.Error(w, decodeError(err), http.StatusBadRequest)
 		return
 	}
