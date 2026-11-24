@@ -410,6 +410,14 @@ El test sigue siendo válido, pero **no es el único camino** a esa rama.
 
 ## B-1 — La frase se parte en las abreviaturas
 
+**Estado:** ✅ **ARREGLADO** (2026-11-24) · **Test (invertido):**
+`TestAbbreviationsDoNotSplitTheSentence` · **Arreglo:** `splitSentences` ya no
+corta después de una abreviatura conocida (`Sr.`, `Dr.`, `etc.`, `p.ej.`, …):
+la lista está en `abbreviations` y, para las abreviaturas con punto interno,
+una letra suelta seguida de palabra en minúscula tampoco corta. ·
+**Qué se pierde:** la lista es cerrada: una abreviatura que no esté en ella
+se parte igual, y una frase que *termine* en abreviatura (`etc.`) queda junta
+con lo que venga después. ·
 **Severidad:** media · **Archivo:** `chunk.go:222-240` (regla en `chunk.go:231`)
 
 `splitSentences` corta en **cualquier** `.`, `!` o `?` seguido de un espacio o

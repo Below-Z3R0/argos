@@ -300,7 +300,8 @@ func splitParagraphs(body string) []string {
 
 // splitSentences is deliberately simple: it only breaks on clear terminators
 // followed by a space. Over-splitting a sentence is cheaper than emitting a
-// chunk over the model limit.
+// chunk over the model limit — but not when the terminator is an abbreviation:
+// then the segunda mitad de la frase se queda sin sujeto (bugs.md B-1).
 func splitSentences(para string) []string {
 	var out []string
 	var b strings.Builder
@@ -311,6 +312,9 @@ func splitSentences(para string) []string {
 			continue
 		}
 		if i+1 < len(runes) && (runes[i+1] == ' ' || runes[i+1] == '\n') {
+			if isAbbreviation(b.String(), para[i+1:]) {
+				continue
+			}
 			out = append(out, strings.TrimSpace(b.String()))
 			b.Reset()
 		}
@@ -319,6 +323,59 @@ func splitSentences(para string) []string {
 		out = append(out, rest)
 	}
 	return out
+}
+
+// abbreviations son terminaciones que NO cortan la frase.
+var abbreviations = map[string]bool{
+	"sr": true, "sra": true, "srta": true, "dr": true, "dra": true,
+	"prof": true, "profa": true, "lic": true, "ing": true, "arq": true,
+	"gral": true, "cap": true, "cmte": true, "ej": true, "etc": true,
+	"pág": true, "pag": true, "núm": true, "num": true, "art": true,
+	"vol": true, "fig": true, "aprox": true, "vs": true, "mr": true,
+	"mrs": true, "ms": true, "p.ej": true, "i.e": true, "u.s": true,
+	"d.c": true, "a.c": true,
+}
+
+// isAbbreviation reports whether the terminator at the end of `before` closes
+// an abbreviation and not a sentence. `after` is the rest of the paragraph,
+// from the terminator on.
+func isAbbreviation(before, after string) bool {
+	token := strings.TrimRight(trailingWord(before), ".")
+	if token == "" {
+		return false
+	}
+	if abbreviations[strings.ToLower(token)] {
+		return true
+	}
+	// "p.ej.": una letra suelta seguida de una palabra en minúscula es el
+	// arranque de una abreviatura con punto, no el fin de una frase.
+	return len([]rune(token)) == 1 && startsLower(after)
+}
+
+// trailingWord returns the run of letters and dots that ends s.
+func trailingWord(s string) string {
+	runes := []rune(s)
+	i := len(runes)
+	for i > 0 {
+		r := runes[i-1]
+		if r != '.' && !unicode.IsLetter(r) {
+			break
+		}
+		i--
+	}
+	return string(runes[i:])
+}
+
+// startsLower reports whether the first word of s starts with a lowercase
+// letter.
+func startsLower(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		return unicode.IsLower(r)
+	}
+	return false
 }
 
 func splitWords(text string, budget int, count Counter) []string {
