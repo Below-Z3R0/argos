@@ -101,7 +101,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	var req service.SearchRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err := dec.Decode(&req); err != nil {
-		http.Error(w, "JSON inválido: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, decodeError(err), http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(req.Query) == "" {
@@ -131,6 +131,18 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.engine.Status(r.Context()))
+}
+
+// decodeError explains why a body could not be decoded. A body over the
+// limit is not invalid JSON: the JSON was fine, it was just huge, and the
+// client has to shrink it, not fix the syntax. The status code stays 400 for
+// both (a 413 would change the contract; see bugs.md, BUG-003).
+func decodeError(err error) string {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return "cuerpo demasiado grande: " + err.Error()
+	}
+	return "JSON inválido: " + err.Error()
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -192,7 +204,7 @@ func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) 
 	defer r.Body.Close()
 	var req modelAction
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "JSON inválido: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, decodeError(err), http.StatusBadRequest)
 		return
 	}
 	if req.Model == "" {

@@ -108,23 +108,45 @@ cambio real es que el 400 le dice al cliente que reintentar es inútil.
 ## BUG-003 — `search` no distingue "cuerpo muy grande" de "JSON inválido"
 
 **Severidad:** LOW
-**Archivo:** `server.go:58-62`
-**Estado:** verificado — `TestSearchRejectsBodyOverOneMiB`
+**Archivo:** `server.go` — helper `decodeError`
+**Estado:** ✅ **arreglado** — `decodeError` detecta `*http.MaxBytesError` y escribe
+`cuerpo demasiado grande: ...` en vez de `JSON inválido: ...`. El **status sigue
+siendo 400** en los dos casos. Test:
+`TestSearchDistinguishesTooLargeFromInvalidJSON` (4 casos: search y load, cuerpo
+grande y JSON inválido).
 
-**Qué se rompe.** `http.MaxBytesReader` corta la lectura y el `Decode` falla con
-`http: request body too large`. El handler responde `400` con el texto
-`JSON inválido: http: request body too large`. El mensaje menciona el límite (el
-test lo comprueba), pero el prefijo "JSON inválido" miente: el JSON era válido,
+**Qué se rompía.** `http.MaxBytesReader` corta la lectura y el `Decode` falla con
+`http: request body too large`. El handler respondía `400` con el texto
+`JSON inválido: http: request body too large`. El mensaje mencionaba el límite (el
+test lo comprobaba), pero el prefijo "JSON inválido" mentía: el JSON era válido,
 lo que pasó es que era enorme.
 
-**Por qué importa.** Un cliente que parsea el mensaje para decidir qué hacer
-("JSON inválido" → corregir el payload; "too large" → achicar) tiene que hacer
-sub-string matching sobre texto en castellano. Frágil, pero no rompe nada: el 400 es
-correcto y el límite se anuncia.
+**Por qué importaba.** Un cliente que parsea el mensaje para decidir qué hacer
+("JSON inválido" → corregir el payload; "too large" → achicar) tenía que hacer
+sub-string matching sobre texto en castellano. Frágil, pero no rompía nada: el 400
+era correcto y el límite se anunciaba.
 
-**Refactor sugerido.** Detectar `*http.MaxBytesError` y responder 413 con un mensaje
-propio. El 413 es más honesto que el 400, pero **cambia el código** y con él el
-contrato: si se hace, es una decisión de producto, no un fix silencioso.
+**Arreglo (aplicado).** `decodeError` mira si el error es un `*http.MaxBytesError`
+(`errors.As`) y, si lo es, dice `cuerpo demasiado grande: ...`; si no, sigue
+diciendo `JSON inválido: ...`. Los dos mensajes ahora dicen la verdad y un cliente
+puede distinguirlos sin adivinar. Aplica igual a `/v1/search` (1 MiB) y a
+`/v1/models/*` (64 KiB), que compartían el mismo texto.
+
+**Contrato: antes / después.**
+
+| caso | antes | después |
+|---|---|---|
+| body > límite, status | 400 | 400 (sin cambio) |
+| body > límite, mensaje | `JSON inválido: http: request body too large` | `cuerpo demasiado grande: http: request body too large` |
+| JSON inválido, status | 400 | 400 (sin cambio) |
+| JSON inválido, mensaje | `JSON inválido: <err>` | `JSON inválido: <err>` (sin cambio) |
+
+**Lo que NO se hizo, a propósito.** Responder **413** en vez de 400 sería más
+honesto, pero **cambia el código de estado** y con él el contrato con `argosctl` y
+el tool MCP, que hoy ven 400 para cualquier body que no entra. Eso es una decisión
+de producto, no un fix silencioso: queda como **PROPUESTO**, no aplicado. La
+diferencia de mensaje (que es lo que este bug pedía) se resolvió sin tocar el
+código.
 
 ---
 

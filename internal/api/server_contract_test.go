@@ -265,6 +265,53 @@ func TestSearchRejectsBodyOverOneMiB(t *testing.T) {
 	}
 }
 
+// TestSearchDistinguishesTooLargeFromInvalidJSON pins BUG-003. A body over the
+// limit is NOT invalid JSON: the JSON was fine, it was just huge. The two
+// cases get two different messages. The status code stays 400 for both:
+// answering 413 would change the contract (see bugs.md, BUG-003).
+func TestSearchDistinguishesTooLargeFromInvalidJSON(t *testing.T) {
+	cases := []struct {
+		name       string
+		path       string
+		body       string
+		wantTooBig bool
+	}{
+		{"search too large", "/v1/search", `{"query":"` + strings.Repeat("a", 1<<20) + `"}`, true},
+		{"search invalid json", "/v1/search", `{`, false},
+		{"load too large", "/v1/models/load", `{"model":"` + strings.Repeat("a", 1<<16) + `"}`, true},
+		{"load invalid json", "/v1/models/load", `{`, false},
+	}
+	for _, tc := range cases {
+		eng := &stubEngine{}
+		srv := httptest.NewServer(New(eng).Handler())
+
+		resp := post(t, srv, tc.path, tc.body)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: status %d, want 400", tc.name, resp.StatusCode)
+		}
+		got := body(t, resp)
+		if tc.wantTooBig {
+			if strings.Contains(got, "JSON inválido") {
+				t.Fatalf("%s: body %q calls a valid JSON invalid", tc.name, got)
+			}
+			if !strings.Contains(got, "too large") {
+				t.Fatalf("%s: body %q does not report the size limit", tc.name, got)
+			}
+		} else {
+			if !strings.Contains(got, "JSON inválido") {
+				t.Fatalf("%s: body %q does not report invalid JSON", tc.name, got)
+			}
+			if strings.Contains(got, "too large") {
+				t.Fatalf("%s: body %q reports a size problem on a small body", tc.name, got)
+			}
+		}
+		if eng.searchCalls != 0 || eng.loadKind != "" || eng.loadModelID != "" {
+			t.Fatalf("%s: engine touched", tc.name)
+		}
+		srv.Close()
+	}
+}
+
 func TestSearchEmptyQueryNeverReachesEngine(t *testing.T) {
 	for _, q := range []string{`{"query":""}`, `{"query":"   "}`, `{"query":"\t\n "}`} {
 		eng := &stubEngine{}
