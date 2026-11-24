@@ -61,18 +61,20 @@ func TestCollisionSuffixShape(t *testing.T) {
 	}
 }
 
-// Un nombre pedido a mano NO pasa por Slugify: queda tal cual, espacios
-// incluidos. Ver bugs.md → "El nombre explícito no se sluguifica".
-func TestExplicitNameIsNotSlugified(t *testing.T) {
+// Un nombre pedido a mano también pasa por Slugify: el mismo nombre deriva
+// igual venga del flag o de la carpeta, y la colección queda con un nombre
+// válido para Qdrant ([a-zA-Z0-9_-]).
+// Ver bugs.md → "LOW — El nombre explícito no pasa por Slugify".
+func TestExplicitNameIsSlugified(t *testing.T) {
 	m := manager(t)
 	meta, err := m.Create(Meta{Name: "Mi Base", Source: source(t, "corpus")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.Name != "Mi Base" {
-		t.Fatalf("name %q was rewritten", meta.Name)
+	if meta.Name != "mi-base" {
+		t.Fatalf("name %q", meta.Name)
 	}
-	if meta.Collection != "argos_Mi Base" {
+	if meta.Collection != "argos_mi-base" {
 		t.Fatalf("collection %q", meta.Collection)
 	}
 }
