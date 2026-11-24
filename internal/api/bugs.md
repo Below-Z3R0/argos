@@ -153,22 +153,47 @@ código.
 ## BUG-004 — `/v1/status` devuelve 200 aunque el motor esté caído
 
 **Severidad:** MED
-**Archivo:** `server.go:88-90`
-**Estado:** verificado leyendo `internal/service/engine.go:456`
+**Archivo:** `server.go` — handler `status`
+**Estado:** 📝 **PROPUESTO** — **no aplicado**. El arreglo cambia el **código de
+estado** que ve el cliente, así que es una decisión de producto, no un fix. La
+opción y su tabla están abajo. El comportamiento actual está fijado por
+`TestStatusStays200WhenEngineIsNotReady` (200 + `ready:false` en el cuerpo, y
+`/readyz` → 503).
 
-**Qué se rompe.** `service.Status` no es `(v, error)`: es una struct. El handler la
+**Qué se rompía.** `service.Status` no es `(v, error)`: es una struct. El handler la
 serializa tal cual. Cuando Qdrant está caído, `engine.Status` igual devuelve
-`Collection`, `Model`, etc., y pone `Ready: false` — pero el **código HTTP sigue
-siendo 200**.
+`Collection`, `Model`, etc., y pone `Ready: false` (`internal/service/engine.go:471`,
+`st.Ready = e.store.Health(ctx) == nil`) — pero el **código HTTP sigue siendo 200**.
 
 **Por qué importa.** Un cliente que decide "¿puedo consultar?" mirando el status code
 de `/v1/status` cree que puede, y después cada búsqueda le da 502. La información
 correcta (`ready: false`) está en el JSON, pero hay que saber que está ahí.
 `/readyz` sí devuelve 503 — es el endpoint correcto para readiness, y está
-documentado como tal en el README.
+documentado como tal en el README. El `healthcheck` de Docker del daemon ya apunta
+a `/readyz` (`compose.yaml:70`), no a `/v1/status`.
 
-**Refactor sugerido.** Ninguno obligatorio: `/readyz` cubre el caso. Si se cambia,
-el riesgo de romper clientes es mayor que el beneficio.
+**Opción (no aplicada).** Dos variantes, de menor a mayor:
+
+| | opción A: `?strict=1` | opción B: siempre 503 si no está listo |
+|---|---|---|
+| `GET /v1/status` con el store caído | **200** (como hoy) + `ready:false` | **503** + `ready:false` en el cuerpo |
+| `GET /v1/status?strict=1` con el store caído | **503** + `ready:false` | **503** + `ready:false` |
+| `GET /v1/status` con el store sano | 200 | 200 |
+| `argosctl status` (`main.go:2315`) | sigue funcionando: usa la ruta sin `strict` | **se rompe**: `StatusCode != 200` → error, y el JSON del estado no se imprime |
+| tool MCP `Status` (`internal/mcp/daemon/client.go:88`) | sigue funcionando | **se rompe**: `do()` devuelve `StatusError` en cualquier != 200 |
+| `argosctl` memory states (`main.go:2454`) | sigue funcionando | **se rompe**: no decodifica el cuerpo de un 503 |
+
+**Por qué no se aplicó.** La opción B rompe los dos clientes que leen esta ruta
+(`argosctl status` deja de mostrar el estado justo cuando hay que diagnosing;
+el tool MCP deja de poder leer el snapshot). La opción A no rompe nada, pero
+cambia la forma de la URL y un cliente que no la conoce sigue con el 200: deja el
+problema abierto para el cliente que importa. Ninguna de las dos es "el arreglo",
+son dos decisions de producto con distinto costo.
+
+**Qué se acepta mientras tanto.** El contrato actual: `/v1/status` **siempre** 200 y
+el readiness viaja en el cuerpo (`ready`); `/readyz` es el que contesta 503. Un
+cliente que quiere "¿puedo consultar?" tiene que usar `/readyz` o leer `ready` del
+JSON. Está escrito en el README y ahora también en un test.
 
 ---
 

@@ -375,6 +375,37 @@ func TestStatusReturnsJSON(t *testing.T) {
 	}
 }
 
+// TestStatusStays200WhenEngineIsNotReady pins the current contract of
+// /v1/status: it always answers 200 and reports the readiness IN THE BODY
+// (ready:false). The endpoint that answers 503 is /readyz. See bugs.md,
+// BUG-004 — changing this is a proposal, not a fix.
+func TestStatusStays200WhenEngineIsNotReady(t *testing.T) {
+	eng := &stubEngine{statusSet: true, statusVal: service.Status{
+		Collection: "col", Model: "embed", Provider: "onnx", Ready: false,
+	}}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := get(t, srv, "/v1/status")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, want 200 (readiness travels in the body)", resp.StatusCode)
+	}
+	var st service.Status
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Ready {
+		t.Fatalf("status reports ready: %+v", st)
+	}
+
+	// /readyz is the one that refuses.
+	eng.readyErr = errors.New("qdrant caido")
+	ready := get(t, srv, "/readyz")
+	if ready.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status %d, want 503", ready.StatusCode)
+	}
+}
+
 func TestMetricsReturnsPlainText(t *testing.T) {
 	eng := &stubEngine{metricsVal: "argos_search_total 7\n"}
 	srv := httptest.NewServer(New(eng).Handler())
