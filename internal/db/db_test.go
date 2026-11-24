@@ -87,7 +87,13 @@ func TestRejectsMissingSource(t *testing.T) {
 }
 
 func TestSlugify(t *testing.T) {
-	cases := map[string]string{"Mi Carpeta": "mi-carpeta", "  Árbol  ": "rbol", "a__b": "a-b", "": "base"}
+	cases := map[string]string{
+		"Mi Carpeta": "mi-carpeta",
+		"  Árbol  ":  "arbol",
+		"Ñandú":      "nandu",
+		"a__b":       "a-b",
+		"":           "base",
+	}
 	for in, want := range cases {
 		if got := Slugify(in); got != want {
 			t.Fatalf("%q -> %q, want %q", in, got, want)
