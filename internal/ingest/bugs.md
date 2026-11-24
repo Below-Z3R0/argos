@@ -301,6 +301,8 @@ Efecto colateral: un upsert fallido cuesta un `DeleteByIDs` extra.
 ## BUG-9 — `resources.batch` no controla el tamaño del lote de upsert
 
 **Severidad:** LOW
+**Estado:** 📝 **PROPUESTO** — el arreglo exige tocar otro paquete (`cmd/argosctl` +
+`internal/config`), fuera del alcance de este encargo. La opción está escrita abajo.
 **Dónde:** `internal/ingest/ingest.go:89-91` y `cmd/argosctl/main.go:1495-1505`
 
 ### Qué se rompe
@@ -338,6 +340,38 @@ dentro del paquete). La falta de cableado en `argosctl` se ve leyendo `main.go:1
 nuevo y explícito), en vez de un `64` hardcodeado. El default interno de 128 debería bajar a
 algo más conservador, o al menos quedar documentado como "el lote por defecto cuando no se
 dice nada".
+
+### La propuesta (escrita)
+
+El arreglo es de una línea, pero **no en este paquete**: el que decide el lote de upsert es
+`cmd/argosctl`, y el valor del knob vive en `internal/config`. Los dos están fuera del alcance
+de este encargo (`internal/ingest` y sus tests).
+
+**Opción A (recomendada) — un knob nuevo y explícito para el upsert.** `resources.batch` es
+el lote del **embedder** (por defecto `1`, conservative: una llamada por vez al modelo). El
+lote del **upsert** es otra cosa: son puntos que ya están en memoria, y un lote grande ahí sólo
+sube el pico de RAM (~1600 MB con 1024 dims, ver `README.md` §RAM). Mezclarlos en un knob hace
+que el usuario baje la RAM sin poder y mueva el embedder sin querer.
+
+1. `internal/config/config.go`: agregar `UpsertBatch int \`yaml:"upsert_batch"\`` a `Resources`,
+   con default **64** en `Default()`.
+2. `cmd/argosctl/main.go:1502`: reemplazar el literal `BatchSize: 64` por
+   `BatchSize: cfg.Resources.UpsertBatch`.
+3. `cmd/argosctl/main.go`: agregar `resources.upsert_batch` al `set` de recursos, con el mismo
+   rango que `resources.batch`.
+
+**Opción B (la mínima) — reusar `resources.batch`.** Pasar `cfg.Resources.Batch` a
+`ingest.Options.BatchSize`. Es una línea, pero ata el lote del upsert al del embedder: con el
+default `1` de la config, cada punto se sube en su propia llamada a Qdrant. El índice se
+vuelve lento y `resources.batch` deja de significar "lote del embedder". **No recomendada.**
+
+**Lo que ya está resuelto dentro de este paquete:** `Options.BatchSize` sí se respeta dentro de
+`internal/ingest` (`upsertBatches`, `ingest.go:373-385`), y el default interno de **128** está
+documentado en `README.md` §3 y en el propio `Options`. Lo que falta es el cableado desde la
+config, que es exactamente lo que este encargo no puede tocar.
+
+Mientras tanto, el knob que el usuario puede tocar hoy (`resources.batch`) **sí** baja el lote
+del embedder y, con él, el pico de RAM del modelo — pero no el del upsert.
 
 ---
 
@@ -956,7 +990,7 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-6 | HIGH | `ingest.go:215` | ✅ arreglado: cambiar de modelo re-embebe los chunks (antes: el manifiesto declaraba el modelo nuevo, los vectores eran del viejo) |
 | BUG-7 | MEDIUM | `ingest.go:189-195` | ✅ arreglado: vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
 | BUG-8 | MEDIUM | `ingest.go:322-343` | ✅ arreglado: la corrida fallida dejaba puntos sin rastrear (el upsert a medias no se revertía) y el prune de una entrada vieja borraba por hash de contenido, llevándose los puntos del hermano con el mismo contenido |
-| BUG-9 | LOW | `ingest.go:89-91` | `resources.batch` no controla el lote de upsert: `argosctl index` manda un `64` hardcodeado |
+| BUG-9 | LOW | `ingest.go:89-91` | 📝 **PROPUESTO**: `resources.batch` no controla el lote de upsert — `argosctl index` manda un `64` hardcodeado; el cableado cae en `cmd/argosctl` + `internal/config` (fuera de alcance) |
 | BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
 | BUG-11 | LOW | `ingest.go:116-120` | ✅ arreglado: la corrida no era transaccional — el borrado de chunks stale que fallaba dejaba los puntos nuevos sin entrada en el manifiesto (inborables por el prune) |
 | **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |

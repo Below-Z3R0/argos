@@ -292,7 +292,8 @@ más lento que esperar una vez.
 `BatchSize: 64` hardcodeado (`cmd/argosctl/main.go`). El default de `resources.batch` en la config
 es `1`, que es el tamaño de lote *del embedder*, no del upsert. El default interno de
 `Options.BatchSize` cuando es `<= 0` es `128` (`ingest.go:93-95`). Los tres números son
-distintos y sólo uno está en la config: ver `bugs.md` (BUG-7).
+distintos y sólo uno está en la config: ver `bugs.md` (BUG-9, PROPUESTO — el cableado cae en
+`cmd/argosctl` + `internal/config`, fuera de este paquete).
 
 **RAM.** El pico de memoria es el lote: los vectores de todos los chunks del archivo se materializan
 juntos en `vecs` antes de convertirse en puntos (`ingest.go:253-281`), y `toEmbed` son **todos** los
