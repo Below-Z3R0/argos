@@ -95,6 +95,7 @@ usa son la misma. Sólo se expande un `~` inicial (`~` o `~/...`): `~user/x` no 
 | Variable | Efecto | Default | Se lee en |
 |---|---|---|---|
 | `ARGOS_HOME` | Raíz de estado: `config.yaml`, `models/`, `data/`, `dbs/`, `runtime/`. | `~/Services/argos` | `defaultHome()` — `config.go:269` |
+| | Un `ARGOS_HOME` **relativo** se rechaza: `FilePath()` falla y `Home()` devuelve `""` (una raíz relativa hace depender cada ruta del directorio de trabajo). | | `FilePath()`, `Home()` |
 | `ARGOS_CONFIG` | Ruta **completa** del `config.yaml`. Gana sobre `ARGOS_HOME`. | — (`Home()/config.yaml`) | `FilePath()` — `config.go:149` |
 | `ARGOS_COMPOSE_DIR` | Checkout donde `argosctl init` escribe el `.env` del stack. | el checkout con `compose.yaml` que exista bajo `~/Documents/Github` | `defaultCompose()` — `config.go:310` |
 | `ARGOS_VAULT` | Corpus por defecto (lo que se indexa). | `~/Documents/Knowledge` | `defaultVault()` — `config.go:288` |

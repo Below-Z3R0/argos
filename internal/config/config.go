@@ -155,6 +155,9 @@ func FilePath() (string, error) {
 	if home == "" {
 		return "", errors.New("cannot resolve the home directory")
 	}
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("the home directory must be absolute, got %q", home)
+	}
 	return filepath.Join(home, "config.yaml"), nil
 }
 
@@ -313,8 +316,16 @@ func (c Config) Validate() error {
 // Home is the state root: models, runtime, bases and the config file all live
 // under it, so one directory holds everything the service needs and a backup
 // is a single copy.
+//
+// It returns "" when the root cannot be resolved, including when ARGOS_HOME
+// is relative: a relative root would make every path derived from it depend
+// on the working directory.
 func Home() string {
-	return defaultHome()
+	home := defaultHome()
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	return home
 }
 
 func defaultHome() string {
