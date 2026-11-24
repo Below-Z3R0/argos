@@ -29,7 +29,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 |---|---|---|
 | `Include` | Extensiones a conservar (`".md"`, `"pdf"`). **Vacío significa todas** | `[".md"]` |
 | `Exclude` | Extensiones a quitar del conjunto incluido | vacío |
-| `ExcludeDirs` | Directorios a saltear por **nombre base**, a cualquier profundidad, **sin distinguir mayúsculas** | `[".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"]` |
+| `ExcludeDirs` | Directorios a saltear por **nombre base**, a cualquier profundidad, **sin distinguir mayúsculas**. Una entrada que empieza con `/` es un patrón anclado a la raíz | `[".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"]` |
 | `MaxSize` | Saltea archivos mayores a N bytes. `0` = sin límite | `0` |
 
 ## El filtro de extensiones
@@ -64,7 +64,9 @@ Un archivo sin extensión (`README`) tiene ext `""`, así que **no entra** con e
 | `node_modules`, `venv` | Sí | idem, por nombre base |
 
 `ExcludeDirs` matchea el **nombre base**, no la ruta: `ExcludeDirs: ["build"]` saltea
-`/a/build/` y `/b/build/`. No hay forma de excluir "solo el `build` de la raíz".
+`/a/build/` y `/b/build/`. Para excluir solo el `build` de la raíz hay que anclar el patrón con
+`/`: `ExcludeDirs: ["/build"]` saltea `<root>/build` y nada más. Las dos formas conviven: un
+nombre sin `/` sigue matcheando a cualquier profundidad.
 
 El `.gitignore` no se sigue por decisión de diseño: el vault personal no es un checkout de git, y
 un archivo ignorado por git puede ser justo el documento que se quiere indexar. Cuando el filtro
