@@ -14,7 +14,7 @@ o ergonomicidad.
 **Severidad: HIGH**
 **`internal/config/config.go:317`** (helper en `config.go:309-318`)
 
-**Estado: ARREGLADO** — commits `4a50706` y `2f8c1d4`.
+**Estado: ARREGLADO** — commits `4a50706` y `19dc40f`.
 
 **Qué cambió.** `defaultCompose()` ya no devuelve una ruta fija: busca el primer
 checkout que **exista y tenga un `compose.yaml`** (`~/Documents/Github/Argos/argos`,
@@ -635,7 +635,7 @@ colección.
 
 | # | Bug | Severidad | Ubicación | Estado | Commit |
 |---|---|---|---|---|---|
-| BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706` |
+| BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706`, `19dc40f` |
 | BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:139` | **PROPUESTA** | — |
 | BUG-5 | La precedencia real es `archivo > env > default` | MEDIUM | `config.go:172` | **PROPUESTA** | — |
 | BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **PROPUESTA** | — |
