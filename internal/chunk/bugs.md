@@ -563,6 +563,20 @@ error es invisible porque `Chunk.Tokens` miente: dice 67, y el tope era 60.
 
 ## B-4 — El título se duplica en el encabezado del chunk
 
+**Estado:** 🟡 **PROPUESTA** (2026-11-24) — **no se implementa.** El arreglo
+es de una línea en `header()`: si la ruta de sección ya empieza con el
+título, quitar el prefijo (`"A > A > B"` → `"A > B"`).
+**Por qué no se implementa:** el encabezado va **dentro** del texto indexado,
+así que cambiarlo cambia el sha256 del chunk y con él su `ID`: **todos** los
+IDs del vault cambian y hay que re-embeber y recrear todos los puntos. Es un
+cambio de contrato del texto indexado, no un bug local: lo decide quien
+manda sobre el índice (mismo argumento que B-7 y B-9).
+**Qué se gana:** cada chunk deja de gastar presupuesto en el título repetido
+y el embedding deja de ver el mismo contexto dos veces.
+**Qué se pierde:** con el arreglo, el encabezado del texto ya no dice en qué
+sección está el pasaje (solo el padre) — el `heading` del payload lo sigue
+diciendo — y hay que reindexar el vault entero.
+
 **Severidad:** baja · **Archivo:** `chunk.go:116-127` · **Origen del path:**
 `internal/parse/markdown.go:121-125`
 
