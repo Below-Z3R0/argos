@@ -4,7 +4,7 @@
 
 ```
 Cobertura:  41.3%  →  100.0%   de statements del paquete
-Tests:      5 test funs (antes) → 29 (ahora)  = 41 casos, con subtests
+Tests:      5 test funs (antes) → 34 (ahora)  = 55 casos, con subtests
 Comando:    go test ./internal/api/... -cover -count=1
 ```
 
@@ -18,6 +18,23 @@ gofmt -l internal/api/                        # vacío
 Todos los tests son **deterministas**: `httptest`, un `Engine` falso, sin red, sin
 `argosd`, sin Qdrant, sin modelo ONNX. No hay `t.Skip()` y no hay test que dependa
 del orden.
+
+## Tanda MED/LOW — 2026-11-24 (`mod/api-med2`)
+
+Se agregaron 5 test funs y se **invirtieron** 4 que afirmaban un bug. Ningún test
+se borró y no se agregó ningún `t.Skip`.
+
+| Test | Qué cierra |
+|---|---|
+| `TestPanicInHandlerReturns500` | **BUG-001** (invierte `TestPanicInHandlerDoesNotKillTheServer`): un panic → 500 con mensaje neutro, sin el valor del panic en el cuerpo, con la ruta en el log, y el servidor sigue sirviendo |
+| `TestModelLoadInvalidRequestIs400` | **BUG-002**: `ErrInvalidRequest` en load → 400. 6 casos, incluida la precedencia sobre `ErrModelUnavailable` |
+| `TestModelUnloadInvalidRequestIs400` | **BUG-002**: el caso simétrico de unload |
+| `TestSearchDistinguishesTooLargeFromInvalidJSON` | **BUG-003**: cuerpo grande y JSON inválido tienen mensajes distintos |
+| `TestStatusStays200WhenEngineIsNotReady` | **BUG-004**: fija el contrato actual de `/v1/status` (200 + `ready:false`) mientras la corrección queda propuesta |
+| `TestSearchRejectsTrailingGarbage` | **BUG-006** (invierte `TestSearchIgnoresTrailingGarbage`): el body tiene que ser un valor JSON |
+| `TestReadOnlyEndpointsRejectWriteMethods` | **BUG-007** (invierte `TestReadOnlyEndpointsAcceptAnyMethod`): las rutas de lectura rechazan los métodos de escritura con 405 |
+| `TestModelLoadDefaultsToAll` | **BUG-010** (invierte la aserción): un modelo de solo espacios → `all` |
+| `TestModelLoadTrimsTheModelID` | **BUG-010**: un id con padding llega al catálogo recortado |
 
 ## El doble de test
 

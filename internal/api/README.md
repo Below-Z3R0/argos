@@ -4,9 +4,10 @@ Capa HTTP de Argos. Traduce requests JSON a llamadas del motor (`internal/servic
 vuelve JSON. Es la **única** superficie por la que hablan los clientes: `argosctl`
 (REST) y el tool `search` del MCP.
 
-Un archivo de código: `server.go`. Sin estado propio, sin dependencias de red. Todo
-lo que el módulo es, está en ese archivo, más un middleware de `recover()` que
-rodea el `ServeMux` (ver BUG-001).
+Un archivo de código: `server.go` (293 líneas). Sin estado propio, sin dependencias
+de red. Todo lo que el módulo es, está en ese archivo, más un middleware de
+`recover()` que rodea el `ServeMux` (ver BUG-001) y tres helpers —
+`requireMethod`, `decodeJSON` y `statusForLoad`.
 
 ## Superficie
 
@@ -108,8 +109,8 @@ Qdrant caído. Para readiness usar `/readyz`.
 
 ## Contrato de errores (NO cambiar sin romper clientes)
 
-`server.go:70-82`. Este mapeo es lo que ve `argosctl` y el tool MCP. Si cambia una fila,
-cambia el comportamiento de los clientes.
+Este mapeo es lo que ve `argosctl` y el tool MCP. Si cambia una fila, cambia el
+comportamiento de los clientes.
 
 | Error del motor | HTTP | Por qué |
 |---|---|---|
@@ -140,11 +141,11 @@ Tabla de errores, versión 1:
 
 | Dónde | Límite | Código |
 |---|---|---|
-| body de `/v1/search` | **1 MiB** (`http.MaxBytesReader`, `1<<20`) | `server.go:58` |
-| body de `/v1/models/*` | **64 KiB** (`http.MaxBytesReader`, `1<<16`) | `server.go:131` |
-| timeout de `/v1/search` | **2 min** (`context.WithTimeout`) | `server.go:67` |
-| timeout de `/v1/models/load` | **5 min** | `server.go:139` |
-| timeout de `/readyz` | **2 s** | `server.go:103` |
+| body de `/v1/search` | **1 MiB** (`http.MaxBytesReader`, `1<<20`) | `decodeJSON` |
+| body de `/v1/models/*` | **64 KiB** (`http.MaxBytesReader`, `1<<16`) | `decodeJSON` |
+| timeout de `/v1/search` | **2 min** (`context.WithTimeout`) | `search` |
+| timeout de `/v1/models/load` | **5 min** | `modelAction` |
+| timeout de `/readyz` | **2 s** | `readyz` |
 
 El body de `/v1/models/*` es mucho más chico a propósito: el payload es un solo string.
 El de `/v1/search` es 1 MiB porque puede traer `filter` y listas de DBs.
@@ -178,7 +179,7 @@ srv := api.New(engine)          // engine cumple api.Engine
 http.ListenAndServe(":8080", srv.Handler())
 ```
 
-`Engine` (`server.go:16-26`) es el subconjunto de `internal/service` que usa la capa HTTP:
+`Engine` (el `Engine` de `server.go`) es el subconjunto de `internal/service` que usa la capa HTTP:
 `Search`, `Status`, `Metrics`, `Ready`, `Load`, `LoadModel`, `Unload`, `UnloadModel`.
 `service.Engine` lo implementa tal cual. La interfaz existe justamente para poder doblarla
 en tests: el módulo se prueba entero con un fake, sin red y sin `argosd`.
