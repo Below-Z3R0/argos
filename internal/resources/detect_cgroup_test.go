@@ -66,10 +66,56 @@ func TestAvailableRAMMBCgroupV1(t *testing.T) {
 	}
 }
 
-func TestAvailableRAMMBZeroWhenNothingIsReadable(t *testing.T) {
+func TestAvailableRAMMBUnknownWhenNothingIsReadable(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "nope")
-	if got := availableRAMMB(missing, missing, missing, missing, missing); got != 0 {
-		t.Fatalf("availableRAMMB = %d, want 0 (desconocido, no bloquear)", got)
+	if got := availableRAMMB(missing, missing, missing, missing, missing); got != UnknownRAMMB {
+		t.Fatalf("availableRAMMB = %d, want %d (desconocido, no bloquear)", got, UnknownRAMMB)
+	}
+}
+
+// Un cgroup v1 con límite legible pero uso ilegible es el mismo caso que
+// el v2 (BUG-13): el módulo no puede decir cuánto queda libre, así que
+// descarta la rama del cgroup y devuelve la cifra del host. Nunca el
+// límite entero como si estuviera libre.
+func TestAvailableRAMMBCgroupV1UnreadableUsageFallsBackToTheHost(t *testing.T) {
+	dir := t.TempDir()
+	meminfo := write(t, dir, "meminfo", "MemAvailable: 3085000 kB\n")
+	missing := filepath.Join(dir, "nope")
+	v1Limit := write(t, dir, "limit_in_bytes", "1610612736\n") // 1.5 GiB
+	// usage_in_bytes no existe: el uso no se puede leer.
+
+	if got := availableRAMMB(meminfo, missing, missing, v1Limit, missing); got != 3012 {
+		t.Fatalf("availableRAMMB = %d MB, want 3012 (usage v1 ilegible: cae al host)", got)
+	}
+}
+
+// Un cgroup cuyo uso supera el límite (el kernel cuenta el uso por debajo
+// del límite, pero el redondeo a MB puede cruzarlo) da free negativo.
+// El módulo lo recorta a 0, que significa "agotado de verdad" — y el
+// consumidor bloquea con 0.
+func TestAvailableRAMMBClampsNegativeFreeToZero(t *testing.T) {
+	dir := t.TempDir()
+	meminfo := write(t, dir, "meminfo", "MemAvailable: 3085000 kB\n")
+	cgMax := write(t, dir, "memory.max", "1048576\n")     // 1 MiB
+	cgCur := write(t, dir, "memory.current", "2097152\n") // 2 MiB usados
+	missing := filepath.Join(dir, "nope")
+
+	if got := availableRAMMB(meminfo, cgMax, cgCur, missing, missing); got != 0 {
+		t.Fatalf("availableRAMMB = %d MB, want 0 (agotado de verdad)", got)
+	}
+}
+
+// Un archivo de cgroup con basura donde va el número no es legible: el
+// módulo lo trata como "no hay cgroup", no como "cgroup de 0 bytes".
+func TestAvailableRAMMBIgnoresUnparsableCgroupFiles(t *testing.T) {
+	dir := t.TempDir()
+	meminfo := write(t, dir, "meminfo", "MemAvailable: 3085000 kB\n")
+	cgMax := write(t, dir, "memory.max", "no soy un numero\n")
+	cgCur := write(t, dir, "memory.current", "0\n")
+	missing := filepath.Join(dir, "nope")
+
+	if got := availableRAMMB(meminfo, cgMax, cgCur, missing, missing); got != 3012 {
+		t.Fatalf("availableRAMMB = %d MB, want 3012 (cgroup ilegible: cae al host)", got)
 	}
 }

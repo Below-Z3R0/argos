@@ -11,6 +11,7 @@ import (
 	"github.com/Below-Z3R0/argos/internal/config"
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
 	"github.com/Below-Z3R0/argos/internal/registry"
+	"github.com/Below-Z3R0/argos/internal/resources"
 	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
@@ -714,12 +715,21 @@ func TestCheckRAM(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a RAM error")
 	}
-	// BUG-15: fail-open cuando no se puede leer la RAM del host.
-	e.ramAvailable = func() int { return 0 }
+	// -1 = "no pude medir" (resources.UnknownRAMMB): fail-open, no bloquea.
+	e.ramAvailable = func() int { return resources.UnknownRAMMB }
 	if err := e.checkRAM(registry.Model{ID: "m", Specs: registry.Specs{RAMMB: 1024}}); err != nil {
-		t.Fatalf("BUG-15 reproducido pero cambió: %v", err)
+		t.Fatalf("unknown ram must not block: %v", err)
 	}
-	// ramAvailable nil también es fail-open.
+	// 0 = la memoria se agotó de verdad: el guard bloquea (BUG-11).
+	e.ramAvailable = func() int { return 0 }
+	err = e.checkRAM(registry.Model{ID: "m", Specs: registry.Specs{RAMMB: 1024}})
+	if err == nil {
+		t.Fatal("exhausted ram must block the load")
+	}
+	if !errors.Is(err, ErrInsufficientRAM) {
+		t.Fatalf("error = %v, want ErrInsufficientRAM", err)
+	}
+	// ramAvailable nil es "no pude medir" también: fail-open.
 	e.ramAvailable = nil
 	if err := e.checkRAM(registry.Model{ID: "m", Specs: registry.Specs{RAMMB: 1024}}); err != nil {
 		t.Fatalf("nil ramAvailable should not fail: %v", err)

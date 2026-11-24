@@ -24,8 +24,8 @@ devuelve un entero; `internal/service` lo compara con `RAMMB + 256` y arma el
 error:
 
 ```go
-// internal/service/engine.go:805-807
-if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+// internal/service/engine.go:838-840
+if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
     return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
         m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
 }
@@ -64,7 +64,8 @@ paquetes** y solo uno de los dos sabe por qué falló.
 
 ## BUG-02 — El guard lee la RAM del host, no la del contenedor
 
-**Estado:** ⚠️ **arreglado a medias** — `AvailableRAMMB` lee el límite de cgroup (v2 `memory.max`/`memory.current`, v1 `limit_in_bytes`/`usage_in_bytes`) y lo usa cuando es menor que `MemAvailable` del host. 5 tests con archivos falsos en `detect_cgroup_test.go`. **Pero** lee las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (ver **BUG-10**). Además el `0` de "cgroup agotado" se confunde con el `0` de "desconocido" (**BUG-11**).
+**Estado:** ⚠️ **arreglado a medias** — `AvailableRAMMB` lee el límite de cgroup (v2 `memory.max`/`memory.current`, v1 `limit_in_bytes`/`usage_in_bytes`) y lo usa cuando es menor que `MemAvailable` del host. 5 tests con archivos falsos en `detect_cgroup_test.go`. **Pero** lee las rutas de la **raíz** de la jerarquía, no las del cgroup del proceso: fuera de Docker el archivo no existe y el límite se ignora (ver **BUG-10**). Además el `0` de "cgroup agotado" se confundía con el `0` de "desconocido" (**BUG-11**, ya
+arreglado: el centinela de "no pude medir" pasó a ser `-1`).
 **Severidad:** HIGH
 **Archivo:** `internal/resources/detect.go:107-124`
 
@@ -234,7 +235,7 @@ exponen con el tamaño de VRAM; las integradas, no) o chequear el bus PCI.
 `internal/service/engine.go:797-810` (el guard)
 
 ```go
-if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
     return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB", ...)
 }
 ```
@@ -272,7 +273,7 @@ como "cargar aunque el guard diga que no". Con eso, el diagnóstico de un
 ```go
 const ramHeadroomMB = 256
 ...
-if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
 ```
 
 El margen vive en `internal/service`, no en el módulo que mide la memoria.
@@ -303,26 +304,31 @@ proporcional: `RAMMB * 1.15` o `RAMMB + max(256, RAMMB/8)`.
 
 ## BUG-08 — `AvailableRAMMB` devuelve 0 = "desconocido", y el guard lo interpreta como "no bloquear"
 
+**Estado:** ✅ **arreglado** — `AvailableRAMMB` devuelve `UnknownRAMMB` (**-1**) cuando no puede
+medir, y el `0` queda reservado para "la memoria se agotó de verdad". El guard de
+`internal/service` compara `available >= 0`: el `-1` no bloquea (política explícita), el `0` sí.
 **Severidad:** LOW (contractual, pero es la fuente de un modo de falla silencioso)
-**Archivo:** `internal/resources/detect.go:105-106`,
-`internal/service/engine.go:805`
+**Archivo:** `internal/resources/detect.go:105-116` (el centinela y la lectura),
+`internal/service/engine.go:828-845` (el consumidor)
 
 ```go
-// AvailableRAMMB returns MemAvailable in megabytes. It returns 0 when the
-// platform does not expose it, which callers treat as "unknown, do not block".
+// UnknownRAMMB es el centinela de "no pude medir". No es 0: cero significa
+// que la memoria se agotó, y confundir los dos casos desactiva el guard justo
+// cuando tiene que bloquear.
+const UnknownRAMMB = -1
 ```
 
-El 0 es ambiguo a propósito: "desconocido" y "no hay memoria" son el mismo
-número. El caller lo desambigua con `available > 0 &&`, o sea **el 0 no
-bloquea nunca**.
+El 0 era ambiguo: "desconocido" y "no hay memoria" eran el mismo número. El caller lo
+desambiguaba con `available > 0 &&`, o sea **el 0 no bloqueaba nunca**.
 
-Verificado que los tres caminos de error existen y devuelven 0:
+Verificado que los cuatro caminos de error existen y devuelven `-1`:
 
 | Situación | Resultado | Cubierto por |
 |---|---|---|
-| `/proc/meminfo` no existe (contenedor mínimo sin `/proc`) | `0` | `TestAvailableRAMMBInFakeProc` caso `missing` |
-| `MemAvailable` ausente (kernel < 3.14) | `0` | `TestAvailableRAMMBInFakeProc` caso `nofield` |
-| `MemAvailable` no numérico | `0` | `TestAvailableRAMMBInFakeProc` caso `badvalue` |
+| `/proc/meminfo` no existe (contenedor mínimo sin `/proc`) | `-1` (`UnknownRAMMB`) | `TestAvailableRAMMBInFakeProc` caso `missing` |
+| `MemAvailable` ausente (kernel < 3.14) | `-1` (`UnknownRAMMB`) | `TestAvailableRAMMBInFakeProc` caso `nofield` |
+| `MemAvailable` no numérico | `-1` (`UnknownRAMMB`) | `TestAvailableRAMMBInFakeProc` caso `badvalue` |
+| `MemAvailableX:` (campo mal escrito) | `-1` (`UnknownRAMMB`) | `TestAvailableRAMMBInFakeProc` caso `wrongfield` |
 
 **Por qué importa:** el modo de falla es **fail-open**. Si la lectura falla,
 el guard se desactiva en silencio y Argos carga el modelo que fuera. Un
@@ -334,10 +340,14 @@ contenedor minimalista, da 0 y el control desaparece. La prueba de que el
 camino es real está en `detect_ram_fakeproc_test.go`, que monta un tmpfs
 vacío sobre `/proc` y reproduce el caso exacto.
 
-**Arreglo:** que la función devuelva `(int, error)` o un valor centinela
-distinto (`-1`) para "desconocido", y que el caller decida qué hacer: hoy
-"no bloquear" es una decisión de política escondida en una comparación
-numérica.
+**Arreglo (aplicado):** el centinela `UnknownRAMMB = -1` para "desconocido", y el guard
+compara `available >= 0`: el `-1` no bloquea y el `0` sí. La política de "no bloquear" cuando
+no hay dato sigue existiendo, pero ya no está escondida en una comparación numérica que
+también confundía el `0` de "agotado".
+
+**Lo que queda abierto:** el `-1` sigue siendo *fail-open* — si no se puede medir, la carga
+pasa. Eso es una decisión, no un accidente: tratar un número inexistente como "hay memoria"
+sería peor. Pero ahora los dos casos son **números distintos** y el consumidor los distingue.
 
 ---
 
@@ -515,35 +525,40 @@ en la jerarquía v1. Usar la raíz solo cuando el path es `/`.
 
 ## BUG-11 — HIGH — cgroup agotado devuelve 0, y 0 significa "desconocido, no bloquear": el guard se desactiva justo cuando el OOM es inminente
 
-**Archivo:** `internal/resources/detect.go:121-129` (el `free` y el `0`),
-`internal/service/engine.go:805` (el consumidor)
+**Estado:** ✅ **arreglado** — el `0` del cgroup agotado ya no se confunde con el "no sé": el
+centinela de "no pude medir" pasó a `-1` (`UnknownRAMMB`) y el guard compara `available >= 0`,
+así que un cgroup lleno **bloquea** la carga.
+**Archivo:** `internal/resources/detect.go:121-141` (el `free` y el centinela),
+`internal/service/engine.go:828-845` (el consumidor)
 
 ```go
 free := limit - used
-if free < 0 { free = 0 }
-if host == 0 || free < host { return free }
+if free < 0 { free = 0 }        // agotado de verdad, no desconocido
+if host < 0 || free < host { return free }
 ```
 
 Cuando el cgroup está **lleno** (`used >= limit`), `free` es 0 y el módulo
 devuelve 0. El consumidor interpreta ese 0 como *"no sé, no bloquees"*:
 
 ```go
-if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {   // engine.go:805
+if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {  // engine.go:840
 ```
 
-`available > 0` es falso → **no bloquea** → Argos carga el modelo de 1,6 GB en
-un cgroup sin memoria → OOM kill. Justo lo contrario de lo que el arreglo
-buscaba.
+Con el `> 0` viejo, `available > 0` era falso → **no bloquea** → Argos cargaba el modelo de
+1,6 GB en un cgroup sin memoria → OOM kill. Justo lo contrario de lo que el arreglo buscaba.
+Con `>= 0` y el `-1` de "no sé", el `0` del cgroup agotado **bloquea** y solo el `-1` pasa.
 
 **Verificado** (archivos falsos, `availableRAMMB` con `memory.max` = 2 GiB y
 `memory.current` = 2 GiB):
 
 ```
 cgroup lleno (used == limit): availableRAMMB = 0
-=> el guard (available > 0) lo trata como 'desconocido' y NO bloquea
+=> el guard (available >= 0) lo trata como 'agotado' y BLOQUEA
 ```
 
-El mismo 0 aparece por el **redondeo a MB**, y ahí es un bug por sí solo:
+El mismo 0 aparece por el **redondeo a MB**. Antes eso era un bug por sí solo, porque el 0
+significaba "desconocido"; ahora el 0 significa "agotado", que es lo que corresponde a un
+límite de cero bytes:
 
 ```
 memory.max=0        => availableRAMMB = 0    (límite legal en v2: "cero bytes")
@@ -552,19 +567,19 @@ memory.max=1048575  => availableRAMMB = 0    (1 MiB - 1 byte)
 memory.max=1048576  => availableRAMMB = 1
 ```
 
-`int(limit / (1 << 20))` trunca: cualquier límite por debajo de 1 MiB se
-convierte en 0 MB, y 0 es el centinela de "desconocido". Con el límite del
-host el 0 casi nunca ocurría (`MemAvailable` no baja de 0 en la práctica);
-con cgroups el 0 es un valor **legítimo y frecuente**.
+`int(limit / (1 << 20))` trunca: cualquier límite por debajo de 1 MiB se convierte en 0 MB.
+Con el límite del host el 0 casi nunca ocurría (`MemAvailable` no baja de 0 en la práctica);
+con cgroups el 0 es un valor **legítimo y frecuente** — y ahora significa lo que dice.
 
 **Por qué importa:** el centinela "0 = desconocido, no bloquear" era inocuo
 cuando el 0 solo podía significar "no pude leer". Con el cgroup el 0
 significa dos cosas distintas —"no sé" y "no hay ni un byte"— y el guard
 resuelve la ambigüedad siempre en la dirección que **deja pasar** la carga.
 
-**Arreglo:** separar "desconocido" de "cero disponible" (un valor centinela
-distinto, o devolver `(int, error)`), y que el guard bloquee cuando el
-cgroup dice cero.
+**Arreglo (aplicado):** separar "desconocido" de "cero disponible" con el centinela
+`UnknownRAMMB = -1`, y que el guard bloquee cuando el cgroup dice cero (`available >= 0`).
+Cubierto por `TestRegresionCgroupExhaustedReturnsZero` (en el módulo) y por `TestCheckRAM`
+(en `internal/service`: `available = 0` da `ErrInsufficientRAM`, `available = -1` no bloquea).
 
 ---
 
@@ -606,31 +621,43 @@ límites aplicables.
 
 ## BUG-13 — MEDIUM — Lectura parcial: si `memory.current` es ilegible, `used = 0` y el módulo reporta el límite ENTERO como libre
 
-**Archivo:** `internal/resources/detect.go:157-160` y `detect.go:164-167`
+**Estado:** ⚠️ **arreglado a medias** — el módulo ya no inventa memoria: cuando el uso del cgroup
+no se puede leer, la rama del cgroup se descarta entera (`cgroupMemoryMB` devuelve `false`) y el
+número viene del host. Lo que queda abierto es que ese número del host puede **superar** el
+límite del cgroup, que es justo el dato que se perdió.
+**Archivo:** `internal/resources/detect.go:163-166` y `detect.go:170-173`
 
 ```go
 used, useOK := readBytes(cg2Current)
 if !useOK {
-    used = 0          // <-- "no sé cuánto se usa" se convierte en "se usa 0"
+    // No pude leer el uso: no puedo decir cuánto queda libre.
+    return 0, 0, false
 }
 ```
 
 **Verificado** (`memory.max` legible, `memory.current` inexistente):
 
 ```
-memory.max legible, memory.current ILEGIBLE => 2048
-(reporta todo el limite como libre)
+memory.max legible, memory.current ILEGIBLE => 3012   (la figura del host)
+(ya no reporta 2048 = todo el límite como libre)
 ```
 
-El módulo devuelve **2048 MB libres** cuando en realidad el cgroup puede
-estar casi lleno. La respuesta a "no pude leer el uso" debería ser
-"desconocido", no "el límite entero está libre".
+Antes el módulo devolvía **2048 MB libres** —el límite entero— cuando en realidad el cgroup
+puede estar casi lleno. Ahora la rama del cgroup se descarta y el número es la medición del
+host: no inventa memoria, pero **tampoco aplica el límite** del cgroup.
 
-**Por qué importa:** es el modo de falla más optimista posible ante un error
-de I/O, y ocurre con un cambio de permisos o una lectura transitoria.
+**Por qué importa:** era el modo de falla más optimista posible ante un error de I/O, y ocurre
+con un cambio de permisos o una lectura transitoria. El residuo que queda es del mismo tipo,
+aunque menor: si el host tiene más memoria libre que el límite del cgroup, el número reportado
+puede ser mayor que lo que el cgroup permite.
 
-**Arreglo:** si el uso no se puede leer, devolver el centinela de
-"desconocido" en vez de asumir 0.
+**Arreglo (aplicado):** si el uso no se puede leer, la rama del cgroup se descarta en vez de
+asumir `used = 0`. Cubierto por `TestRegresionUnreadableUsageFallsBackToTheHost`.
+
+**Arreglo pendiente:** cuando el límite del cgroup es legible pero el uso no, lo correcto sería
+reportar el **menor** entre host y límite (el límite es un techo, no una promesa) —o el
+centinela `-1`. Requiere que `cgroupMemoryMB` distinga "no hay cgroup" de "hay cgroup pero no
+puedo medir el uso".
 
 ---
 
@@ -826,7 +853,8 @@ consumidores deberían dejar de pasar `device_id`.
 
 - **Redondeo a MB, verificado:** 1,5 GiB (`1610612736`) → **1536** exactos;
   `1048576` → 1; `1048575` → 0. La conversión del **límite** es correcta en
-  el caso redondo; el problema es solo el 0 (BUG-11).
+  el caso redondo. El `0` ya no significa "desconocido" (BUG-11 arreglado):
+  ahora significa "agotado".
 - **Swap, extensión de BUG-03:** cgroup v2 expone `memory.swap.max` y
   `memory.swap.current` y el módulo no mira ninguno. Con
   `--memory=256m --memory-swap=768m` el presupuesto real del contenedor es

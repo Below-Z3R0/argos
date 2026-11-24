@@ -125,7 +125,7 @@ factory (`Factories.Embedder`) es la costura. Ningún test la exercise con ONNX.
 | `TestRerankerFactoryReturningNilIsAnError` | Idem para el reranker |
 | `TestConcurrentEmbedderLoadIsDeduplicated` | 4 goroutines → **una** sesión (el lock de carga por clave) |
 | `TestConcurrentRerankerLoadIsDeduplicated` | 3 goroutines → **un** reranker |
-| `TestCheckRAM` | Las cuatro ramas del guard: sin `ram_mb` → pasa; RAM suficiente → pasa; insuficiente → error; **fail-open** con `available = 0` y con `ramAvailable = nil` (BUG-15) |
+| `TestCheckRAM` | Las cinco ramas del guard: sin `ram_mb` → pasa; RAM suficiente → pasa; insuficiente → error; `available = 0` (**agotada**) → **bloquea** con `ErrInsufficientRAM`; `available = -1` (`resources.UnknownRAMMB`, **no pude medir**) → **no bloquea**; `ramAvailable = nil` → tampoco bloquea (BUG-15) |
 | `TestEmbedderRAMErrorIsModelUnavailable` | El error del guard se envuelve en `ErrModelUnavailable` (503 en el API) |
 
 **Config**
