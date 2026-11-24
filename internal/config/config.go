@@ -304,8 +304,20 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// composeCandidates are the checkout roots where the stack may live. The
+// first one that really holds a compose.yaml wins.
+var composeCandidates = []string{
+	filepath.Join("Documents", "Github", "Argos", "argos"),
+	filepath.Join("Documents", "Github", "argos"),
+}
+
 // defaultCompose is where `argosctl init` writes the stack's .env: the
 // repository checkout, not a copy under Documents/Docker.
+//
+// The default is resolved by looking for a checkout that exists instead of
+// by pinning a path that may be gone: a default that points nowhere makes
+// `init` write nothing and report nothing. When no checkout is found the
+// result is empty, and `argosctl init` skips the compose step.
 func defaultCompose() string {
 	if dir := os.Getenv("ARGOS_COMPOSE_DIR"); dir != "" {
 		return dir
@@ -314,5 +326,18 @@ func defaultCompose() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, "Documents", "Github", "argos")
+	for _, rel := range composeCandidates {
+		dir := filepath.Join(home, rel)
+		if isComposeCheckout(dir) {
+			return dir
+		}
+	}
+	return ""
+}
+
+// isComposeCheckout reports whether dir holds the compose file the stack is
+// started with. The .env has to live next to the compose.yaml that reads it.
+func isComposeCheckout(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "compose.yaml"))
+	return err == nil && !info.IsDir()
 }

@@ -63,7 +63,9 @@ Paths.Vault  ──ARGOS_VAULT────────────────�
               └─$HOME/Documents/Knowledge─────────────► ~/Documents/Knowledge
 
 Paths.Compose ─ARGOS_COMPOSE_DIR──────────────────────► $ARGOS_COMPOSE_DIR
-              └─$HOME/Documents/Github/argos──────────► ⚠ ruta rota (BUG-3)
+              ├─$HOME/Documents/Github/Argos/argos────► si tiene compose.yaml
+              ├─$HOME/Documents/Github/argos──────────► si tiene compose.yaml
+              └─(ninguno existe)─────────────────────► "" (init salta el compose)
 ```
 
 `Home()` **no** devuelve error: devuelve `""` si no se puede resolver el home. Eso obliga a
@@ -94,7 +96,7 @@ con `~` es rechazada por `Validate()` con un mensaje que no explica por qué.
 |---|---|---|---|
 | `ARGOS_HOME` | Raíz de estado: `config.yaml`, `models/`, `data/`, `dbs/`, `runtime/`. | `~/Services/argos` | `defaultHome()` — `config.go:269` |
 | `ARGOS_CONFIG` | Ruta **completa** del `config.yaml`. Gana sobre `ARGOS_HOME`. | — (`Home()/config.yaml`) | `FilePath()` — `config.go:149` |
-| `ARGOS_COMPOSE_DIR` | Checkout donde `argosctl init` escribe el `.env` del stack. | `~/Documents/Github/argos` ⚠ **roto** | `defaultCompose()` — `config.go:310` |
+| `ARGOS_COMPOSE_DIR` | Checkout donde `argosctl init` escribe el `.env` del stack. | el checkout con `compose.yaml` que exista bajo `~/Documents/Github` | `defaultCompose()` — `config.go:310` |
 | `ARGOS_VAULT` | Corpus por defecto (lo que se indexa). | `~/Documents/Knowledge` | `defaultVault()` — `config.go:288` |
 | `ARGOS_QDRANT_URL` | Endpoint gRPC de Qdrant (`host:port`). Se le quita el esquema `http://`/`https://`. | `127.0.0.1:6334` | `Default()` — `config.go:136` |
 | `ARGOS_SERVICE_URL` | URL de `argosd` para el fast path del CLI. | `http://127.0.0.1:7712` | `Default()` — `config.go:137` |
@@ -130,8 +132,9 @@ paths:
   `config.yaml`, `models/`, `data/`, `dbs/`, `runtime/`.
 - `vault`: el corpus de solo lectura. **No se valida**: puede ser relativa o vacía sin que
   `Validate()` se queje (ver BUG-6).
-- `compose`: el checkout del repo donde `init` escribe el `.env` del stack. Su default
-  está roto (BUG-3).
+- `compose`: el checkout del repo donde `init` escribe el `.env` del stack. El default
+  se **detecta**: es el primer checkout que exista y tenga un `compose.yaml`. Si no hay
+  ninguno, queda vacío y `init` salta el compose (BUG-3).
 
 ### `defaults` — un modelo por tarea
 
