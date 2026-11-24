@@ -376,12 +376,12 @@ cliente (`MaxConnsPerHost`) o un middleware con semáforo en el daemon, que es d
 se puede ver quién pidió qué.
 
 **Qué se pierde.** Sin un límite, el cliente que manda 10 búsquedas a la vez ve la
-última tardar ~10× y答题 504 en vez de un 429 que le dijera "esperá". Se pierde la
+última tardar ~10× y recibe 504 en vez de un 429 que le dijera "esperá". Se pierde la
 **señal de cola**: el 504 dice "timeout", no "estás saturado". El costo es que el
 cliente que puede reintentar no sabe si reintentar sirve.
 
 **Por qué no se arregla acá.** Poner el semáforo en `api` cambiaría el contrato HTTP
-(aparecería un 429 nuevo) y mixingaría dos política de despliegue —cuántas
+(aparecería un 429 nuevo) y mezclaría dos políticas de despliegue —cuántas
 búsquedas concurrentes y con qué timeout— en el módulo que sólo traduce HTTP. La
 decisión de cuánto es "mucho" es del que despliega, no del módulo.
 
