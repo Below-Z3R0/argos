@@ -101,10 +101,12 @@ caen.
 
 **Nota sobre el estado de BUG-2:** el arreglo `7767617` está bien hecho en lo
 que dice hacer —`All()` ya no tumba el prune— pero la entrada de BUG-2 lo marca
-como "✅ arreglado" y no lo está: BUG-7 es el mismo problema de fondo (un valor
+como "✅ arreglado" y no lo estaba: BUG-7 es el mismo problema de fondo (un valor
 ilegible deja puntos huérfanos) que sobrevivió al arreglo, ahora acotado a un
-archivo en vez de a todo el índice. El estado de BUG-2 debería ser "⚠️
-parcialmente arreglado", con BUG-7 como el resto que queda.
+archivo en vez de a todo el índice. Por eso el estado de BUG-2 fue "⚠️
+parcialmente arreglado", con BUG-7 como el resto que quedaba. **Con BUG-7
+cerrado (este commit), BUG-2 queda ✅ arreglado**: un valor ilegible ya no
+tumba el prune ni deja el archivo muerto.
 
 ---
 
@@ -173,7 +175,7 @@ mergearlo, pero eso esconde el bug en vez de arreglarlo: el default seguro es
 **Severidad:** HIGH
 **Archivo:** `internal/manifest/manifest.go:101-116` (`All`), `manifest.go:65-80` (`Get`),
 consecuencia en `internal/ingest/ingest.go:137` y `internal/ingest/ingest.go:323`
-**Estado:** ⚠️ **parcialmente arreglado** — `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas). **Lo que queda:** el archivo cuyo registro está corrupto quedó **muerto** — `Get()` sigue fallando en él, así que no se reindexa nunca más, y `All()` lo saltea, así que el prune tampoco lo puede borrar. Ver **BUG-7**. Y la distinción de errores que `ErrCorruptValue` promete no se cumple en `Get`: ver **BUG-8**.
+**Estado:** ✅ **arreglado** — `7767617` `fix(manifest): All saltea los valores ilegibles en vez de bloquear el prune`, y `4f7779b` cierra el resto (BUG-7). `All()` saltea y loguea los valores ilegibles; `AllWithCorrupt()` devuelve además qué claves no pudo leer. Un error de la base sigue fallando (son cosas distintas). Lo que quedaba era **BUG-7**: el archivo cuyo registro estaba corrupto quedaba **muerto** (`Get()` fallaba en él, así que no se reindexaba nunca más, y el prune no lo podía borrar). Cerrado en este commit: `Get` trata el registro ilegible como ausente y el `Put` de la corrida siguiente repara la entrada. La distinción de errores que `ErrCorruptValue` promete no se cumple en `Get`: ver **BUG-8** (abierto).
 
 `All` aborta en el primer valor que no sea JSON válido:
 
@@ -390,8 +392,10 @@ para fallar de inmediato y que el llamador decida.
 **Archivos:** `internal/manifest/manifest.go:135-153` (`AllWithCorrupt`),
 `internal/manifest/manifest.go:79-94` (`Get`),
 `internal/ingest/ingest.go:155-158` (`indexFile`), `internal/ingest/ingest.go:338` (`prune`)
-**Estado:** ❌ **abierto** — el arreglo de BUG-2 (`7767617`) evitó que un valor
-corrupto tumbara el prune entero, pero creó un archivo **zombi**.
+**Estado:** ✅ **arreglado** — `4f7779b` `fix(manifest): un registro ilegible se
+trata como ausente (BUG-7)`. El arreglo de BUG-2 (`7767617`) evitó que un valor
+corrupto tumbara el prune entero, pero creaba un archivo **zombi**: ahora `Get`
+lo trata como ausente y el `Put` de la corrida siguiente repara la entrada.
 
 `7767617` arregló BUG-2 haciendo que `All()` salte los valores ilegibles en vez
 de abortar. La mitad del problema estaba resuelta: el prune ya no se cae. Pero
@@ -480,20 +484,64 @@ archivo, y tras borrarlo del disco sus puntos quedan en el store. La
 reparación por `Delete` está verificada por test.
 
 **Arreglo:** `Get` y `All` tienen que dar el **mismo** veredicto sobre un
-valor ilegible. Dos opciones, y la segunda es la que cierra el agujero:
+valor ilegible. Se implementó la **opción 1** de las dos de abajo.
 
-1. `Get` deja de fallar y devuelve `(FileState{}, false, nil)` — el archivo se
-   reindexa como si fuera nuevo y el `Put` pisa el registro corrupto. Se
-   arregla solo, sin intervención del operador. El precio: se pierde la
-   señalización de "esto estaba roto", que se puede recuperar con `slog.Warn`,
-   como ya hace `All()`.
-2. `Get` sigue fallando, pero `ingest` trata `ErrCorruptValue` como
-   "reindexá desde cero": borra el registro con `man.Delete(rel)` y sigue. Es
-   explícito y no pierde el aviso.
+### Lo que se hizo
 
-Además, `All()` debería **contar** los registros saltados en el `Stats` de la
-corrida, para que `argosctl index` diga "1 registro ilegible" y no solo
-"1 archivo falló".
+`Get` ya no falla con un valor ilegible: lo trata como **ausente**.
+
+```go
+func (m *Manifest) Get(rel string) (FileState, bool, error) {
+	var st FileState
+	found := false
+	damaged := false
+	err := m.db.View(func(tx *bolt.Tx) error {
+		raw := tx.Bucket(bucket).Get([]byte(rel))
+		if raw == nil {
+			return nil
+		}
+		if uerr := json.Unmarshal(raw, &st); uerr != nil {
+			damaged = true
+			return nil
+		}
+		found = true
+		return nil
+	})
+	if err != nil {
+		return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
+	}
+	if damaged {
+		// Un registro danado existe pero no es usable: Get lo trata como
+		// ausente para que el archivo se reindexe (BUG-7). AllWithCorrupt
+		// sigue nombrando la clave para que el operador lo vea.
+		return FileState{}, false, nil
+	}
+	if found {
+		st.Rel = recordRel(rel, st)
+	}
+	return st, found, nil
+}
+```
+
+Qué cambia, en concreto:
+
+- **El archivo se reindexa.** `ingest.indexFile` llama a `man.Get(file.Rel)` y
+  aborta si hay error. Con `found == false` y `err == nil`, el archivo se indexa
+  como si fuera nuevo y el `Put` de esa corrida **pisa el registro dañado**: la
+  entrada queda sana sin intervención del operador.
+- **El prune vuelve a tener el handle de sus puntos.** El `Put` deja anotados
+  otra vez los ids de chunk (el id depende del contenido y del `rel`), así que
+  el prune puede volver a borrar sus puntos en Qdrant.
+- **El operador lo sigue viendo.** `AllWithCorrupt` no cambió: sigue nombrando
+  la clave ilegible, y `All()` la loguea con `slog.Warn`.
+- **Lo que sigue siendo error:** la falla de la base (`m.db.View`), que no es
+  un dato del usuario. `ErrCorruptValue` sigue existiendo para esa ruta (ver
+  BUG-8, que está abierto).
+
+**Verificado:** `TestGetTreatsADamagedRecordAsAbsent` (`Get` no falla,
+`found == false`, estado cero, y la clave sigue en la lista de corruptos) y
+`TestCorruptRecordIsTreatedAsAbsentByGetAndRepairedByPut` (además, el `Put`
+siguiente repara el registro y la entrada vuelve a `All()`).
 
 ---
 
@@ -591,7 +639,10 @@ documentado en ningún lado.
 **Severidad:** HIGH
 **Archivos:** `internal/manifest/manifest.go:145` (`AllWithCorrupt`),
 `internal/ingest/ingest.go:343-370` (`prune`)
-**Estado:** ❌ **abierto**
+**Estado:** ✅ **arreglado** — `ca4e546` `fix(manifest): la clave del bucket es la
+identidad del registro (BUG-9)`. La clave es la identidad: `All` y `Get`
+devuelven el `rel` de la **clave**, y la divergencia con el `rel` del valor se
+reporta con `slog.Warn` en vez de pasar en silencio.
 
 El manifiesto guarda el `rel` **dos veces**: en la clave del bucket y dentro
 del valor JSON. `Get` y `Delete` usan la **clave** (correcto: la clave es la
@@ -685,6 +736,37 @@ Si además se quiere que la corrupción sea **visible** en vez de solo
 inofensiva: `AllWithCorrupt` podría reportar como "corrupt" (o como una
 categoría nueva, "divergente") los registros cuyo `st.Rel` del valor no
 coincide con la clave. Eso convierte un bug de datos en una advertencia.
+
+### Lo que se hizo
+
+La clave del bucket **es** la identidad del registro. `AllWithCorrupt` ahora
+hace `st.Rel = string(k)` y `Get` hace lo mismo con el `rel` pedido: los dos
+verbos devuelven la misma identidad, y el `rel` que el prune usa para decidir
+(`present[st.Rel]`) y para borrar (`man.Delete(st.Rel)`) es siempre el de la
+clave.
+
+La divergencia entre la clave y el `rel` del valor **no se pierde**: se
+reporta con `slog.Warn("manifest: the rel in the value does not match the key")`,
+con la clave y el `rel` que el valor decía. Un registro que nombra un archivo
+que no es el suyo es datos dañados, y ahora quedan nombrados en el log en vez
+de pasar en silencio.
+
+Un cambio de segundo orden, pero del mismo bug: `Get` devolvía el `rel` del
+**valor** y ahora devuelve el de la **clave**. Sin eso, el arreglo de `All`
+habría dejado las dos apis con veredictos distintos sobre la misma identidad.
+
+**Verificado:**
+- `TestAllReturnsTheRelOfTheKeyNotTheValue` (era `TestAllReturnsTheRelFromTheValueNotTheKey`):
+  con la clave `clave.md` y el valor diciendo `otro.md`, `All` devuelve
+  `clave.md`, la lista de chunks sobrevive, `Delete(st.Rel)` borra la entrada
+  real, y el log nombra la divergencia.
+- `TestGetReturnsTheRelOfTheKeyNotTheValue`: `Get("clave.md")` devuelve
+  `Rel == "clave.md"` aunque el valor diga `otro.md`.
+
+**Efecto colateral favorable:** BUG-10 perdía su worst case (el registro
+fantasma no se podía borrar con la API, porque `Delete("")` es un no-op). Con la
+identidad por clave, `Delete` recibe una clave que existe y lo borra. El resto
+de BUG-10 sigue abierto y se cierra aparte.
 
 ---
 
@@ -961,6 +1043,14 @@ tests de esta revisión.
   `bugs.md`.
 
 ---
+
+## Commits de arreglo
+
+| Commit | Bug | Qué hizo |
+|---|---|---|
+| `7767617` | BUG-2 | `All` saltea los valores ilegibles en vez de bloquear el prune entero. `AllWithCorrupt` devuelve aparte las claves que no pudo leer. |
+| `ca4e546` | BUG-9 | La clave del bucket es la identidad: `All` y `Get` devuelven el `rel` de la clave, y la divergencia con el valor se reporta con `slog.Warn`. |
+| `4f7779b` | BUG-7 | `Get` trata un registro ilegible como **ausente** (`found == false`, sin error), así que el archivo se reindexa y el `Put` siguiente repara la entrada. `AllWithCorrupt` sigue nombrando la clave. |
 
 ## Resumen
 
