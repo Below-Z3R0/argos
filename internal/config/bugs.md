@@ -14,6 +14,22 @@ o ergonomicidad.
 **Severidad: HIGH**
 **`internal/config/config.go:317`** (helper en `config.go:309-318`)
 
+**Estado: ARREGLADO** — commit `4a50706`.
+
+**Qué cambió.** `defaultCompose()` ya no devuelve una ruta fija: busca el primer
+checkout que **exista y tenga un `compose.yaml`** (`~/Documents/Github/Argos/argos`,
+después `~/Documents/Github/argos`) y devuelve `""` si no hay ninguno. El `.env` tiene
+que vivir junto al `compose.yaml` que lo consume, así que el criterio es ese archivo y
+no el directorio. Con `""`, `argosctl init` salta el compose, que es lo que ya sabe
+manejar (`cmd/argosctl/main.go:209`).
+
+**Test.** `TestDefaultComposePointsAtAnExistingCheckout` (el que pineaba el literal roto
+se invirtió) y `TestDefaultComposeEnvOverride`.
+
+**Fuera de alcance (otro módulo).** Que `argosctl init` distinga "el usuario pidió
+`--no-compose`" de "el directorio no existe" y avise en vez de tragarse el `ErrNotExist`
+(`cmd/argosctl/main.go:211`).
+
 ```go
 return filepath.Join(home, "Documents", "Github", "argos")
 ```
@@ -66,9 +82,9 @@ importante del setup, sin ninguna señal.
 3. `argosctl init` debería avisar si `paths.compose` no existe **antes** de escribir
    cualquier otra cosa.
 
-**Test que lo fija.** `TestDefaultComposePointsAtTheOldRepoPath`
-(`internal/config/config_paths_test.go`) — pinea el literal actual, así que el fix obliga a
-actualizar el test a propósito.
+**Test que lo fija (antes).** `TestDefaultComposePointsAtTheOldRepoPath` pineaba el
+literal roto; hoy es `TestDefaultComposePointsAtAnExistingCheckout` y exige un checkout
+real.
 
 ---
 
@@ -76,6 +92,30 @@ actualizar el test a propósito.
 
 **Severidad: MEDIUM**
 **`internal/config/config.go:139`** (consumo en `internal/service/engine.go:169`)
+
+**Estado: PROPUESTA** (cambio de contrato; fuera del alcance de este módulo).
+
+**Motivo técnico.** El default `argos_vault` y la derivación `"argos_" + meta.Name`
+(`internal/db/db.go:114-116`) son dos fuentes de verdad para el mismo nombre. La
+corrección que lo resuelve de verdad —que la colección salga siempre de la base
+(`meta.Collection`) y que `Resolve("")` (`internal/service/engine.go:179`) dé un error
+claro cuando no hay base por defecto— toca `internal/service`, `internal/db` y
+`cmd/argosctl`: tres paquetes que este encargo no puede tocar. La alternativa de dejar
+el campo pero cambiar el default a `""` también es un cambio de contrato: `Validate()`
+exige `index.collection` no vacío y `cmd/argosctl` lo usa como destino del indexado sin
+`--db`.
+
+**Opción escrita.** (1) *La colección viene de la base*: sacar `Index.Collection` del
+modelo de config; `Resolve("")` resuelve la base activa y, si no hay ninguna, falla con
+"no hay base por defecto: pasá --db". (2) *El default es explícito*: dejar el campo,
+documentar que `index.collection` es **la colección del indexado sin `--db`** (no el
+nombre de una base) y hacer que la búsqueda sin `--db` avise cuando esa colección no
+existe.
+
+**Qué se pierde mientras tanto.** Una búsqueda sin `--db` puede pegarle a una colección
+que no existe: el error de Qdrant ("collection not found") llega al usuario como si el
+store estuviera vacío, y en el camino del MCP se traduce a "RAM insuficiente" — el
+síntoma ya reportado en `docs/phase1-bugs.md`.
 
 ```go
 Index: Index{Collection: "argos_vault", Dims: 0, Quantization: "int8"},
@@ -115,8 +155,9 @@ nombre que el sistema nunca produce.
 2. Mantenerlo pero cambiar el default a `""` y validar que, si está vacío, el usuario
    tenga que pasar `db`.
 
-**Test que lo fija.** El nombre derivado se documenta en `README.md` y en
-`bugs.md`; el default actual está pineado por `TestDefaultIsValid` (heredado).
+**Test que lo fijaba.** El nombre derivado se documenta en `README.md` y en `bugs.md`; el
+default actual está pineado por `TestDefaultIsValid` (heredado). La comprobación de que
+la colección por defecto exista en Qdrant es de `cmd/argosctl`, no de este paquete.
 
 ---
 
@@ -124,6 +165,25 @@ nombre que el sistema nunca produce.
 
 **Severidad: LOW**
 **`internal/config/config.go:109`** (default en `config.go:141`, validación en `config.go:255`)
+
+**Estado: PROPUESTA** (cambio de contrato o de diseño).
+
+**Motivo técnico.** Las dos salidas son (a) implementar el guardián de RSS donde puede
+medirse —`cmd/argosd`/`cmd/argosctl index`, leyendo `VmRSS`— o (b) sacar el campo del
+modelo. (a) es trabajo de otro módulo; (b) es un cambio de contrato: `pause_at_pct` es
+una clave pública del archivo de configuración y **sacarla rompe los `config.yaml` que ya
+la tienen** (este equipo tiene uno: `~/Services/argos/config.yaml`), que con la
+decodificación estricta de BUG-8 pasarían a fallar al cargarse.
+
+**Opción escrita.** (1) Implementar el guardián en el indexador: medir `VmRSS` cada
+500 ms y frenar la admisión de archivos al pasar el porcentaje (el `docs/plan.md:231-239`
+ya lo describe así). Mientras tanto, el valor queda documentado como **reservado, sin
+efecto**. (2) Retirar el campo en una versión mayor, con una migración que acepte el
+`pause_at_pct` viejo y lo ignore.
+
+**Qué se pierde mientras tanto.** Nada funcional (hoy el valor es inerte); el riesgo es
+de confianza: un usuario que configura `pause_at_pct` espera que frene la indexación y
+no frena nada, así que su salida real es bajar `threads` o `batch` a mano.
 
 ```go
 PauseAtPct int `yaml:"pause_at_pct"`
@@ -165,6 +225,23 @@ Ningún consumidor usa `Mode` para decidir el dispositivo de ejecución — para
 
 **Severidad: MEDIUM**
 **`internal/config/config.go:160-176`**
+
+**Estado: PROPUESTA** (cambio de contrato; la documentación ya está hecha).
+
+**Motivo técnico.** Invertir la precedencia es cambiar la semántica de `Load()`, que es
+API pública: hoy `argosctl config set paths.home X` escribe el archivo y el archivo
+gana; con `env > archivo`, esa escritura quedaría sin efecto siempre que `ARGOS_HOME`
+esté exportada en el shell. El cambio además tiene que coordinarse con `cmd/argosctl`,
+`cmd/argosd` y `compose.yaml`, que hoy cuentan con el orden actual.
+
+**Opción escrita.** Re-derivar el env **después** del unmarshal (env > archivo >
+default), dejando el env como override de despliegue y el archivo como estado
+persistido. Eso exige una decisión explícita sobre `config set` (¿avisa que hay un env
+que pisa?) y una pasada por `docs/cli.md`.
+
+**Estado de la documentación.** La precedencia real ya está escrita en el `README.md` de
+este módulo (§1) y en `docs/cli.md`. Los dos lados de la precedencia están fijados por
+test: `TestLoadFileOverridesEnvironment` y `TestLoadKeepsEnvironmentWhenFileOmitsTheKey`.
 
 ```go
 func Load(path string) (Config, error) {
@@ -211,10 +288,10 @@ tocaría `argosctl`, `argosd` y el compose.
 (hecho en este trabajo). Si se quiere la convención habitual, hay que re-derivar el env
 **después** del unmarshal, no antes.
 
-**Test que lo fija.** `TestLoadFileOverridesEnvironment` y
+**Tests que lo fijan.** `TestLoadFileOverridesEnvironment` y
 `TestLoadKeepsEnvironmentWhenFileOmitsTheKey`
 (`internal/config/config_paths_test.go`): ambos lados de la precedencia, con nombres que
-dicen qué se espera.
+dicen qué se espera. Siguen en pie: la precedencia no cambió.
 
 ---
 
@@ -222,6 +299,18 @@ dicen qué se espera.
 
 **Severidad: LOW**
 **`internal/config/config.go:206-259`** (la ausencia de un check)
+
+**Estado: ARREGLADO** — commit `ceadb28`.
+
+**Qué cambió.** `Validate()` ahora exige `paths.vault` no vacío y absoluto, con los
+mismos mensajes que la home (`paths.vault is required`, `paths.vault must be absolute,
+got %q`). `paths.compose` también: un valor **no vacío** tiene que ser absoluto (un
+compose relativo escribiría el `.env` en un directorio que no existe). El compose
+**vacío** sigue siendo legal: significa "no hay checkout" y `argosctl init` salta ese
+paso.
+
+**Tests.** `TestValidateRejectsEveryBadValue` (casos `empty vault`, `relative vault`,
+`relative compose`) y `TestValidateAcceptsAnAbsoluteVaultAndAnEmptyCompose`.
 
 `Validate()` comprueba que `Paths.Home` sea absoluta, pero `Paths.Vault` no se chequea: puede
 ser relativa, vacía, o un archivo. `Paths.Compose` tampoco.
@@ -247,6 +336,18 @@ que `paths.home`.
 **Severidad: LOW**
 **`internal/config/config.go:163-165`**
 
+**Estado: ARREGLADO** — commit `02eb9f3`.
+
+**Qué cambió.** `Load()` valida los defaults también en la rama de "archivo
+inexistente": el config devuelto es válido siempre, y un `ARGOS_HOME` relativo falla
+ahí y no tres capas más abajo. El mensaje es el de siempre (`paths.home must be
+absolute, got %q`).
+
+**Test.** `TestLoadMissingFileValidatesTheDefaults` (el que documentaba el
+comportamiento viejo se invirtió). De paso, `TestDefaultIsValid` y
+`TestLoadMissingReturnsDefaults` fijan `HOME` y limpian el env: antes dependían del
+shell del desarrollador.
+
 ```go
 if errors.Is(err, os.ErrNotExist) {
     return cfg, nil        // vuelve antes de cfg.Validate()
@@ -269,9 +370,9 @@ un mensaje que no dice de dónde salió el valor malo.
 como envoltura). Nota: el default con `Paths.Home == ""` (sin `$HOME`) también es inválido
 hoy — `Validate()` lo rechazaría con `paths.home is required`, lo cual es correcto.
 
-**Test que lo fija.** `TestLoadMissingFileSkipsValidation`
-(`internal/config/config_paths_test.go`): documenta el comportamiento actual (no valida) y
-comprueba que el config devuelto **no** valida.
+**Test que lo fijaba (antes).** `TestLoadMissingFileSkipsValidation` documentaba el
+comportamiento viejo; hoy es `TestLoadMissingFileValidatesTheDefaults` y exige el error
+de validación.
 
 ---
 
@@ -279,6 +380,17 @@ comprueba que el config devuelto **no** valida.
 
 **Severidad: LOW**
 **`internal/config/config.go:169`**
+
+**Estado: ARREGLADO** — commit `3c74cb5`.
+
+**Qué cambió.** `Load()` decodifica con `KnownFields(true)`: una clave desconocida
+falla el parseo, con el mensaje de siempre (`parse config <ruta>: ...`) que ya decia el
+nombre del archivo y el error de yaml. Un archivo **vacío** sigue valiendo (se queda con
+los defaults) y un archivo con **dos documentos** YAML ahora es un error en vez de que
+se ignorara el segundo.
+
+**Tests.** `TestLoadRejectsUnknownKeys` (el que documentaba el comportamiento viejo se
+invirtió), `TestLoadAcceptsAnEmptyFile` y `TestLoadRejectsTwoDocuments`.
 
 ```go
 if err := yaml.Unmarshal(data, &cfg); err != nil {
@@ -299,9 +411,8 @@ preparado para eso (`parse config %s: %w`).
 **Fix.** Usar `yaml.NewDecoder(bytes.NewReader(data))` + `dec.KnownFields(true)` +
 `dec.Decode(&cfg)`.
 
-**Test que lo fija.** `TestLoadIgnoresUnknownKeys`
-(`internal/config/config_paths_test.go`): documenta el comportamiento actual (ignora la
-clave y queda el default).
+**Test que lo fijaba (antes).** `TestLoadIgnoresUnknownKeys` documentaba el
+comportamiento viejo; hoy es `TestLoadRejectsUnknownKeys` y exige el error de parseo.
 
 ---
 
@@ -309,6 +420,19 @@ clave y queda el default).
 
 **Severidad: LOW**
 **`internal/config/config.go`** (todo el archivo: 0 ocurrencias de handling de `~`)
+
+**Estado: ARREGLADO** — commit `8864648`.
+
+**Qué cambió.** `expandTilde()` convierte un `~` inicial en el home del usuario, en los
+tres paths (`home`, `vault`, `compose`) y en los overrides por env (`ARGOS_HOME`,
+`ARGOS_VAULT`, `ARGOS_COMPOSE_DIR`). La expansión ocurre **antes** de `Validate()`, así
+que la ruta validada y la ruta usada son la misma. Sólo se expande `~` o `~/...`:
+`~user/x` no se toca y sigue siendo relativo (y `Validate()` lo rechaza, como antes).
+
+**Tests.** `TestLoadExpandsTildeInThePathFields`, `TestDefaultHomeExpandsATilde`,
+`TestExpandTildeLeavesTheOtherPathsAlone` y `TestExpandTildeKeepsThePathWhenTheHomeIsUnknown`.
+`Validate()` por sí solo sigue sin expandir (recibe un `Config` ya construido): el test
+que exigía que `~/Services/argos` no validara sigue en pie, con el comentario aclarado.
 
 Verificado: `rg '"~"' --type go` sobre el repo → 0 resultados fuera de este módulo. No
 existe ninguna función de expansión.
@@ -327,8 +451,9 @@ una ruta en un archivo de configuración, y el error no es autoexplicativo.
 **Fix.** Una de dos: (a) expandir `~` al principio de `Load` para los campos de ruta;
 (b) mejorar el mensaje: `paths.home must be absolute (a leading "~" is not expanded), got %q`.
 
-**Test que lo fija.** `TestValidateAcceptsATildePathOnlyAsNonAbsolute`
-(`internal/config/config_paths_test.go`).
+**Test que lo fijaba (antes).** `TestValidateAcceptsATildePathOnlyAsNonAbsolute` sigue en
+pie (la expansión es de `Load()`, no de `Validate()`); la expansión nueva la fijan
+`TestLoadExpandsTildeInThePathFields` y `TestDefaultHomeExpandsATilde`.
 
 ---
 
@@ -336,6 +461,17 @@ una ruta en un archivo de configuración, y el error no es autoexplicativo.
 
 **Severidad: LOW**
 **`internal/config/config.go:268-276`**
+
+**Estado: ARREGLADO** — commit `1dbdb87`.
+
+**Qué cambió.** `FilePath()` falla con `the home directory must be absolute, got %q` si
+la raíz no es absoluta, y `Home()` devuelve `""` en ese caso (como ya hacía cuando no se
+puede resolver el home). Un `ARGOS_HOME` relativo ya no produce ninguna ruta que dependa
+del directorio de trabajo.
+
+**Tests.** `TestFilePathRejectsARelativeArgosHome` y `TestHomeIsEmptyWithARelativeArgosHome`.
+El valor crudo sigue llegando a `Validate()` por `Default()`, así que el error del
+config sigue siendo preciso (`paths.home must be absolute`).
 
 ```go
 func defaultHome() string {
@@ -378,6 +514,28 @@ actual; `TestValidateRejectsEveryBadValues` (subtest "relative home") cubre el r
 **Severidad: LOW**
 **`internal/config/config.go:237-239`**
 
+**Estado: ARREGLADO** — commit `d5e84c1`.
+
+**Qué cambió.** El techo de `index.dims` es 1024, que es la dimensión más grande que
+produce cualquier modelo del catálogo (`internal/registry/catalog.yaml`: `qwen3-embed-0.6b`
+→ 1024, `bge-m3` → 1024, los otros 768). El mensaje anterior afirmaba una verdad falsa
+(`8192` no aparece en ninguna parte del catálogo) y el validador aceptaba valores que
+sólo podían fallar después, en `EnsureCollection`, con un error de Qdrant.
+
+El catálogo no se puede importar desde acá (`internal/registry` importa
+`internal/config`: sería un ciclo de imports), así que el techo vive como constante
+`maxCatalogDims` y un test en el **paquete externo** (`catalog_bounds_test.go`) lee el
+catálogo real y verifica que el techo coincide: si el catálogo crece, el test falla y
+obliga a actualizar la constante.
+
+**Tests.** `TestValidateRejectsDimsAboveTheCatalogMax` (externo) y
+`TestValidateAcceptsTheBoundaries` (el que fijaba 8192 como valor válido se invirtió:
+1024 se acepta, 1025 no).
+
+**Lo que queda fuera.** Validar `cfg.Index.Dims` contra el modelo **elegido**
+(`catalog.Get(cfg.Defaults.Embedding).Specs.Dims`) es de `cmd/argosctl`, que ya tiene el
+catálogo a mano: ahí corresponde.
+
 ```go
 if c.Index.Dims > 8192 {
     return fmt.Errorf("index.dims is larger than any catalog model (%d)", c.Index.Dims)
@@ -414,6 +572,21 @@ que es donde ya se resuelve el modelo.
 **Severidad: LOW** (es una pregunta, no una rotura)
 **`internal/config/config.go:139`** y **`config.go:127-130`**
 
+**Estado: ARREGLADO** — commit `a99e4b8`.
+
+**Qué cambió.** La relación dejó de ser sólo convención: un test en el paquete externo
+(`catalog_bounds_test.go`) la verifica contra el catálogo real — `index.dims` del default
+sigue siendo 0 (la dimensión la pone el modelo), `defaults.embedding` existe en el
+catálogo y es un embedding, y sus dims efectivas caen dentro del techo que impone
+`Validate()`. Un cambio de `defaults.embedding` se nota en la suite y no en la creación
+de la colección.
+
+**Tests.** `TestDefaultEmbeddingIsCoherentWithTheCatalog`.
+
+**Lo que queda fuera.** El desalineo de una base **ya creada** (cambiar el modelo
+después de indexar deja la colección con las dims viejas) se detecta en
+`cmd/argosctl`, que ya avisa con `warnDefaultDims`; no es de este paquete.
+
 El encargo pedía verificar si los defaults de `Index.Dims` y `Defaults.Embedding` son
 coherentes entre sí. **Lo son**, pero sólo por convención:
 
@@ -448,18 +621,35 @@ colección.
 
 ## Resumen
 
-| # | Bug | Severidad | Ubicación | Estado |
-|---|---|---|---|---|
-| BUG-3 | `paths.compose` apunta a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:317` | Abierto, verificado |
-| BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:139` | Abierto, verificado |
-| BUG-5 | La precedencia real es `archivo > env > default` | MEDIUM | `config.go:160-176` | Documentado en este trabajo |
-| BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | Abierto, verificado |
-| BUG-6 | `paths.vault` no se valida | LOW | `config.go:206-259` | Abierto, verificado |
-| BUG-7 | `Load()` no valida cuando el archivo no existe | LOW | `config.go:163-165` | Abierto, verificado |
-| BUG-8 | Las claves YAML desconocidas se ignoran en silencio | LOW | `config.go:169` | Abierto, verificado |
-| BUG-9 | No hay expansión de `~` | LOW | todo el módulo | Abierto, verificado |
-| BUG-10 | `ARGOS_HOME` relativo no se rechaza | LOW | `config.go:268-276` | Abierto, verificado |
-| BUG-11 | `index.dims` acepta hasta 8192, pero el catálogo llega a 1024 | LOW | `config.go:237-239` | Abierto, verificado |
-| BUG-12 | `index.dims: 0` y `defaults.embedding` no están atados por el validador | LOW | `config.go:139` | Documentado en este trabajo |
+## Resumen
 
-Ningún fix aplicado: el encargo era sólo documentación y tests. `config.go` no se tocó.
+| # | Bug | Severidad | Ubicación | Estado | Commit |
+|---|---|---|---|---|---|
+| BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706` |
+| BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:139` | **PROPUESTA** | — |
+| BUG-5 | La precedencia real es `archivo > env > default` | MEDIUM | `config.go:172` | **PROPUESTA** | — |
+| BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **PROPUESTA** | — |
+| BUG-6 | `paths.vault` no se validaba | LOW | `config.go:254` | **ARREGLADO** | `ceadb28` |
+| BUG-7 | `Load()` no validaba cuando el archivo no existe | LOW | `config.go:172` | **ARREGLADO** | `02eb9f3` |
+| BUG-8 | Las claves YAML desconocidas se ignoraban en silencio | LOW | `config.go:204` | **ARREGLADO** | `3c74cb5` |
+| BUG-9 | No había expansión de `~` | LOW | `config.go:352` | **ARREGLADO** | `8864648` |
+| BUG-10 | `ARGOS_HOME` relativo no se rechazaba | LOW | `config.go:157` | **ARREGLADO** | `1dbdb87` |
+| BUG-11 | `index.dims` aceptaba hasta 8192, pero el catálogo llega a 1024 | LOW | `config.go:24` | **ARREGLADO** | `d5e84c1` |
+| BUG-12 | `index.dims: 0` y `defaults.embedding` no estaban atados | LOW | `config.go:139` | **ARREGLADO** | `a99e4b8` |
+
+**8 ARREGLADOS, 3 PROPUESTAS, 0 ACEPTADOS.** Cada ARREGLADO tiene su test y su commit;
+cada PROPUESTA tiene escrito por qué no se puede cerrar acá y cuál es la opción.
+
+Los `archivo:línea` de arriba son los de **después** de los cambios. Los originales de
+cada entrada (antes del arreglo) están en el texto de la entrada.
+
+### Verificación
+
+```bash
+go build ./...                                  # exit 0
+go test ./internal/config/ -count=1             # ok
+go test ./... -count=1                          # 24 paquetes ok, 0 FAIL
+go vet ./internal/config/                       # limpio
+gofmt -l internal/config/                       # limpio
+go test ./internal/config/... -cover -count=1   # coverage: 96.2% of statements
+```

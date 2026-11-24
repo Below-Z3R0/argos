@@ -1,6 +1,6 @@
 # `internal/config` — dónde vive todo
 
-318 líneas de Go. Una sola responsabilidad: **resolver dónde está cada cosa** (el home de
+431 líneas de Go. Una sola responsabilidad: **resolver dónde está cada cosa** (el home de
 estado, el archivo de configuración, el vault, el checkout del compose) y **validar** que
 los valores que llegan sean usables antes de que fallen más tarde, con un error peor.
 
@@ -58,9 +58,13 @@ FilePath()  ──ARGOS_CONFIG────────────────�
 Home()      ──ARGOS_HOME──────────────────────────────► $ARGOS_HOME
             └─$HOME/Services/argos───────────────────► ~/Services/argos
             └─sin $HOME──────────────────────────────► "" (string vacío, no error)
+            └─$ARGOS_HOME relativo───────────────────► "" (no es una raíz usable)
 
 Paths.Vault  ──ARGOS_VAULT────────────────────────────► $ARGOS_VAULT
               └─$HOME/Documents/Knowledge─────────────► ~/Documents/Knowledge
+
+Un "~" inicial se expande al home del usuario, en el archivo y en el env
+(`~/Knowledge` → `$HOME/Knowledge`). Sólo `~` y `~/...`: `~user/x` no se toca.
 
 Paths.Compose ─ARGOS_COMPOSE_DIR──────────────────────► $ARGOS_COMPOSE_DIR
               ├─$HOME/Documents/Github/Argos/argos────► si tiene compose.yaml
@@ -97,7 +101,7 @@ usa son la misma. Sólo se expande un `~` inicial (`~` o `~/...`): `~user/x` no 
 | `ARGOS_HOME` | Raíz de estado: `config.yaml`, `models/`, `data/`, `dbs/`, `runtime/`. | `~/Services/argos` | `defaultHome()` — `config.go:269` |
 | | Un `ARGOS_HOME` **relativo** se rechaza: `FilePath()` falla y `Home()` devuelve `""` (una raíz relativa hace depender cada ruta del directorio de trabajo). | | `FilePath()`, `Home()` |
 | `ARGOS_CONFIG` | Ruta **completa** del `config.yaml`. Gana sobre `ARGOS_HOME`. | — (`Home()/config.yaml`) | `FilePath()` — `config.go:149` |
-| `ARGOS_COMPOSE_DIR` | Checkout donde `argosctl init` escribe el `.env` del stack. | el checkout con `compose.yaml` que exista bajo `~/Documents/Github` | `defaultCompose()` — `config.go:310` |
+| `ARGOS_COMPOSE_DIR` | Checkout donde `argosctl init` escribe el `.env` del stack. | el checkout con `compose.yaml` que exista bajo `~/Documents/Github` | `defaultCompose()` — `config.go:409` |
 | `ARGOS_VAULT` | Corpus por defecto (lo que se indexa). | `~/Documents/Knowledge` | `defaultVault()` — `config.go:288` |
 | `ARGOS_QDRANT_URL` | Endpoint gRPC de Qdrant (`host:port`). Se le quita el esquema `http://`/`https://`. | `127.0.0.1:6334` | `Default()` — `config.go:136` |
 | `ARGOS_SERVICE_URL` | URL de `argosd` para el fast path del CLI. | `http://127.0.0.1:7712` | `Default()` — `config.go:137` |
@@ -226,7 +230,9 @@ index:
 ```
 
 - `collection`: **obligatoria**. ⚠ El default `"argos_vault"` no corresponde a ninguna base
-  real: `internal/db/db.go:115` deriva `"argos_" + meta.Name`. Ver **BUG-2**.
+  real: `internal/db/db.go:115` deriva `"argos_" + meta.Name`. Es la colección del
+  indexado **sin `--db`**, no el nombre de una base. Ver **BUG-2** (propuesto: la
+  colección debería salir siempre de la base).
 - `dims`: 0 = la dimensión por defecto del modelo (ver el catálogo). Cambiarla cambia el
   espacio vectorial y **exige una colección nueva**. Rango válido `0..1024`: 1024 es la
   dimensión más grande que produce cualquier modelo del catálogo (BUG-11, cerrado), así que
@@ -259,7 +265,12 @@ resources:
 Los límites de contenedor **no** viven acá: son de Docker y se ajustan con
 `argosctl resources`. `devices` elige el proveedor de ejecución por modelo (`auto` = GPU
 discreta, luego integrada, luego CPU). `pause_at_pct` es el guardián de RSS: al superarlo,
-frena la admisión de archivos. ⚠ Se parsea y se valida, pero **nadie lo lee** (BUG-4).
+frena la admisión de archivos. ⚠ Se parsea y se valida, pero **nadie lo lee** (BUG-4,
+propuesto: implementarlo en el indexador o retirarlo del modelo).
+
+`resources.mode` tiene el mismo problema, más leve: sólo lo leen `argosctl config get/set`.
+Ningún consumidor usa `Mode` para decidir el dispositivo de ejecución — para eso está
+`resources.devices.embed` / `.rerank`. `mode` y `devices` se solapan y sólo uno manda.
 
 ---
 
@@ -269,21 +280,24 @@ frena la admisión de archivos. ⚠ Se parsea y se valida, pero **nadie lo lee**
 |---|---|---|
 | `Default() Config` | El struct de fábrica. Lee el env para los defaults que lo tienen. | — |
 | `FilePath() (string, error)` | Dónde está el `config.yaml`. | `cannot resolve the home directory` si no hay `$HOME`. |
-| `Load(path) (Config, error)` | Defaults + archivo, validado. | `read config: …`, `parse config <path>: …`, o el error de `Validate()`. |
+| `Load(path) (Config, error)` | Defaults + archivo, validado (también cuando el archivo no existe). | `read config: …`, `parse config <path>: …`, o el error de `Validate()`. |
 | `(Config) Save(path) error` | Escribe atómicamente, creando el directorio. | `Validate()` primero; luego errores de filesystem. |
 | `(Config) Validate() error` | Rechaza valores que fallarían después con un error confuso. | Primer error encontrado. |
 | `Home() string` | Raíz de estado. | — (devuelve `""` si no puede resolverse). |
 
 ### Semántica de `Load`
 
-- **Archivo inexistente**: no es un error. Devuelve los defaults (y **no** los valida —
-  ver BUG-7).
+- **Archivo inexistente**: no es un error. Devuelve los defaults, **validados**: un
+  `ARGOS_HOME` relativo falla acá y no tres capas más abajo (BUG-7, cerrado).
 - **YAML inválido**: error `parse config <path>: …`. Se descarta el struct entero: no hay
   config a medias.
 - **YAML válido pero inválido semánticamente**: error de `Validate()`.
-- **Claves desconocidas**: se **ignoran en silencio** (`yaml.Unmarshal` sin `KnownFields`).
-  Una errata (`chuncking:`) no da error — la sección queda con el default y el usuario
-  cree que la configuró (ver BUG-8).
+- **Claves desconocidas**: **error de parseo**. `KnownFields(true)` hace que una errata
+  (`chuncking:`) falle en vez de dejar la sección con su default (BUG-8, cerrado).
+- **Archivo vacío**: no es un error — quedan los defaults.
+- **Dos documentos YAML**: error (`the config file must contain a single document`). El
+  segundo no se ignora en silencio.
+- **Rutas con `~`**: se expanden antes de validar (ver §1).
 
 ### Semántica de `Save`
 
@@ -297,19 +311,19 @@ config viejo intacto; nunca un archivo truncado. El temporal se borra con `defer
 
 | Bug | Severidad | Qué pasa |
 |---|---|---|
-| **BUG-3** | HIGH | `paths.compose` por defecto apuntaba a `~/Documents/Github/argos`, ruta que ya no existe (el repo se movió a `~/Documents/Github/Argos/argos`). `argosctl init` no escribía el `.env` — y ni avisaba, porque el error `ErrNotExist` está filtrado en `cmd/argosctl/main.go:210`. **Cerrado**: el default se detecta. |
-| **BUG-2** | MEDIUM | `index.collection` = `"argos_vault"` no existe: el sistema deriva `"argos_" + <nombre>`. Una búsqueda sin `db` apunta a una colección inexistente. |
-| **BUG-5** | MEDIUM | La precedencia real es `archivo > env > default`, al revés de lo que sugiere la convención del stack. Sin documentar. |
-| **BUG-4** | LOW | `resources.pause_at_pct` se parsea y se valida, pero ningún código lo lee. |
-| **BUG-6** | LOW | `paths.vault` no se validaba: podía ser relativa o vacía. **Cerrado**: se valida como la home. |
-| **BUG-7** | LOW | `Load()` con archivo inexistente devuelve los defaults **sin validarlos**. |
-| **BUG-8** | LOW | Las claves YAML desconocidas se ignoran en silencio. |
-| **BUG-9** | LOW | No hay expansión de `~`: una ruta con `~` se rechaza como relativa, con un mensaje que no menciona la `~`. |
-| **BUG-10** | LOW | `ARGOS_HOME` relativo no se rechaza: `FilePath()` devuelve una ruta relativa al CWD. |
-| **BUG-11** | LOW | `index.dims` acepta hasta 8192, pero el modelo más grande del catálogo tiene 1024 dims. |
-| **BUG-12** | LOW | `index.dims: 0` significa "el default del modelo"; nada ata `defaults.embedding` a la dimensión de la colección ya creada. |
+| **BUG-3** | HIGH | `paths.compose` apuntaba a `~/Documents/Github/argos`, ruta que ya no existe. **Cerrado**: el default se detecta (el checkout que tenga un `compose.yaml`). |
+| **BUG-2** | MEDIUM | `index.collection` = `"argos_vault"` no corresponde a ninguna base: el sistema deriva `"argos_" + <nombre>`. **Propuesto**: que la colección salga siempre de la base. |
+| **BUG-5** | MEDIUM | La precedencia real es `archivo > env > default`, al revés de la convención del stack. **Propuesto**: invertirla es un cambio de contrato de `Load()`. |
+| **BUG-4** | LOW | `resources.pause_at_pct` se parsea y se valida, pero ningún código lo lee. **Propuesto**: implementarlo en el indexador o retirarlo del modelo. |
+| **BUG-6** | LOW | `paths.vault` no se validaba. **Cerrado**: se valida como la home. |
+| **BUG-7** | LOW | `Load()` con archivo inexistente devolvía los defaults sin validarlos. **Cerrado**. |
+| **BUG-8** | LOW | Las claves YAML desconocidas se ignoraban en silencio. **Cerrado**: error de parseo. |
+| **BUG-9** | LOW | No había expansión de `~`. **Cerrado**: se expande al leer el archivo y el env. |
+| **BUG-10** | LOW | `ARGOS_HOME` relativo no se rechazaba. **Cerrado**: `FilePath()` falla y `Home()` devuelve `""`. |
+| **BUG-11** | LOW | `index.dims` aceptaba hasta 8192. **Cerrado**: el techo es 1024, el máximo real del catálogo. |
+| **BUG-12** | LOW | `index.dims: 0` y `defaults.embedding` no estaban atados. **Cerrado**: la coherencia se verifica contra el catálogo real. |
 
-Detalle con `archivo:línea` en `bugs.md`.
+Detalle con `archivo:línea`, el estado final y el commit de cada una en `bugs.md`.
 
 ---
 
