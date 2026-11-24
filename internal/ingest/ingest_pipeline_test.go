@@ -547,9 +547,10 @@ func TestEmptyingAFileDeletesItsPoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// El camino de "documento sin chunks" devuelve la acción "skipped": un
-	// archivo vaciado se confunde con uno sin cambios.
-	if stats.Skipped != 2 {
+	// El camino de "documento sin chunks" devuelve la acción "updated" cuando
+	// el archivo tenía puntos: un archivo vaciado no se confunde con uno sin
+	// cambios (BUG-15). El otro archivo del fixture no cambió y sigue skipped.
+	if stats.Updated != 1 || stats.Skipped != 1 {
 		t.Fatalf("stats %+v", stats)
 	}
 	if len(store.points) >= before {
