@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -635,19 +636,38 @@ func TestReadOnlyEndpointsAcceptAnyMethod(t *testing.T) {
 	}
 }
 
-// TestPanicInHandlerDoesNotKillTheServer documents what net/http actually does:
-// it recovers per connection, so the process survives but the client gets no
-// response at all. See bugs.md, BUG-001.
-func TestPanicInHandlerDoesNotKillTheServer(t *testing.T) {
+// TestPanicInHandlerReturns500 pins the fix for BUG-001. The assertion of the
+// old test is inverted: before the fix a panic closed the connection with no
+// response at all, so the client saw a transport error and could not tell a
+// one-off failure from a dead daemon. Now the middleware turns the panic into
+// a 500 with a neutral body, and the panic is logged with its stack.
+func TestPanicInHandlerReturns500(t *testing.T) {
 	eng := &panicEngine{}
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
 	srv := httptest.NewServer(New(eng).Handler())
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	defer srv.Close()
 
 	resp, err := http.Post(srv.URL+"/v1/search", "application/json", strings.NewReader(`{"query":"x"}`))
-	if err == nil {
-		resp.Body.Close()
-		t.Fatalf("client got a response %d, want a transport error", resp.StatusCode)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", resp.StatusCode)
+	}
+	got := body(t, resp)
+	if strings.Contains(got, "boom") {
+		t.Fatalf("body leaks the panic value: %q", got)
+	}
+
+	// The panic is registered, with the route that blew up.
+	if !strings.Contains(logged.String(), "/v1/search") {
+		t.Fatalf("log %q does not mention the route", logged.String())
 	}
 
 	// The server is still alive and serving.

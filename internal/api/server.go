@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -30,6 +32,11 @@ type Server struct {
 	engine Engine
 }
 
+// logger receives the panic reports of the recovery middleware. It is the
+// standard logger, the same one the daemon uses, so a panic lands in the same
+// stream. It is a package variable so the tests can capture it.
+var logger = log.Default()
+
 // New returns a server.
 func New(e Engine) *Server { return &Server{engine: e} }
 
@@ -45,7 +52,44 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
-	return mux
+	return recoverMiddleware(mux)
+}
+
+// recoverMiddleware turns a panic inside a handler into a 500 with a neutral
+// message. net/http already recovers per connection, so the process survives,
+// but the connection dies without a response and the client sees a transport
+// error (EOF or connection reset) instead of a status code. See bugs.md,
+// BUG-001.
+func recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		guard := &writerGuard{ResponseWriter: w}
+		defer func() {
+			if p := recover(); p != nil {
+				logger.Printf("api: panic en %s %s: %v\n%s", r.Method, r.URL.Path, p, debug.Stack())
+				if !guard.wrote {
+					http.Error(guard, "error interno del servidor", http.StatusInternalServerError)
+				}
+			}
+		}()
+		next.ServeHTTP(guard, r)
+	})
+}
+
+// writerGuard remembers whether the handler already wrote a response, so the
+// recovery path does not try to send a second status line.
+type writerGuard struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (g *writerGuard) WriteHeader(code int) {
+	g.wrote = true
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *writerGuard) Write(b []byte) (int, error) {
+	g.wrote = true
+	return g.ResponseWriter.Write(b)
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
