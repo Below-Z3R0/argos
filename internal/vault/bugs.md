@@ -277,6 +277,37 @@ borra el índice.
 **Qué falta:** un error explícito cuando el recorrido no encontró nada pero el directorio tenía
 contenido, o al menos un warning.
 
+**Estado:** 📌 **propuesta** — `vault` no puede distinguir los dos casos por sí solo, y la
+diferencia que importa no es "la lista está vacía" sino **"la lista vacía no es el corpus"**.
+
+**Por qué no se arregla acá:** para decir "el filtro no matchea nada" hay que contar **qué se
+excluyó**, y hoy la exclusión no deja rastro: `WalkChecked` cuenta los archivos que **entran**
+(`WalkResult.Files`) y los que **no se pudieron leer** (`WalkResult.Skipped`), pero no los que
+el filtro tiró. Sumarlos exige un campo nuevo en `WalkResult` —un contrato público— o una
+estadística nueva en `Walk`. Y el aviso que importa lo tiene que dar **quien llama**, no el
+paquete: `argosctl index` es el que sabe si `--include` vino de un flag o del config, y el que
+tiene que decidir si aborta o avisa.
+
+**Lo que sí está resuelto hoy, y es la parte que podía perder datos:** el `prune` de `ingest` ya
+no corre cuando la lista no es el corpus completo. Por dos caminos, ambos ya en el código:
+
+- `ingest.Options.Partial` (`internal/ingest/ingest.go:54`): lo declara quien llama.
+- `WalkResult.Partial()` (`vault.go:98`): lo declara el recorrido, cuando quedó algo sin leer.
+
+Y `cmd/argosctl` marca `partial = true` cuando el walk fue parcial
+(`cmd/argosctl/main.go:1356`). Con eso, **un typo en `--include` ya no borra el índice**: es el
+escenario que el hallazgo describe como "borra el índice", y ya no ocurre por ese camino.
+
+**La opción, escrita:** agregar a `WalkResult` un contador de lo que el filtro descartó
+(`WalkResult.Filtered int`, o `WalkResult.Matched bool` + el total de candidatos vistos), y que
+`cmd/argosctl` avise por stderr cuando `len(Files) == 0 && Filtered > 0`: "el filtro no matchea
+nada". Es un cambio de contrato público de `WalkResult` **más** un cambio en `cmd/argosctl`: dos
+módulos. Por eso es propuesta y no un arreglo.
+
+**Qué se pierde mientras tanto:** `argosctl index` con un filtro equivocado imprime un resumen de
+0 archivos sin decir por qué. El daño (borrar el índice) ya no ocurre; lo que falta es el
+diagnóstico.
+
 ---
 
 ## LOW — `Summarize` no distingue "extensión vacía" de "sin extensión"
