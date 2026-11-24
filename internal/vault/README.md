@@ -93,8 +93,10 @@ elección de `WalkDir` es lo que hace que el bug de loop no exista.
 
 **Excepción:** la raíz. `Walk` la resuelve con `filepath.EvalSymlinks` antes de recorrer
 (`vault.go:141-143`), así que una raíz que es symlink a un directorio **sí** entra y sus archivos
-aparecen. El precio: `File.Path` es la ruta **resuelta**, no la configurada, y `Rel` es relativo
-a la raíz resuelta. Ver `bugs.md`.
+aparecen. La resolución es solo para **recorrer**: `File.Path` se expresa bajo la raíz
+**configurada** (`~/Vault/a.md`, no `/mnt/datos/a.md`), así que los filtros del llamador —que
+comparan contra la ruta configurada— siguen matcheando. `Rel` es relativo a la raíz resuelta: es
+el mismo caminando el link o el directorio real, y el manifest no se rompe. Ver `bugs.md`.
 
 ## Archivos que cambian durante el recorrido
 

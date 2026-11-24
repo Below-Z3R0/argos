@@ -82,6 +82,17 @@ func dirSet(values []string) map[string]bool {
 	return out
 }
 
+// underRoot expresses a path found while walking under the root the caller
+// configured. The walk happens under the resolved root (the symlink is
+// followed to enter it), but the path that leaves the package is the one the
+// caller knows: `~/Vault/a.md`, not `/mnt/datos/a.md`.
+func underRoot(root, rel string) string {
+	if rel == "." {
+		return root
+	}
+	return filepath.Join(root, filepath.FromSlash(rel))
+}
+
 // Skip is one entry the walk could not read.
 type Skip struct {
 	Path string
@@ -150,8 +161,14 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 	// WalkDir does not follow symlinks, and the root itself can be one: a vault
 	// mounted through a link looked like a single file and the walk returned
 	// zero documents without an error. Resolve it first.
+	//
+	// The resolved root is only used to WALK. The paths that leave this
+	// function are expressed under the root the caller configured, so the
+	// caller's filters (which compare against the configured path) keep
+	// matching.
+	walkRoot := root
 	if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
-		root = resolved
+		walkRoot = resolved
 	}
 	include := normalizeList(opts.Include)
 	exclude := normalizeList(opts.Exclude)
@@ -159,7 +176,7 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 
 	var files []File
 	var skipped []Skip
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// One unreadable entry must not abort the whole walk: the rest of
 			// the corpus is still indexable. The error is recorded so the
@@ -171,7 +188,7 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if path != root && skipDirs[strings.ToLower(d.Name())] {
+			if path != walkRoot && skipDirs[strings.ToLower(d.Name())] {
 				return fs.SkipDir
 			}
 			return nil
@@ -198,12 +215,12 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 		if opts.MaxSize > 0 && info.Size() > opts.MaxSize {
 			return nil
 		}
-		rel, rerr := filepath.Rel(root, path)
+		rel, rerr := filepath.Rel(walkRoot, path)
 		if rerr != nil {
 			return nil
 		}
 		files = append(files, File{
-			Path:  path,
+			Path:  underRoot(root, rel),
 			Rel:   filepath.ToSlash(rel),
 			Ext:   ext,
 			Size:  info.Size(),
