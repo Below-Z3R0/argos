@@ -4,8 +4,9 @@ Capa HTTP de Argos. Traduce requests JSON a llamadas del motor (`internal/servic
 vuelve JSON. Es la **única** superficie por la que hablan los clientes: `argosctl`
 (REST) y el tool `search` del MCP.
 
-164 líneas, un archivo: `server.go`. Sin estado propio, sin dependencias de red, sin
-middleware. Todo lo que el módulo es, está en ese archivo.
+Un archivo de código: `server.go`. Sin estado propio, sin dependencias de red. Todo
+lo que el módulo es, está en ese archivo, más un middleware de `recover()` que
+rodea el `ServeMux` (ver BUG-001).
 
 ## Superficie
 
@@ -67,6 +68,15 @@ haya podido leer.
 
 `engine.Metrics()` crudo, con `Content-Type: text/plain; version=0.0.4`. Formato
 Prometheus de texto. No es JSON.
+
+### Middleware de `recover()`
+
+`Handler()` devuelve el `ServeMux` envuelto en `recoverMiddleware`. Si un handler
+entra en pánico, el módulo responde **500** con `error interno del servidor` y
+loguea método, ruta, valor del panic y stack. El valor del panic nunca se manda al
+cliente. Sin este middleware, `net/http` recupera por conexión: el proceso
+sobrevive pero el cliente se queda sin respuesta (error de transporte). Ver
+`bugs.md`, BUG-001.
 
 ### `GET /readyz` vs `GET /healthz`
 
@@ -135,8 +145,8 @@ El módulo **no** implementa:
 | TLS | idem: el daemon termina TLS si hace falta |
 | CORS | no hay navegador en el camino; el MCP es local |
 | rate limiting | la contención la maneja el motor (RAM, lock del modelo) |
-| logging / request ID | hoy nadie lo consume; cuando se agregue, es un middleware del daemon |
-| `recover()` | ver `bugs.md` |
+| logging de requests / request ID | hoy nadie lo consume; cuando se agregue, es un middleware del daemon |
+| rate limiting | la contención la maneja el motor (RAM, lock del modelo) |
 
 La regla de diseño es: **el proceso es interno**. La frontera de seguridad y de TLS está
 en el daemon que sirve este handler. Si `api.Server` se expone a la red sin el daemon

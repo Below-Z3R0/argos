@@ -12,23 +12,38 @@ o robustez · **LIMITACIÓN** = decisión documentada, no un bug.
 ## BUG-001 — Un panic en un handler no tumba el proceso, pero deja al cliente sin respuesta
 
 **Severidad:** MED
-**Archivo:** `server.go:51-163` (todos los handlers)
-**Estado:** verificado — `TestPanicInHandlerDoesNotKillTheServer`
+**Archivo:** `server.go` — middleware `recoverMiddleware` + `writerGuard`
+**Estado:** ✅ **arreglado** — el módulo responde **500** ante un panic y lo loguea
+con método, ruta y stack. Test: `TestPanicInHandlerReturns500` (el test anterior
+`TestPanicInHandlerDoesNotKillTheServer` **afirmaba el bug**: se invirtió la
+aserción, no se borró).
 
-**Qué se rompe.** No hay `recover()` en ningún handler. Cuando un handler entra en
+**Qué se rompía.** No había `recover()` en ningún handler. Cuando un handler entra en
 pánico, `net/http` lo recupera **por conexión** (`conn.serve` tiene un `defer` con
 `recover()`): el proceso sobrevive, pero el stack trace va al `ErrorLog` del server y
 la conexión se cierra sin respuesta. El cliente ve un error de transporte
 (`EOF`/`connection reset`), **no** un 500.
 
-**Por qué importa.** Un cliente que solo mira el status code (como `argosctl` en
+**Por qué importaba.** Un cliente que solo mira el status code (como `argosctl` en
 `main.go:2155`, que chequea `resp.StatusCode != http.StatusOK`) no puede distinguir
 "el daemon se cayó" de "una petición puntual falló". Además el stack trace sale por
 stderr, que el daemon no loguea con contexto: queda enterrado.
 
-**Refactor sugerido.** Un middleware de `recover()` que devuelva 500 con un mensaje
-neutro y registre el panic. No se implementa acá porque el encargo forbids tocar
-`server.go`.
+**Arreglo (aplicado).** `recoverMiddleware` envuelve el `ServeMux` que devuelve
+`Handler()`: captura el panic, lo loguea con método, ruta, valor y stack
+(`logger.Printf`), y responde `500 error interno del servidor`. El mensaje es
+neutro a propósito: el valor del panic **no** viaja al cliente (un `panic("boom")` no
+puede filtrar detalle interno). `writerGuard` recuerda si el handler ya escribió algo,
+para no mandar una segunda línea de estado sobre una respuesta empezada.
+
+**Contrato: antes / después.**
+
+| | antes | después |
+|---|---|---|
+| respuesta al cliente | ninguna (`EOF` / `connection reset`) | `500` + `error interno del servidor` (`text/plain`) |
+| proceso | sobrevive | sobrevive |
+| log | stack crudo por stderr | método + ruta + panic + stack |
+| detalle del panic | — | nunca sale al cliente |
 
 ---
 
