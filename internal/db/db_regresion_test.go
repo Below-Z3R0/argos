@@ -13,29 +13,30 @@ import (
 
 // --- Create acepta nombres que Remove rechaza -------------------------------
 
-// Create no valida el nombre: escribe el meta.json donde le digan, incluso
-// fuera de la raíz de bases. Remove (desde 28e139b) sí valida, así que la base
-// queda creada y sin forma de borrarse por la API.
-func TestCreateAcceptsNamesThatRemoveRejects(t *testing.T) {
+// Create valida el nombre igual que Remove: un nombre que Remove no puede
+// borrar (con separadores, "..") se rechaza en la creación, así que no queda
+// ninguna base que la API no pueda quitar.
+func TestCreateRejectsTheNamesThatRemoveRejects(t *testing.T) {
 	m := manager(t)
 	corpus := source(t, "corpus")
-	for _, name := range []string{"a/b", "../escapada"} {
-		if _, err := m.Create(Meta{Name: name, Source: corpus}); err != nil {
-			t.Fatalf("Create(%q): %v", name, err)
-		}
-		if err := m.Remove(name); err == nil {
-			t.Errorf("Remove(%q) succeeded: the base should be unremovable", name)
+	for _, name := range []string{"a/b", "../escapada", ".."} {
+		if _, err := m.Create(Meta{Name: name, Source: corpus}); err == nil {
+			t.Errorf("Create(%q) succeeded: the name is not removable", name)
 		}
 	}
 }
 
-// La base con nombre "../escapada" queda fuera de la raíz: invisible para
-// List() y para db list.
-func TestBaseOutsideTheRootIsInvisible(t *testing.T) {
+// El nombre "../escapada" no llega a escribirse: la base queda dentro de la
+// raíz, o no existe.
+func TestBaseOutsideTheRootIsNeverCreated(t *testing.T) {
 	m := manager(t)
 	corpus := source(t, "corpus")
-	if _, err := m.Create(Meta{Name: "../escapada", Source: corpus}); err != nil {
-		t.Fatal(err)
+	if _, err := m.Create(Meta{Name: "../escapada", Source: corpus}); err == nil {
+		t.Fatal("Create accepted a traversing name")
+	}
+	outside := filepath.Join(filepath.Dir(m.Root), "escapada", "meta.json")
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("meta.json written outside the root: %v", err)
 	}
 	list, err := m.List()
 	if err != nil {
@@ -44,39 +45,28 @@ func TestBaseOutsideTheRootIsInvisible(t *testing.T) {
 	if len(list) != 0 {
 		t.Fatalf("List returned %d bases, want 0: %v", len(list), list)
 	}
-	outside := filepath.Join(filepath.Dir(m.Root), "escapada", "meta.json")
-	if _, err := os.Stat(outside); err != nil {
-		t.Fatalf("meta.json not written outside the root: %v", err)
+}
+
+// Get tampoco alcanza un nombre con separadores: leer una base es leer un
+// directorio de la raíz, no cualquier path del disco.
+func TestGetDoesNotReachOutsideTheRoot(t *testing.T) {
+	m := manager(t)
+	corpus := source(t, "corpus")
+	if _, err := m.Create(Meta{Name: "../escapada", Source: corpus}); err == nil {
+		t.Fatal("Create accepted a traversing name")
+	}
+	if _, err := m.Get("../escapada"); err == nil {
+		t.Fatal("Get reached outside the root")
 	}
 }
 
-// Get sí alcanza un nombre con separadores: lee el meta.json fuera de la raíz.
-func TestGetReachesOutsideTheRoot(t *testing.T) {
+// ".." ya no se renombra: se rechaza, porque el nombre que se acepta tiene que
+// ser el mismo que Remove puede borrar.
+func TestCreateRejectsDotDot(t *testing.T) {
 	m := manager(t)
 	corpus := source(t, "corpus")
-	if _, err := m.Create(Meta{Name: "../escapada", Source: corpus}); err != nil {
-		t.Fatal(err)
-	}
-	meta, err := m.Get("../escapada")
-	if err != nil {
-		t.Fatalf("Get(%q): %v", "../escapada", err)
-	}
-	if meta.Name != "../escapada" {
-		t.Fatalf("name %q", meta.Name)
-	}
-}
-
-// ".." existe como directorio (el padre de la raíz), así que unique() lo
-// renombra y la base no escapa. Documenta por qué ".." no es igual de grave.
-func TestCreateWithDotDotStaysInsideTheRoot(t *testing.T) {
-	m := manager(t)
-	corpus := source(t, "corpus")
-	meta, err := m.Create(Meta{Name: "..", Source: corpus})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(meta.Name, "/") {
-		t.Fatalf("name %q escapes the root", meta.Name)
+	if _, err := m.Create(Meta{Name: "..", Source: corpus}); err == nil {
+		t.Fatal("Create accepted \"..\"")
 	}
 }
 

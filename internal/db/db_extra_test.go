@@ -458,26 +458,21 @@ func TestGenerationOnlyAllowsTheExactSameSource(t *testing.T) {
 	}
 }
 
-// El nombre de la base no se sanea: un ".." se escapa del root de dbs.
-// Ver bugs.md → "El nombre de la base puede escribir fuera del root".
-// Si este test falla, el bug se arregló.
-func TestNameIsNotSanitized(t *testing.T) {
+// El nombre de la base no puede salir del root: un nombre con separadores se
+// rechaza en la creación.
+// Ver bugs.md → "MEDIUM — Create acepta nombres que Remove rechaza".
+func TestNameCannotEscapeTheRoot(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "dbs")
 	m := New(root)
-	meta, err := m.Create(Meta{Name: "../escapada", Source: source(t, "c")})
-	if err != nil {
-		t.Fatalf("expected the traversing name to be accepted: %v", err)
+	if _, err := m.Create(Meta{Name: "../escapada", Source: source(t, "c")}); err == nil {
+		t.Fatal("Create accepted the traversing name")
 	}
-	if meta.Name != "../escapada" {
-		t.Fatalf("name %q", meta.Name)
-	}
-	// El meta.json quedó fuera del root de dbs.
+	// Nada se escribió fuera del root de dbs.
 	outside := filepath.Join(base, "escapada", "meta.json")
-	if _, err := os.Stat(outside); err != nil {
-		t.Fatalf("expected the metadata outside the root: %v", err)
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("metadata written outside the root: %v", err)
 	}
-	// Y List no lo ve: el root no cambió.
 	list, err := m.List()
 	if err != nil {
 		t.Fatal(err)

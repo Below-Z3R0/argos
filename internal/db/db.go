@@ -43,8 +43,19 @@ func (m *Manager) ManifestPath(name string) string {
 	return filepath.Join(m.Dir(name), "manifest.db")
 }
 
+// validName reports whether name can be a directory name inside the root:
+// no path separators, not "." and not "..". Every base lives in a single
+// directory under the root, so any other name is either a typo or a way out
+// of the root.
+func validName(name string) bool {
+	return name != "" && name != "." && name != ".." && name == filepath.Base(name)
+}
+
 // Get reads one base.
 func (m *Manager) Get(name string) (Meta, error) {
+	if !validName(name) {
+		return Meta{}, fmt.Errorf("db: invalid name %q", name)
+	}
 	data, err := os.ReadFile(filepath.Join(m.Dir(name), "meta.json"))
 	if err != nil {
 		return Meta{}, fmt.Errorf("db %s: %w", name, err)
@@ -143,6 +154,12 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 	}
 	if meta.Name == "" {
 		meta.Name = Slugify(filepath.Base(meta.Source))
+	}
+	// The name has to be a directory name inside the root, the same one
+	// Remove accepts. Without this check Create could write a base that the
+	// API is then unable to delete (and, with "..", outside the root).
+	if !validName(meta.Name) {
+		return Meta{}, fmt.Errorf("db: invalid name %q", meta.Name)
 	}
 	// Two bases must not cover the same tree: indexing a folder twice wastes
 	// embeddings and makes search return duplicates.
