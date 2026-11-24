@@ -191,6 +191,40 @@ func TestDefaultVaultAndComposeAreEmptyWithoutUserHome(t *testing.T) {
 	}
 }
 
+func TestLoadExpandsTildeInThePathFields(t *testing.T) {
+	// BUG-9: a leading "~" is expanded when the file is read: "~/Knowledge"
+	// is the natural way to write a path and it used to be rejected as
+	// relative.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+
+	cfg, err := loadConfig(t, "paths:\n  home: ~/Services/argos\n  vault: ~/Knowledge\n  compose: ~/Documents/Github/Argos/argos\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if want := filepath.Join(fake, "Services", "argos"); cfg.Paths.Home != want {
+		t.Fatalf("paths.home = %q, want %q", cfg.Paths.Home, want)
+	}
+	if want := filepath.Join(fake, "Knowledge"); cfg.Paths.Vault != want {
+		t.Fatalf("paths.vault = %q, want %q", cfg.Paths.Vault, want)
+	}
+	if want := filepath.Join(fake, "Documents", "Github", "Argos", "argos"); cfg.Paths.Compose != want {
+		t.Fatalf("paths.compose = %q, want %q", cfg.Paths.Compose, want)
+	}
+}
+
+func TestDefaultHomeExpandsATilde(t *testing.T) {
+	// BUG-9: the env overrides go through the same expansion as the file.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	t.Setenv("ARGOS_HOME", "~/Services/argos")
+	if want := filepath.Join(fake, "Services", "argos"); Home() != want {
+		t.Fatalf("Home() = %q, want %q", Home(), want)
+	}
+}
+
 // --- defaults -------------------------------------------------------------
 
 func TestDefaultReadsEnvironmentOverrides(t *testing.T) {
@@ -604,8 +638,9 @@ func TestValidateAcceptsTheBoundaries(t *testing.T) {
 }
 
 func TestValidateAcceptsATildePathOnlyAsNonAbsolute(t *testing.T) {
-	// There is no tilde expansion in this module: a "~" path is rejected as
-	// relative, and the message does not mention the tilde.
+	// The expansion happens in Load() and in the path helpers, before the
+	// validation. Validate() receives an already built Config: a "~" path in
+	// it is still relative and is rejected as such.
 	cfg := Default()
 	cfg.Paths.Home = "~/Services/argos"
 	err := cfg.Validate()
