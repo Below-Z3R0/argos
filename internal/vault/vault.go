@@ -68,10 +68,14 @@ func normalizeList(values []string) map[string]bool {
 	return out
 }
 
+// dirSet normalizes the excluded directory names the same way the extensions
+// are normalized: trimmed and lowercased. The match ignores the case, so the
+// default list catches `Node_Modules` and `VENV` too, not only the lowercase
+// spelling.
 func dirSet(values []string) map[string]bool {
 	out := map[string]bool{}
 	for _, v := range values {
-		if v = strings.TrimSpace(v); v != "" {
+		if v = strings.ToLower(strings.TrimSpace(v)); v != "" {
 			out[v] = true
 		}
 	}
@@ -159,7 +163,7 @@ func WalkChecked(root string, opts Options) (WalkResult, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if path != root && skipDirs[d.Name()] {
+			if path != root && skipDirs[strings.ToLower(d.Name())] {
 				return fs.SkipDir
 			}
 			return nil
