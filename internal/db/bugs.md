@@ -194,7 +194,12 @@ nueva queda con nombre `knowledge-v2-<hex>` y colección `argos_knowledge-v2`.
 como Remove`). `Create` y `CreateGeneration` validan el nombre con la misma regla que `Remove`
 (`validName`: un solo elemento de path, ni `.` ni `..`), así que ya no existe una base que la API
 no pueda borrar, ni un `meta.json` escrito fuera de la raíz. `Get` valida también, para que leer
-tampoco escape de la raíz.
+tampoco escape de la raíz. El error de nombre inválido envuelve `fs.ErrNotExist` (`1cdb891`,
+`fix(db): el error de nombre invalido en Get es tambien un nombre inexistente`): un nombre que no
+puede ser un directorio **no puede ser una base**, así que el llamador ve "no existe" y no un
+"pedido roto" — que es lo que ya sabía distinguir `internal/service` (`engine.go:183`) para el
+nombre bien escrito pero inexistente. Antes, un `Get("a/b")` devolvía un error que no era
+`fs.ErrNotExist` y el servicio lo reportaba como error interno en vez de "base inexistente".
 
 **Qué se pierde:** un `Create` con nombre `a/b` o `../x` ahora **falla** en vez de crear. Quien
 dependía de ese nombre (nadie en el repo) tiene que usar un nombre plano.
