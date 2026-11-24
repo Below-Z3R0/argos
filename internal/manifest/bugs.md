@@ -591,7 +591,10 @@ documentado en ningún lado.
 **Severidad:** HIGH
 **Archivos:** `internal/manifest/manifest.go:145` (`AllWithCorrupt`),
 `internal/ingest/ingest.go:343-370` (`prune`)
-**Estado:** ❌ **abierto**
+**Estado:** ✅ **arreglado** — la clave es la identidad: `All` y `Get` devuelven el
+`rel` de la **clave**, y la divergencia con el `rel` del valor se reporta con
+`slog.Warn` en vez de pasar en silencio. Hash del commit en la
+[tabla de commits](#commits-de-arreglo).
 
 El manifiesto guarda el `rel` **dos veces**: en la clave del bucket y dentro
 del valor JSON. `Get` y `Delete` usan la **clave** (correcto: la clave es la
@@ -685,6 +688,37 @@ Si además se quiere que la corrupción sea **visible** en vez de solo
 inofensiva: `AllWithCorrupt` podría reportar como "corrupt" (o como una
 categoría nueva, "divergente") los registros cuyo `st.Rel` del valor no
 coincide con la clave. Eso convierte un bug de datos en una advertencia.
+
+### Lo que se hizo
+
+La clave del bucket **es** la identidad del registro. `AllWithCorrupt` ahora
+hace `st.Rel = string(k)` y `Get` hace lo mismo con el `rel` pedido: los dos
+verbos devuelven la misma identidad, y el `rel` que el prune usa para decidir
+(`present[st.Rel]`) y para borrar (`man.Delete(st.Rel)`) es siempre el de la
+clave.
+
+La divergencia entre la clave y el `rel` del valor **no se pierde**: se
+reporta con `slog.Warn("manifest: the rel in the value does not match the key")`,
+con la clave y el `rel` que el valor decía. Un registro que nombra un archivo
+que no es el suyo es datos dañados, y ahora quedan nombrados en el log en vez
+de pasar en silencio.
+
+Un cambio de segundo orden, pero del mismo bug: `Get` devolvía el `rel` del
+**valor** y ahora devuelve el de la **clave**. Sin eso, el arreglo de `All`
+habría dejado las dos apis con veredictos distintos sobre la misma identidad.
+
+**Verificado:**
+- `TestAllReturnsTheRelOfTheKeyNotTheValue` (era `TestAllReturnsTheRelFromTheValueNotTheKey`):
+  con la clave `clave.md` y el valor diciendo `otro.md`, `All` devuelve
+  `clave.md`, la lista de chunks sobrevive, `Delete(st.Rel)` borra la entrada
+  real, y el log nombra la divergencia.
+- `TestGetReturnsTheRelOfTheKeyNotTheValue`: `Get("clave.md")` devuelve
+  `Rel == "clave.md"` aunque el valor diga `otro.md`.
+
+**Efecto colateral favorable:** BUG-10 perdía su worst case (el registro
+fantasma no se podía borrar con la API, porque `Delete("")` es un no-op). Con la
+identidad por clave, `Delete` recibe una clave que existe y lo borra. El resto
+de BUG-10 sigue abierto y se cierra aparte.
 
 ---
 

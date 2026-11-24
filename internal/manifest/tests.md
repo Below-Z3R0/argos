@@ -84,13 +84,18 @@ assertan lo que el módulo *debería* hacer: assertan lo que *hace*, para que un
 arreglo futuro los haga fallar y no pase inadvertido. Cada uno dice a qué bug
 pertenece.
 
+**Los de BUG-9 están invertidos**: el bug está arreglado, así que el test
+asserta el comportamiento nuevo (la clave es la identidad) y el nombre dice lo
+que verifica.
+
 | Test | Qué prueba |
 |---|---|
 | `TestGetMarksDatabaseErrorsAsCorruptValue` | **BUG-8.** Sobre una base **cerrada**, `Get` devuelve un error que `errors.Is(err, ErrCorruptValue)` dice verdadero: el error de la base se marca como "el valor está corrupto". En cambio `All` devuelve el mismo error de base **sin** esa marca. Los dos verbos del módulo dan veredictos distintos sobre la misma taxonomía. |
 | `TestCorruptRecordIsInvisibleToAllButFatalToGet` | **BUG-7.** Un valor ilegible es invisible para `All()` (el prune no lo ve, así que sus puntos no se pueden borrar) pero `Get()` sigue fallando (el archivo no se reindexa nunca más). El mismo registro, dos veredictos opuestos. |
 | `TestDeleteRepairsACorruptRecord` | **BUG-7.** `Delete(rel)` **sí** borra un registro corrupto, porque borra por clave y no mira el valor. Es el primitivo de reparación que existe en la API pero que ningún comando del producto usa. |
 | `TestEmptyJSONValueIsReportedAsAHealthyRecord` | **BUG-10.** Un valor `null` (JSON válido) decodifica sin error a un `FileState` vacío y se reporta como **registro sano** con `rel` vacío, no como corrupto. Y `Delete("")` no lo borra: bbolt hace `seek` de la clave vacía y el `bytes.Equal` falla, así que sale `nil` sin borrar nada. |
-| `TestAllReturnsTheRelFromTheValueNotTheKey` | **BUG-9.** `All()` devuelve el `rel` que viene **dentro del valor**, no la clave del bucket. Con los dos distintos, `Delete(st.Rel)` borra la clave equivocada y la real sobrevive. La clave es la identidad; el valor la duplica. |
+| `TestAllReturnsTheRelOfTheKeyNotTheValue` | **BUG-9 (arreglado).** `All()` devuelve el `rel` de la **clave** del bucket, no el que dice el valor. Con la clave `clave.md` y el valor diciendo `otro.md`, `All` devuelve `clave.md`, la lista de chunks sobrevive, `Delete(st.Rel)` borra la entrada real, y el log nombra la divergencia. La aserción original (que `All` devolviera el `rel` del valor) quedó invertida. |
+| `TestGetReturnsTheRelOfTheKeyNotTheValue` | **BUG-9 (arreglado).** `Get("clave.md")` devuelve `Rel == "clave.md"` aunque el valor JSON diga `otro.md`: la clave es la identidad en los dos verbos del módulo, no solo en `All`. |
 | `TestOpenBlamesAnotherProcessOnEveryError` | **BUG-11.** `Open` sobre un archivo que no es una base bbolt devuelve `invalid database` **y** el sufijo "(otro proceso puede tenerlo abierto)". El sufijo se agrega a cualquier error, no solo al del lock. |
 
 ## Cómo se reproducen los escenarios que el encargo pedía
