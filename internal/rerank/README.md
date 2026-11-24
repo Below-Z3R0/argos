@@ -59,26 +59,38 @@ para convertirlo en probabilidad.
 
 | Opción | Default | Por qué |
 |---|---|---|
-| `MaxTokens` | 1024 | techo duro de la ventana |
-| `PairTokens` | 384 | tokens por par; **más chico que `MaxTokens`** |
+| `MaxTokens` | 8192 | la ventana del modelo: es lo que declara el catálogo para los rerankers |
+| `PairTokens` | `MaxTokens` | tokens por par; 0 usa `MaxTokens` |
 | `BatchSize` | 8 | pares por forward pass |
 | `Device` | `auto` | GPU discreta, luego integrada, luego CPU |
 
 `PairTokens` es el valor que manda: `buildPair` calcula
-`limit = min(PairTokens, MaxTokens)` y reparte ese presupuesto entre query y
-pasaje. El catálogo declara 8192 tokens de contexto para los rerankers, así
-que los 384 por defecto **están trimming el pasaje**, no es que el modelo no
-aguante. Ver `bugs.md`, BUG-4.
+`window = min(PairTokens, MaxTokens)` y reparte ese presupuesto entre query y
+pasaje. El catálogo declara 8192 tokens de contexto para los rerankers, así que
+**los 384 por defecto estaban trimming el pasaje**: con el chunking por
+default (800 tokens por chunk) se perdía más de la mitad de cada chunk antes
+de puntuarlo. Ver `bugs.md`, BUG-4.
+
+El presupuesto se reparte así:
+
+- la query nunca toma más de la mitad de la ventana, así que una query
+  desmedida no deja al pasaje sin nada que puntuar;
+- el pasaje se recorta al resto;
+- **el par completo nunca excede la ventana**, que es lo que rompía el modelo
+  (las position embeddings están dimensionadas para 8192). Ver `bugs.md`,
+  BUG-5.
 
 ## El camino de `Score`
 
 1. **Armar el par** (`buildPair` o `buildQwenPair`). Cada par es una lista de
-   ids de token. El truncado es del lado del pasaje, que es donde está la
-   longitud; la query entra completa.
+   ids de token. El presupuesto de la ventana se reparte entre la query y el
+   pasaje: la query nunca pasa de la mitad, el pasaje se recorta al resto, y
+   el par completo nunca excede la ventana del modelo.
 2. **Correr el lote** (`runBatch`). Se hace padding a la fila más larga del
    lote: `input_ids` con ceros y `attention_mask` con ceros en el padding.
 3. **Convertir a probabilidad**. `sigmoid(logit)` sobre el tensor `logits`,
-   que el modelo emite con forma `[batch, 1]`.
+   que el modelo emite con forma `[batch, 1]` (o `[batch, 2]`; el módulo lee
+   la primera columna de cada fila).
 
 El padding usa el id 0 como relleno y la máscara lo anula. El stub ONNX de
 test suma los ids presentes multiplicados por la máscara, así que reproduce
@@ -94,11 +106,13 @@ entonces `New` falla con:
 The requested API version [31] is not available, only API versions [1, 29]
 ```
 
-El runtime que usa Argos se resuelve con `embed.DiscoverRuntime`: primero
-`ARGOS_ORT_LIB`, después la copia que está bajo `<home>/runtime`, y al final
-`/usr/lib/libonnxruntime.so`. `internal/rerank` **no** usa ese helper: si
-`LibraryPath` viene vacío, cae directo a `/usr/lib/libonnxruntime.so`. Ver
-`bugs.md`, BUG-3.
+El runtime que usa Argos se resuelve con `internal/runtime.DiscoverRuntime`:
+primero `ARGOS_ORT_LIB`, después la copia que está bajo `<home>/runtime`, y al
+final `/usr/lib/libonnxruntime.so`. `internal/rerank` usa el mismo helper
+(una ruta explícita en `LibraryPath` siempre gana), así que el default del
+módulo y el de `internal/embed` son el mismo. El módulo **no** importa
+`internal/embed`: `internal/embed` importa a `internal/rerank` en su test de
+inicialización y sería un ciclo. Ver `bugs.md`, BUG-3.
 
 ## Contrato con el resto del proyecto
 
@@ -146,13 +160,25 @@ corta. El módulo devuelve los scores en el orden de entrada, sin tocar.
 | tokenizer con JSON roto | `rerank: parse tokenizer: <detalle>` |
 | tokenizer sin vocabulario | `rerank: tokenizer has no vocabulary` |
 | modelo inexistente | `rerank: open session: Error creating C session from file: ...` |
-| runtime viejo o ausente | `rerank: onnxruntime: Platform-specific initialization failed: ...` |
+| runtime viejo o ausente | `rerank: onnxruntime <ruta>: Platform-specific initialization failed: ...` |
+| ventana demasiado chica | `rerank: the window of N tokens is too small for a pair` |
+| `Score` después de `Close` | `rerank: the reranker is closed` |
+| logits con una forma que no se sabe leer | `rerank: unsupported logits width N: the model must emit one or two columns` |
 | contexto cancelado | el `ctx.Err()` crudo, sin prefijo |
+
+`Close` se puede llamar más de una vez: la segunda no hace nada y devuelve
+`nil`. Un `Score` posterior devuelve un error, no usa una sesión liberada.
 
 Un tokenizador se acepta si declara `<s>` y `</s>` en `added_tokens` o en
 `model.vocab`, en cualquiera de las dos formas: `vocab` como lista Unigram
 (`[["<s>", 0.0], ...]`, el id es el índice) o como tabla BPE
-(`{"<s>": 0, ...}`, el id es el valor).
+(`{"<s>": 0, ...}`, el id es el valor). Cuando están en los dos lados, **gana
+el vocabulario**.
+
+El tokenizador se **escanea**, no se parsea entero: el archivo del reranker
+tiene 16 MB y 250002 entradas en el vocabulario, y materializarlo costaba
+135 MiB de asignaciones por carga. El escaneo se detiene en cuanto encuentra
+los dos markers. Ver `bugs.md`, BUG-6.
 
 ## Tests
 

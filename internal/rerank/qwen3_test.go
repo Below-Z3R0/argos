@@ -5,7 +5,6 @@ package rerank
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -117,14 +116,14 @@ func TestQwen3ScoreIsDeterministic(t *testing.T) {
 // reads. The stub with two columns emits [batch, 2]; the module has to take
 // the first column of each row, not the first two values of the buffer.
 //
-// Today the module indexes the flat buffer as data[i*1], so for a
-// [batch, 2] tensor it reads row 0 twice and never reaches row 2. The
-// models in the catalogue export [batch, 1] (verified against
-// bge-reranker-v2-m3-int8), so the bug does not fire there, but any export
-// with more than one output column would get silently wrong scores.
+// The module used to index the flat buffer as data[i*1], so for a
+// [batch, 2] tensor it read row 0 twice and never reached row 2: the
+// scores came out shifted one row. The models in the catalogue export
+// [batch, 1] (verified against bge-reranker-v2-m3-int8), so the bug did not
+// fire there, but any export with more than one output column got silently
+// wrong scores.
 //
-// See bugs.md, BUG-1. The test skips while the bug is open and turns into a
-// real assertion once runBatch indexes by row width.
+// See bugs.md, BUG-1.
 func TestStubTwoColumnLogits(t *testing.T) {
 	lib, err := ortLibrary()
 	if err != nil {
@@ -150,15 +149,10 @@ func TestStubTwoColumnLogits(t *testing.T) {
 		t.Fatalf("scores %v", scores)
 	}
 	// Every row must carry its own logit.
-	var wrong []string
 	for i, passage := range passages {
 		want := stubScore("el", passage)
 		if math.Abs(float64(scores[i]-want)) > 1e-6 {
-			wrong = append(wrong, fmt.Sprintf("%s: got %v want %v", passage, scores[i], want))
+			t.Errorf("passage %q: score %v, want %v (the module read the wrong column)", passage, scores[i], want)
 		}
-	}
-	if len(wrong) > 0 {
-		t.Skipf("BUG-1 (open): the module reads the flat logits buffer as data[i*1], "+
-			"so a [batch, 2] output picks the wrong element per row: %s", strings.Join(wrong, "; "))
 	}
 }
