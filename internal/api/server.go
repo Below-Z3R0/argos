@@ -257,6 +257,10 @@ func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) 
 		http.Error(w, decodeError(err), http.StatusBadRequest)
 		return
 	}
+	// The model is trimmed before anything else: a client that sends only
+	// whitespace means "all", and a real id with padding around it has to
+	// reach the catalogue without the padding. See bugs.md, BUG-010.
+	req.Model = strings.TrimSpace(req.Model)
 	if req.Model == "" {
 		req.Model = "all"
 	}

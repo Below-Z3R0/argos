@@ -511,8 +511,19 @@ func TestModelLoadRoutesToTheRightEngineCall(t *testing.T) {
 	}
 }
 
+// TestModelLoadDefaultsToAll pins the fix for BUG-010. The assertion of the
+// old test is inverted: only the EXACTLY empty string became "all". A model
+// of spaces ("  ") passed the == "" check and fell through to LoadModel("  "),
+// which the engine cannot find in the catalogue. Now the model is trimmed
+// first, so spaces mean "all".
 func TestModelLoadDefaultsToAll(t *testing.T) {
-	for _, payload := range []string{`{}`, `{"model":""}`, `{"model":"  "}`} {
+	payloads := []string{`{}`, `{"model":""}`, `{"model":"  "}`}
+	// A model made of a tab, a newline and a space. The encoder
+	// escapes it, so the payload is valid JSON.
+	if b, err := json.Marshal(map[string]string{"model": string([]byte{9, 10, 32})}); err == nil {
+		payloads = append(payloads, string(b))
+	}
+	for _, payload := range payloads {
 		eng := &stubEngine{}
 		srv := httptest.NewServer(New(eng).Handler())
 
@@ -520,15 +531,48 @@ func TestModelLoadDefaultsToAll(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s: status %d", payload, resp.StatusCode)
 		}
-		// Empty string is not trimmed: it is passed through as a model id.
-		if payload == `{"model":"  "}` {
-			if eng.loadModelID != "  " {
-				t.Fatalf("%s: LoadModel(%q)", payload, eng.loadModelID)
-			}
-		} else if eng.loadKind != "all" {
+		if eng.loadKind != "all" {
 			t.Fatalf("%s: Load(%q), want all", payload, eng.loadKind)
 		}
+		if eng.loadModelID != "" {
+			t.Fatalf("%s: LoadModel(%q), want no id", payload, eng.loadModelID)
+		}
+		// The answer echoes the resolved model, not the whitespace.
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if out["model"] != "all" {
+			t.Fatalf("%s: body %v", payload, out)
+		}
 		srv.Close()
+	}
+}
+
+// TestModelLoadTrimsTheModelID pins the other half of BUG-010: a real model
+// id with padding around it is trimmed before it is looked up, so
+// " nomic-embed-text " reaches the catalogue as "nomic-embed-text".
+func TestModelLoadTrimsTheModelID(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/models/load", `{"model":"  nomic-embed-text  "}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if eng.loadModelID != "nomic-embed-text" {
+		t.Fatalf("LoadModel(%q)", eng.loadModelID)
+	}
+	if eng.loadKind != "" {
+		t.Fatalf("Load(%q), want no kind", eng.loadKind)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out["model"] != "nomic-embed-text" {
+		t.Fatalf("body %v", out)
 	}
 }
 
