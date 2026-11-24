@@ -244,10 +244,17 @@ func within(child, parent string) bool {
 	if child == "" || parent == "" {
 		return false
 	}
-	if child == parent {
+	c := filepath.Clean(child)
+	p := filepath.Clean(parent)
+	if c == p {
 		return true
 	}
-	return strings.HasPrefix(child, parent+string(filepath.Separator))
+	// The filesystem root is the ancestor of every absolute path: the
+	// separator must not be doubled ("//"), or nothing would be inside it.
+	if p == string(filepath.Separator) {
+		return strings.HasPrefix(c, p)
+	}
+	return strings.HasPrefix(c, p+string(filepath.Separator))
 }
 
 // unique appends a 4-char suffix until the name is free.
