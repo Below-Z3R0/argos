@@ -263,6 +263,11 @@ func Walk(root string, opts Options) ([]File, error) {
 	return res.Files, nil
 }
 
+// ExtNone is the key Summarize uses for the files without an extension. The
+// empty string is not a usable label: it showed up as a row with a blank type
+// in the CLI summary, indistinguishable from a formatting accident.
+const ExtNone = "(sin extensión)"
+
 // Summary aggregates a walk by extension.
 type Summary struct {
 	Total int
@@ -280,10 +285,14 @@ type ExtStat struct {
 func Summarize(files []File) Summary {
 	s := Summary{ByExt: map[string]ExtStat{}}
 	for _, f := range files {
-		e := s.ByExt[f.Ext]
+		key := f.Ext
+		if key == "" {
+			key = ExtNone
+		}
+		e := s.ByExt[key]
 		e.Files++
 		e.Bytes += f.Size
-		s.ByExt[f.Ext] = e
+		s.ByExt[key] = e
 		s.Total++
 		s.Bytes += f.Size
 	}
