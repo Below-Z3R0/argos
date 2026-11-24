@@ -189,10 +189,30 @@ func resolveLibrary(explicit string) string {
 	return runtime.DiscoverRuntime(config.Home())
 }
 
-// Close releases the session.
+// Close releases the session and the tokenizer.
+//
+// It is safe to call it more than once: the second call does nothing and
+// returns nil. The state of the object says that it is no longer usable,
+// so a Score after a Close fails with an error instead of reaching a
+// released session.
 func (r *Reranker) Close() error {
-	_ = r.tok.Close()
-	return r.session.Destroy()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.session == nil && r.tok == nil {
+		return nil
+	}
+	var err error
+	if r.session != nil {
+		err = r.session.Destroy()
+		r.session = nil
+	}
+	if r.tok != nil {
+		if cerr := r.tok.Close(); err == nil {
+			err = cerr
+		}
+		r.tok = nil
+	}
+	return err
 }
 
 // Provider reports the execution provider in use.
@@ -409,6 +429,9 @@ func (r *Reranker) shorterQuery(query string, excess int) (string, error) {
 func (r *Reranker) runBatch(pairs [][]int64) ([]float32, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.session == nil {
+		return nil, errors.New("rerank: the reranker is closed")
+	}
 	rows := len(pairs)
 	maxLen := 0
 	for _, p := range pairs {
@@ -488,6 +511,9 @@ func logitWidth(shape ort.Shape, values, rows int) (int, error) {
 }
 
 func (r *Reranker) encode(text string) ([]int64, error) {
+	if r.tok == nil {
+		return nil, errors.New("rerank: the reranker is closed")
+	}
 	enc, err := r.tok.EncodeWithOptionsErr(text, false)
 	if err != nil {
 		return nil, fmt.Errorf("rerank: tokenize: %w", err)
