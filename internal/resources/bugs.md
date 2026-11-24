@@ -207,6 +207,7 @@ lleno", así que el guard no tiene con qué trabajar.
 
 ## BUG-04 — `pause_at_pct` se parsea, se valida y nadie lo lee
 
+**Estado:** 📌 **PROPUESTA** — el campo es de `internal/config` y su consumidor natural (el guardián de RSS) sería de otro paquete: cerrarlo acá exige tocar `config` y el camino de admisión.
 **Severidad:** MEDIUM
 **Archivo:** `internal/config/config.go:109` (declaración),
 `internal/config/config.go:141` (default 90),
@@ -248,9 +249,23 @@ validación le dice "tu valor es correcto", lo que confirma la ilusión de que
 está activo. Un campo de config que se valida pero no se consume es peor que
 un campo inexistente: el primero promete un control de memoria que no existe.
 
-**Arreglo:** o `internal/resources` implementa el guardián de RSS con este
-valor, o `config` deja de declararlo. La segunda opción es más honesta y
-más barata.
+**Propuesta (escrita):** las dos opciones que ya proponía la entrada, con el
+detalle de qué tocaría cada una:
+
+1. **`internal/resources` implementa el guardián.** Dos funciones nuevas:
+   `RSSMB()` (lee `VmRSS` de `/proc/self/status`) y
+   `PauseThresholdMB(pct int)` (compara ese RSS contra el techo: el del cgroup
+   si existe, si no `MemTotal`). El módulo ya lee `/proc/meminfo` y
+   `memory.max`; leer `VmRSS` es el mismo tipo de lectura. Después
+   `internal/config` y el camino de admisión la cablean.
+2. **`internal/config` borra el campo** hasta que exista el guardián. Es más
+   barato y más honesto: hoy la validación le dice al usuario "tu valor es
+   correcto", y eso confirma la ilusión de que el control está activo.
+
+**Qué se pierde si no se hace:** un `pause_at_pct: 50` en la config promete un
+control de memoria que no existe, y la validación del rango confirma la
+ilusión. Un campo de config que se valida pero no se consume es peor que un
+campo inexistente: el primero promete un control de memoria que no está.
 
 ---
 
