@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // PDF extracts text with poppler's pdftotext, without -layout.
@@ -22,13 +23,33 @@ type PDF struct{}
 // Extensions implements Parser.
 func (PDF) Extensions() []string { return []string{".pdf"} }
 
+// pdftotextTimeout bounds one run of poppler. The context of the index has
+// a timeout of 30 minutes, so a single pathological PDF could block the
+// whole index for that long (BUG-09).
+var pdftotextTimeout = 30 * time.Second
+
 // Parse implements Parser.
 func (PDF) Parse(ctx context.Context, path, rel string) (Document, error) {
+	title := strings.TrimSuffix(baseName(rel), extOf(rel))
 	if _, err := exec.LookPath("pdftotext"); err != nil {
-		return Document{}, errors.New("pdf: pdftotext (poppler) is not installed")
+		// BUG-08: without poppler the parser used to fail, and the error
+		// took the file out of the index even when docling was available
+		// and working. The document is flagged for OCR instead: the
+		// indexer sends it to the sidecar.
+		return Document{
+			Path:  path,
+			Rel:   rel,
+			Title: title,
+			Meta:  map[string]string{"needs_ocr": "true"},
+		}, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, pdftotextTimeout)
+	defer cancel()
 	out, err := exec.CommandContext(ctx, "pdftotext", "-q", path, "-").Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return Document{}, fmt.Errorf("pdf %s: pdftotext timed out after %s", rel, pdftotextTimeout)
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			return Document{}, fmt.Errorf("pdf %s: pdftotext failed: %s", rel, strings.TrimSpace(string(exit.Stderr)))
@@ -39,7 +60,6 @@ func (PDF) Parse(ctx context.Context, path, rel string) (Document, error) {
 	text = strings.ReplaceAll(text, "\f", "\n")
 	text = strings.TrimSpace(text)
 
-	title := strings.TrimSuffix(baseName(rel), extOf(rel))
 	doc := Document{Path: path, Rel: rel, Title: title, Meta: map[string]string{}}
 	if text == "" {
 		// No text layer: the indexer marks it as needing OCR instead of

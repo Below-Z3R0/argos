@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 // ---------- HTML ----------
@@ -36,19 +38,23 @@ func TestHTMLDropsScriptAndStyle(t *testing.T) {
 	}
 }
 
-func TestHTMLKeepsNavAndFooter(t *testing.T) {
-	// Documented behaviour: only script and style are stripped. The rest of
-	// the boilerplate reaches the embedding.
-	body := `<html><body><nav>Menu</nav><h1>T</h1><footer>Pie</footer></body></html>`
+func TestHTMLDropsNavAndFooter(t *testing.T) {
+	// The boilerplate of a site (menu, header, footer) is the same text on
+	// every page of the same site: it is noise that competes with the real
+	// content in the search by similarity.
+	body := `<html><body><nav>Menu</nav><header>Cabecera</header><h1>T</h1><footer>Pie</footer></body></html>`
 	doc, err := HTML{}.Parse(context.Background(), writeFile(t, "g.html", body), "g.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := allBody(doc)
-	for _, want := range []string{"Menu", "Pie"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("%q was dropped: %q", want, text)
+	for _, unwanted := range []string{"Menu", "Cabecera", "Pie"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("%q reached the body: %q", unwanted, text)
 		}
+	}
+	if len(doc.Sections) != 1 || doc.Sections[0].Heading != "T" {
+		t.Fatalf("sections = %+v", doc.Sections)
 	}
 }
 
@@ -141,6 +147,24 @@ func TestTextEmptyFile(t *testing.T) {
 	}
 }
 
+func TestTextInvalidUTF8IsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "bad.txt")
+	if err := os.WriteFile(p, []byte("caf\xe9 roto\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Text{}.Parse(context.Background(), p, "bad.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(doc.Sections[0].Body()) {
+		t.Fatalf("the body is not valid UTF-8: %q", doc.Sections[0].Body())
+	}
+	if !strings.Contains(doc.Sections[0].Body(), "roto") {
+		t.Fatalf("the text was lost: %q", doc.Sections[0].Body())
+	}
+}
+
 func TestTextMissingFile(t *testing.T) {
 	if _, err := (Text{}).Parse(context.Background(), filepath.Join(t.TempDir(), "nope.txt"), "nope.txt"); err == nil {
 		t.Fatal("expected an error")
@@ -217,6 +241,26 @@ func TestDOCXTitleStyleIsLevelOne(t *testing.T) {
 	}
 	if doc.Title != "Portada" {
 		t.Fatalf("title = %q", doc.Title)
+	}
+}
+
+func TestDOCXTableRowsAreKept(t *testing.T) {
+	body := `<w:tbl>` +
+		`<w:tr><w:tc><w:p><w:r><w:t>Columna A</w:t></w:r></w:p></w:tc>` +
+		`<w:tc><w:p><w:r><w:t>Columna B</w:t></w:r></w:p></w:tc></w:tr>` +
+		`<w:tr><w:tc><w:p><w:r><w:t>Fila 2</w:t></w:r></w:p></w:tc>` +
+		`<w:tc><w:p><w:r><w:t>Valor 2</w:t></w:r></w:p></w:tc></w:tr>` +
+		`</w:tbl>`
+	path := writeDOCXFiles(t, map[string]string{"word/document.xml": strings.Replace(docxEnvelope, "%s", body, 1)})
+	doc, err := DOCX{}.Parse(context.Background(), path, "doc.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := allBody(doc)
+	for _, want := range []string{"Columna A", "Columna B", "Fila 2", "Valor 2"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%q was lost: %q", want, text)
+		}
 	}
 }
 
@@ -350,9 +394,64 @@ func TestPDFCorruptFileFails(t *testing.T) {
 		}
 		return
 	}
-	_, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
-	if err == nil || !strings.Contains(err.Error(), "pdftotext") {
+	// BUG-08: without poppler there is no error: the document is flagged
+	// for OCR instead of being left out of the index.
+	doc, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
+	if err != nil {
 		t.Fatalf("err = %v", err)
+	}
+	if doc.Meta["needs_ocr"] != "true" {
+		t.Fatalf("meta = %v", doc.Meta)
+	}
+}
+
+// BUG-08: without poppler the parser cannot read the text layer, but the
+// document must not fail: the indexer sends it to docling. Before the fix
+// the error aborted the file and the PDF never reached the OCR route.
+func TestPDFWithoutPopplerIsFlaggedForOCR(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	doc, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
+	if err != nil {
+		t.Fatalf("the parse failed instead of flagging the document: %v", err)
+	}
+	if doc.Meta["needs_ocr"] != "true" {
+		t.Fatalf("meta = %v", doc.Meta)
+	}
+	if len(doc.Sections) != 0 {
+		t.Fatalf("sections = %+v", doc.Sections)
+	}
+	if doc.Title != "x" {
+		t.Fatalf("title = %q", doc.Title)
+	}
+}
+
+// BUG-09: pdftotext has its own timeout. A PDF that hangs poppler used to
+// block the whole index until the timeout of the index (30 minutes).
+func TestPDFTimesOutOnAHangingPdftotext(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pdftotext")
+	// exec: the shell is replaced by sleep, so the process killed by the
+	// timeout is the one holding the pipes open.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The fake comes first in the PATH; the rest is kept so the shell finds
+	// sleep.
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := pdftotextTimeout
+	pdftotextTimeout = 100 * time.Millisecond
+	defer func() { pdftotextTimeout = old }()
+
+	start := time.Now()
+	_, err := PDF{}.Parse(context.Background(), writeFile(t, "x.pdf", "%PDF-1.4"), "x.pdf")
+	if err == nil {
+		t.Fatal("expected a timeout error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("the parse took %s", elapsed)
 	}
 }
 
