@@ -380,6 +380,7 @@ no el escurrimiento.
 
 ## BUG-07 — El margen `RAMMB + 256` está hardcodeado en otro módulo y no escala
 
+**Estado:** 📌 **PROPUESTA** — el margen pertenece al catálogo, no a este módulo: el cambio es de contrato (`ram_mb` pasa a ser "necesario + margen") y de paquete (`internal/registry` + `internal/service`).
 **Severidad:** LOW
 **Archivo:** `internal/service/engine.go:34`,
 `internal/service/engine.go:805`
@@ -410,9 +411,26 @@ El plan (`docs/plan.md:237-239`) ya dice que `GOMEMLIMIT` no cubre la
 memoria nativa de ONNX y que el guardián debería mirar `VmRSS`. Nada de eso
 está implementado.
 
-**Arreglo:** que el margen viva junto al catálogo (`ram_mb` es del
-catálogo; el margen debería ser del catálogo también), y que sea
-proporcional: `RAMMB * 1.15` o `RAMMB + max(256, RAMMB/8)`.
+**Propuesta (escrita):** que el margen viva junto al catálogo (`ram_mb` es del
+catálogo; el margen debería ser del catálogo también) y que sea proporcional:
+`RAMMB + max(256, RAMMB/8)`. Dos cambios concretos:
+
+- `internal/registry/catalog.yaml`: el `ram_mb` de cada modelo pasa a ser
+  "memoria necesaria" y el margen se calcula con la regla de arriba, o se
+  declara como un segundo campo (`ram_headroom_mb`) si se quiere que sea
+  explícito y auditable por modelo.
+- `internal/service`: el `const ramHeadroomMB = 256` desaparece y el margen
+  viene del catálogo.
+
+Además, el margen debería ser **por proceso**, no por carga: hoy embedder
++ reranker son 2400 MB de catálogo contra 256 MB de margen total, y no
+reserva nada para Qdrant, la caché de páginas ni una segunda copia del modelo.
+
+**Qué se pierde si no se hace:** 256 MB funciona para el embedder (pide 1600 MB
+y consume ~1,66 GB reales: el margen cubre el desvío catálogo→real) pero es
+una constante, no una regla. Un modelo de 8 GB con 256 MB de margen es el
+mismo error que uno de 1600 MB, y el margen no escala con el número de
+modelos cargados a la vez.
 
 ---
 
