@@ -39,6 +39,32 @@ type Options struct {
 	Instruction   string // reranker task instruction for qwen3
 }
 
+// defaultWindow is the token window of the rerankers of the catalogue.
+//
+// The two rerankers in internal/registry/catalog.yaml declare
+// specs.max_tokens: 8192, and the exported model has the position
+// embeddings dimensioned for 8192 positions. The window used to be 1024,
+// with a per-pair budget of 384, which cut most of every chunk before it
+// reached the model. The catalogue is the source of truth and
+// TestDefaultWindowMatchesTheCatalog keeps the two in sync.
+//
+// See bugs.md, BUG-4.
+const defaultWindow = 8192
+
+// applyDefaults fills the options the caller left empty.
+func applyDefaults(opts Options) Options {
+	if opts.MaxTokens <= 0 {
+		opts.MaxTokens = defaultWindow
+	}
+	if opts.PairTokens <= 0 {
+		opts.PairTokens = opts.MaxTokens
+	}
+	if opts.BatchSize <= 0 {
+		opts.BatchSize = 8
+	}
+	return opts
+}
+
 // Reranker is a cross-encoder session.
 type Reranker struct {
 	session   *ort.DynamicAdvancedSession
@@ -55,15 +81,7 @@ type Reranker struct {
 
 // New opens the model and reads the pair template from the tokenizer.
 func New(opts Options) (*Reranker, error) {
-	if opts.MaxTokens <= 0 {
-		opts.MaxTokens = 1024
-	}
-	if opts.PairTokens <= 0 {
-		opts.PairTokens = 384
-	}
-	if opts.BatchSize <= 0 {
-		opts.BatchSize = 8
-	}
+	opts = applyDefaults(opts)
 	ids := [2]int64{}
 	if opts.Format != "qwen3" {
 		var err error
@@ -170,8 +188,37 @@ func (r *Reranker) Score(ctx context.Context, query string, passages []string) (
 	return out, nil
 }
 
-// buildPair assembles <s> query </s> </s> passage </s> and truncates from the
-// passage side, which is where the length lives.
+// window is the number of tokens a pair may occupy, specials included.
+//
+// It is the smaller of the per-pair budget and the window of the model:
+// PairTokens is what the caller wants per pair, MaxTokens is what the
+// model accepts. The catalogue declares 8192 for both rerankers.
+//
+// See bugs.md, BUG-4.
+func (r *Reranker) window() int {
+	limit := r.pairLimit
+	if limit <= 0 || limit > r.maxTokens {
+		limit = r.maxTokens
+	}
+	if limit <= 0 {
+		limit = defaultWindow
+	}
+	return limit
+}
+
+// buildPair assembles <s> query </s> </s> passage </s> and cuts it so the
+// pair always fits the window of the model.
+//
+// The passage is cut first: it is the long side and the chunker decides its
+// length. The query is cut only when it alone does not fit, and then the
+// room left is shared between the two sides, so the passage still has
+// something to score.
+//
+// A pair that exceeds the window is what used to break the model: the
+// position embeddings are dimensioned for the window of the catalogue
+// (8192) and a longer sequence goes out of range.
+//
+// See bugs.md, BUG-4 and BUG-5.
 func (r *Reranker) buildPair(query, passage string) ([]int64, error) {
 	if r.format == "qwen3" {
 		return r.buildQwenPair(query, passage)
@@ -184,18 +231,19 @@ func (r *Reranker) buildPair(query, passage string) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	limit := r.pairLimit
-	if limit <= 0 || limit > r.maxTokens {
-		limit = r.maxTokens
+	const specials = 4 // <s> q </s> </s> p </s>
+	avail := r.window() - specials
+	if avail < 1 {
+		return nil, fmt.Errorf("rerank: the window of %d tokens is too small for a pair", r.window())
 	}
-	budget := limit - len(q) - 4
+	budget := avail - len(q)
 	if budget < 16 {
 		budget = 16
 	}
 	if len(p) > budget {
 		p = p[:budget]
 	}
-	ids := make([]int64, 0, len(q)+len(p)+4)
+	ids := make([]int64, 0, len(q)+len(p)+specials)
 	ids = append(ids, r.cls)
 	ids = append(ids, q...)
 	ids = append(ids, r.sep, r.sep)
@@ -220,17 +268,19 @@ Judge whether the Document meets the requirements based on the Query and the Ins
 	qwenDefaultInstruct = "Given a web search query, retrieve relevant passages that answer the query"
 )
 
-// buildQwenPair assembles the ChatML prompt and truncates the document, never
-// the prefix/suffix: cutting the assistant tail would change the scoring head.
+// buildQwenPair assembles the ChatML prompt and cuts it so the pair always
+// fits the window of the model.
+//
+// The suffix (the assistant tail) is never cut: cutting it changes the
+// scoring head. The document is cut first, and the query only when it alone
+// does not fit. The query is part of the prefix, so cutting it means
+// rebuilding the prompt with a shorter query.
+//
+// See bugs.md, BUG-4 and BUG-5.
 func (r *Reranker) buildQwenPair(query, passage string) ([]int64, error) {
 	instruct := r.instruct
 	if instruct == "" {
 		instruct = qwenDefaultInstruct
-	}
-	head := qwenPrefix + "<Instruct>: " + instruct + "\n\n<Query>: " + query + "\n\n<Document>: "
-	pre, err := r.encode(head)
-	if err != nil {
-		return nil, err
 	}
 	suf, err := r.encode(qwenSuffix)
 	if err != nil {
@@ -240,11 +290,11 @@ func (r *Reranker) buildQwenPair(query, passage string) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	limit := r.pairLimit
-	if limit <= 0 || limit > r.maxTokens {
-		limit = r.maxTokens
+	pre, err := r.encode(qwenPrefix + "<Instruct>: " + instruct + "\n\n<Query>: " + query + "\n\n<Document>: ")
+	if err != nil {
+		return nil, err
 	}
-	budget := limit - len(pre) - len(suf)
+	budget := r.window() - len(pre) - len(suf)
 	if budget < 16 {
 		budget = 16
 	}
@@ -257,6 +307,7 @@ func (r *Reranker) buildQwenPair(query, passage string) ([]int64, error) {
 	ids = append(ids, suf...)
 	return ids, nil
 }
+
 func (r *Reranker) runBatch(pairs [][]int64) ([]float32, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
