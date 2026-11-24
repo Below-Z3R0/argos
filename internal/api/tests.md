@@ -61,6 +61,7 @@ Esta es la parte que no se debe tocar sin revisar `argosctl` y el tool MCP.
 | `TestSearchForwardsWholeRequest` | Los 13 campos de `service.SearchRequest` llegan intactos al motor (`query`, `db`, `dbs`, `model`, `exclude_dbs`, `k`, `max_per_file`, `min_score`, `rerank`, `mode`, `rerank_depth`, `filter`). Respuesta 200 con `Content-Type: application/json` |
 | `TestSearchSetsTwoMinuteTimeout` | El handler pone un deadline de ~2 min en el contexto (`server.go:67`) |
 | `TestSearchRejectsBodyOverOneMiB` | Body > 1 MiB → 400, **sin** llamar al motor, y el mensaje menciona `too large`. Cubre el `MaxBytesReader` de `server.go:58` |
+| `TestSearchDistinguishesTooLargeFromInvalidJSON` | **BUG-003**: los dos casos que comparten el 400 tienen mensajes distintos. 4 casos (search/load × cuerpo grande/JSON inválido): el cuerpo grande **no** dice "JSON inválido", el JSON inválido **no** dice "too large", y en los dos el motor no se toca |
 | `TestSearchEmptyQueryNeverReachesEngine` | `""`, `"   "` y `"\t\n "` → 400 y **0 llamadas al motor**. Distingue el guard de `server.go:63` del error del motor |
 | `TestSearchRejectsNonPostMethods` | GET/PUT/DELETE/PATCH/HEAD en `/v1/search` → 405, motor sin tocar |
 | `TestSearchIgnoresTrailingGarbage` | Fija el comportamiento actual: basura después del JSON se ignora (BUG-006) |

@@ -134,8 +134,10 @@ Tabla de errores, versión 1:
 El body de `/v1/models/*` es mucho más chico a propósito: el payload es un solo string.
 El de `/v1/search` es 1 MiB porque puede traer `filter` y listas de DBs.
 
-Exceder el límite de bytes produce un error de lectura → **400** con `JSON inválido: ...`.
-No hay pánico ni lectura infinita.
+Exceder el límite de bytes produce un error de lectura → **400** con
+`cuerpo demasiado grande: ...`. Un JSON malformado → **400** con `JSON inválido: ...`.
+Los dos mensajes son distintos, pero el status es el mismo (400): un 413 sería más
+honesto y sería un cambio de contrato. No hay pánico ni lectura infinita.
 
 ## Qué NO hace, y por qué
 
