@@ -69,9 +69,10 @@ func TestOverlapNeverPushesTheChunkOverMaxTokensWithProdDefaults(t *testing.T) {
 	}
 }
 
-// B-12: mergeShort concatena con "\n\n" pero compara la suma de dos conteos
-// separados: el chunk fusionado excede MaxTokens y lleva DOS encabezados.
-func TestCharacterization_MergedChunkExceedsMaxTokens(t *testing.T) {
+// B-12: el chunk fusionado se mide contra el conteo real del texto
+// concatenado y lleva UN solo encabezado: el del camino comun de las dos
+// secciones. Antes excedia MaxTokens y traia dos encabezados.
+func TestMergedChunkFitsTheBudgetWithASingleHeader(t *testing.T) {
 	runes := func(t string) int { return len([]rune(t)) }
 	body := strings.Repeat("x", 47) // + "A\n\n" = 50 runas
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
@@ -83,22 +84,17 @@ func TestCharacterization_MergedChunkExceedsMaxTokens(t *testing.T) {
 	if len(chunks) != 1 {
 		t.Fatalf("expected one merged chunk, got %d", len(chunks))
 	}
-	if chunks[0].Tokens <= 100 {
-		t.Fatalf("expected the merged chunk to exceed MaxTokens, got %d tokens",
-			chunks[0].Tokens)
+	if chunks[0].Tokens > 100 {
+		t.Fatalf("the merged chunk has %d tokens, MaxTokens is 100", chunks[0].Tokens)
 	}
-	if chunks[0].Tokens != 102 {
-		t.Fatalf("tokens = %d, want 102", chunks[0].Tokens)
-	}
-	if n := strings.Count(chunks[0].Text, "A\n\n"); n != 2 {
-		t.Fatalf("headers in the merged text = %d, want 2", n)
+	if n := strings.Count(chunks[0].Text, "A\n\n"); n != 1 {
+		t.Fatalf("headers in the merged text = %d, want 1: %q", n, chunks[0].Text)
 	}
 }
 
-// B-13: los separadores "\n\n" entre piezas no estan en el presupuesto: el
-// presupuesto es la suma de los conteos por pieza, y el texto real lleva los
-// separadores encima.
-func TestCharacterization_SeparatorsAreNotBudgeted(t *testing.T) {
+// B-13: los separadores "\n\n" entre piezas cuentan contra el presupuesto:
+// el presupuesto es el del texto unido, no la suma de los conteos por pieza.
+func TestSeparatorsAreBudgeted(t *testing.T) {
 	runes := func(t string) int { return len([]rune(t)) }
 	body := strings.Repeat(repWords(5)+"\n\n", 10)
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
@@ -109,18 +105,24 @@ func TestCharacterization_SeparatorsAreNotBudgeted(t *testing.T) {
 	if len(chunks) == 0 {
 		t.Fatal("expected chunks")
 	}
-	if chunks[0].Tokens <= 60 {
-		t.Fatalf("expected the separators to push the chunk over MaxTokens, got %d tokens",
-			chunks[0].Tokens)
+	for i, c := range chunks {
+		if c.Tokens > 60 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 60", i, c.Tokens)
+		}
 	}
-	if chunks[0].Tokens != 67 {
-		t.Fatalf("tokens = %d, want 67", chunks[0].Tokens)
+	// Los diez parrafos entran: ningun texto se pierde por el recorte.
+	var words int
+	for _, c := range chunks {
+		words += strings.Count(c.Text, "w")
+	}
+	if words != 50 {
+		t.Fatalf("words = %d, want 50", words)
 	}
 }
 
-// B-14: cutRunes corta por runas, no por grafemas: una secuencia ZWJ queda
-// partida y el texto indexado ya no contiene el emoji original.
-func TestCharacterization_CutRunesSplitsGraphemeCluster(t *testing.T) {
+// B-14: cutRunes no parte un cluster de grafemas: el emoji que el usuario ve
+// existe entero en algun chunk del indice.
+func TestCutRunesKeepsGraphemeClustersIntact(t *testing.T) {
 	runes := func(t string) int { return len([]rune(t)) }
 	family := "\U0001F468‍\U0001F469‍\U0001F467"
 	doc := parse.Document{Rel: "d.md", Title: "", Sections: []parse.Section{
@@ -131,17 +133,25 @@ func TestCharacterization_CutRunesSplitsGraphemeCluster(t *testing.T) {
 	if len(chunks) == 0 {
 		t.Fatal("expected chunks")
 	}
-	if !strings.Contains(chunks[0].Text, "‍") {
-		t.Fatalf("expected a dangling ZWJ at the cut, got %q", chunks[0].Text)
+	found := false
+	for i, c := range chunks {
+		if strings.Contains(c.Text, family) {
+			found = true
+		}
+		// Un ZWJ suelto es un cluster roto: el texto indexado ya no es el
+		// texto del documento.
+		if strings.Contains(c.Text, "‍") && !strings.Contains(c.Text, family) {
+			t.Fatalf("chunk %d has a dangling ZWJ: %q", i, c.Text)
+		}
 	}
-	if strings.Contains(chunks[0].Text, family) {
-		t.Fatalf("the emoji family was not split, the bug is fixed: %q", chunks[0].Text)
+	if !found {
+		t.Fatalf("the emoji family was split across chunks: %q", chunks[0].Text)
 	}
 }
 
-// B-15: con MaxTokens < 20 el encabezado no se descuenta del presupuesto:
-// el piso de 20 y el recorte posterior lo borran.
-func TestCharacterization_SmallMaxTokensIgnoresTheHeader(t *testing.T) {
+// B-15: con MaxTokens < 20 el encabezado se descuenta igual del presupuesto:
+// el piso de 20 y el recorte posterior lo borraban.
+func TestSmallMaxTokensStillDiscountsTheHeader(t *testing.T) {
 	doc := parse.Document{Rel: "d.md", Title: "Encabezado Larga", Sections: []parse.Section{
 		{Level: 1, Heading: "Encabezado Larga", Path: "Encabezado Larga",
 			Lines: []string{strings.Repeat("cuerpo ", 50)}},
@@ -152,19 +162,20 @@ func TestCharacterization_SmallMaxTokensIgnoresTheHeader(t *testing.T) {
 		t.Fatal("expected chunks")
 	}
 	for i, c := range chunks {
-		if c.Tokens <= 10 {
+		if c.Tokens > 10 {
 			t.Fatalf("chunk %d has %d tokens, MaxTokens is 10", i, c.Tokens)
 		}
 	}
-	if chunks[0].Tokens != 12 {
-		t.Fatalf("tokens = %d, want 12", chunks[0].Tokens)
+	// 2 del encabezado + 8 del cuerpo.
+	if chunks[0].Tokens != 10 {
+		t.Fatalf("tokens = %d, want 10", chunks[0].Tokens)
 	}
 }
 
-// B-16: la rama `budget > s.MaxTokens` no es rama muerta: con MaxTokens < 20
-// el piso de 20 la deja por encima del tope y el recorte la ejecuta siempre.
-// El presupuesto del cuerpo queda en MaxTokens y el encabezado no se descuenta.
-func TestCharacterization_BudgetClampIsReachableWithANormalCounter(t *testing.T) {
+// B-16: con el encabezado descontado siempre (B-15), la rama
+// `budget > s.MaxTokens` solo se alcanza con un contador patologico: con un
+// contador normal el presupuesto del cuerpo nunca pasa el tope.
+func TestBudgetClampIsUnreachableWithANormalCounter(t *testing.T) {
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
 		{Level: 1, Heading: "A", Path: "A", Lines: []string{repWords(50)}},
 	}}
@@ -174,11 +185,12 @@ func TestCharacterization_BudgetClampIsReachableWithANormalCounter(t *testing.T)
 		t.Fatal("expected chunks")
 	}
 	for i, c := range chunks {
-		if c.Tokens <= 10 {
+		if c.Tokens > 10 {
 			t.Fatalf("chunk %d has %d tokens, MaxTokens is 10", i, c.Tokens)
 		}
 	}
-	if chunks[0].Tokens != 11 {
-		t.Fatalf("tokens = %d, want 11", chunks[0].Tokens)
+	// 1 del encabezado + 9 del cuerpo.
+	if chunks[0].Tokens != 10 {
+		t.Fatalf("tokens = %d, want 10", chunks[0].Tokens)
 	}
 }
