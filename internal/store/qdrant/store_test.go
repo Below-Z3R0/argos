@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/qdrant/go-client/qdrant"
 )
 
 func testStore(t *testing.T) *Store {
@@ -141,5 +143,87 @@ func TestDeleteByPayload(t *testing.T) {
 	kept, _ := s.Count(ctx, name, map[string]string{"file_hash": "keep"})
 	if kept != 1 {
 		t.Fatalf("kept %d", kept)
+	}
+}
+
+// TestEnsureCollectionRejectsAnotherMetricAgainstTheRealServer covers the
+// case the fake cannot make: a collection made by another tool, with a
+// metric that is not cosine. The store has to refuse it, because every
+// score of such a collection means something else.
+func TestEnsureCollectionRejectsAnotherMetricAgainstTheRealServer(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	name := collection(t)
+	defer s.DeleteCollection(ctx, name)
+
+	host := os.Getenv("QDRANT_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := 6334
+	if v := os.Getenv("QDRANT_PORT"); v != "" {
+		fmt.Sscan(v, &port)
+	}
+	c, err := qdrant.NewClient(&qdrant.Config{Host: host, Port: port, SkipCompatibilityCheck: true})
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	defer c.Close()
+	if err := c.CreateCollection(ctx, &qdrant.CreateCollection{
+		CollectionName: name,
+		VectorsConfig: qdrant.NewVectorsConfigMap(map[string]*qdrant.VectorParams{
+			"dense": {Size: 8, Distance: qdrant.Distance_Euclid},
+		}),
+		SparseVectorsConfig: qdrant.NewSparseVectorsConfig(map[string]*qdrant.SparseVectorParams{
+			"sparse": {Modifier: ptr(qdrant.Modifier_Idf)},
+		}),
+	}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	if _, err := s.EnsureCollection(ctx, name, 8, ""); err == nil {
+		t.Fatal("EnsureCollection accepted a collection with the euclid metric, want an error")
+	}
+}
+
+// TestFilterOnAnIntegerFieldMatchesAgainstTheRealServer covers the filter
+// that used to find nothing: the payload holds an integer and the field is
+// indexed as an integer, so the match has to be an integer match.
+func TestFilterOnAnIntegerFieldMatchesAgainstTheRealServer(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	name := collection(t)
+	defer s.DeleteCollection(ctx, name)
+
+	if _, err := s.EnsureCollection(ctx, name, 8, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsurePayloadIndexes(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	id := "44444444-4444-4444-4444-444444444444"
+	if err := s.Upsert(ctx, name, []Point{{
+		ID:     id,
+		Vector: vec(1),
+		Payload: map[string]any{
+			"path":  "a.md",
+			"mtime": int64(1700000000),
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.Count(ctx, name, map[string]string{"mtime": "1700000000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("count %d, want 1: a filter on an integer field matched nothing", n)
+	}
+
+	// A value that is not an integer is an error, not a filter that matches
+	// nothing.
+	if _, err := s.Count(ctx, name, map[string]string{"mtime": "not-a-number"}); err == nil {
+		t.Fatal("Count accepted a non-integer for an integer field, want an error")
 	}
 }
