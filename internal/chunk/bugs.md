@@ -704,6 +704,17 @@ de rendimiento, son **parte del contrato de identidad**. Subirlos obliga a
 
 ## B-8 — Un heading sin cuerpo no genera chunk: su texto no se indexa
 
+**Estado:** 🟠 **ACEPTADA** (2026-11-24) — **decidida, no arreglada.** Una
+sección sin cuerpo se salta, así que su título no llega al índice.
+**Decisión:** se acepta: un chunk sin texto no es indexable, y emitirlo
+llenaría el índice de chunks de una sola línea (ruido para el embedding).
+**Qué se pierde:** el título de una sección vacía no se puede buscar. Un
+documento que es solo un índice (muchas secciones vacías) no produce ningún
+chunk: es el caso peor y es real (un índice de notas en el vault).
+**Opción, si algún día importa:** que `parse` entregue el heading como
+contenido de la sección (`internal/parse/markdown.go`), no que `chunk` lo
+invente: el título es texto del documento, no contexto.
+
 **Severidad:** baja · **Archivo:** `chunk.go:59-62`
 
 Una sección sin cuerpo se salta (`body == "" → continue`). Como el texto del
