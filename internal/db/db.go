@@ -167,6 +167,14 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 	if st, err := os.Stat(meta.Source); err != nil || !st.IsDir() {
 		return Meta{}, fmt.Errorf("db: source %s is not a directory", meta.Source)
 	}
+	// The corpus cannot contain the root of the bases: the base would index
+	// its own meta.json and its own manifest.db, and the manifest is
+	// rewritten while the indexer walks the corpus.
+	root := resolvePath(m.Root)
+	source := resolvePath(meta.Source)
+	if within(root, source) {
+		return Meta{}, fmt.Errorf("db: el corpus %s contiene la raíz de bases %s", meta.Source, m.Root)
+	}
 	if meta.Name == "" {
 		meta.Name = Slugify(filepath.Base(meta.Source))
 	}
@@ -197,8 +205,8 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 		// The comparison runs on resolved paths: "/data/vault" and
 		// "/data/alias -> /data/vault" are the same tree, and indexing it
 		// twice is exactly what the rule exists to prevent.
-		newSource := realPath(meta.Source)
-		otherSource := realPath(other.meta.Source)
+		newSource := resolvePath(meta.Source)
+		otherSource := resolvePath(other.meta.Source)
 		if allowSameSource && otherSource == newSource {
 			continue // generation of the same corpus
 		}
@@ -297,14 +305,25 @@ func (m *Manager) removeSymlink(name, dir string) error {
 	return os.Remove(dir)
 }
 
-// realPath returns the path with every symlink resolved, so two names for the
-// same tree compare as the same tree. When the path cannot be resolved (it
-// does not exist anymore) the cleaned path is returned as is.
-func realPath(p string) string {
+// resolvePath returns the path with every symlink resolved, so two names for
+// the same tree compare as the same tree.
+//
+// When the path does not exist yet (the root of the bases, before the first
+// base is created) the deepest existing ancestor is resolved and the missing
+// tail is appended, so the comparison stays honest.
+func resolvePath(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r
 	}
-	return filepath.Clean(p)
+	dir, base := filepath.Split(filepath.Clean(p))
+	if dir == "" || base == "" {
+		return filepath.Clean(p)
+	}
+	parent := resolvePath(filepath.Clean(dir))
+	if parent == filepath.Clean(dir) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(parent, base)
 }
 
 // within reports whether child is parent or lives under it.
