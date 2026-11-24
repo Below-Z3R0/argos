@@ -214,6 +214,14 @@ rerank: onnxruntime /usr/lib/libonnxruntime.so: Platform-specific initialization
 
 ## BUG-4 — `PairTokens` default 384 recorta el pasaje a un cuarto de lo que el modelo aguanta
 
+**Estado:** ✅ **arreglado** — `fix(rerank): el presupuesto del par sale de la ventana
+del catálogo`. El default de `PairTokens` ya no es 384: `applyDefaults` deja
+`PairTokens` en `MaxTokens`, y `MaxTokens` default es 8192, la ventana que
+declara el catálogo para los dos rerankers. Con el chunking por default (800
+tokens por chunk) el pasaje **deja de truncarse**. Cubierto por
+`TestApplyDefaults*` y `TestDefaultWindowMatchesTheCatalog` (que ata la
+constante al catálogo real).
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:59-61` y `internal/rerank/rerank.go:175-181`
 
@@ -251,7 +259,7 @@ mayoría de los chunks pierde más de la mitad antes de puntuar.
 importa. Recortar la mitad del pasaje significa puntuar contra un texto que
 el usuario no escribió, y el orden que sale es peor que el que daría el
 modelo entero. El costo de subirlo es tiempo de inferencia (que es lineal en
-los tokens), pero el default actual no es "el más barato que funciona": es
+los tokens), pero el default anterior no es "el más barato que funciona": es
 "el más barato que nadie midió".
 
 Ojo con el otro extremo: `limit = min(PairTokens, MaxTokens)` y
@@ -262,9 +270,15 @@ sale de 15 tokens; con una query de 500 palabras el par sale de **505**,
 porque el recorte es solo del lado del pasaje y la query no se recorta nunca.
 Ver `TestStubTruncatesPassageToWindow`, que mide el recorte real.
 
-**Arreglo:** que el default de `PairTokens` salga del modelo (8192 en el
-catálogo) o que el catálogo sea la fuente; y que la query también se recorte
-cuando no entra (BUG-5).
+**Arreglo:** `applyDefaults` (en `internal/rerank/rerank.go`) pone
+`MaxTokens = 8192` (la constante `defaultWindow`) y `PairTokens = MaxTokens`
+cuando el caller no dice nada. La constante está atada al catálogo real por
+`TestDefaultWindowMatchesTheCatalog`, que lee `internal/registry` y falla si
+un reranker cambia su `max_tokens`: el catálogo es la fuente y el test lo
+hace notar.
+
+El recorte del pasaje se conserva, pero ahora contra la ventana real: un
+chunk de 800 tokens entra entero.
 
 ---
 
@@ -273,16 +287,13 @@ cuando no entra (BUG-5).
 **Severidad:** MEDIUM
 **Archivo:** `internal/rerank/rerank.go:159-189` (`buildPair`) y `internal/rerank/rerank.go:209-243` (`buildQwenPair`)
 
-El presupuesto se reparte entre query y pasaje, pero **solo el pasaje se
-recorta**:
+El presupuesto se repartía entre query y pasaje, pero **solo el pasaje se
+recortaba**:
 
 ```go
 budget := limit - len(q) - 4
 if budget < 16 {
     budget = 16
-}
-if len(p) > budget {
-    p = p[:budget]
 }
 ```
 
@@ -306,7 +317,7 @@ query, y el `if budget < 16` salva el caso de "no entra" letting al par
 quedar largo.
 
 **Por qué importa:** el modelo tiene 8192 posiciones, así que un par de 505
-tokens no lo rompe hoy. Pero el par puede llegar a thousands de tokens si la
+tokens no lo rompe hoy. Pero el par puede llegar a miles de tokens si la
 query es larga, y ahí el modelo **sí** revienta (position embedding fuera de
 rango). Una query de 9000 palabras genera un par de ~9000 tokens contra un
 modelo que tiene 8192. Con el `PairTokens` default tampoco hay red de

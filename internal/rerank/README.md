@@ -59,16 +59,17 @@ para convertirlo en probabilidad.
 
 | Opción | Default | Por qué |
 |---|---|---|
-| `MaxTokens` | 1024 | techo duro de la ventana |
-| `PairTokens` | 384 | tokens por par; **más chico que `MaxTokens`** |
+| `MaxTokens` | 8192 | la ventana del modelo: es lo que declara el catálogo para los rerankers |
+| `PairTokens` | `MaxTokens` | tokens por par; 0 usa `MaxTokens` |
 | `BatchSize` | 8 | pares por forward pass |
 | `Device` | `auto` | GPU discreta, luego integrada, luego CPU |
 
 `PairTokens` es el valor que manda: `buildPair` calcula
-`limit = min(PairTokens, MaxTokens)` y reparte ese presupuesto entre query y
-pasaje. El catálogo declara 8192 tokens de contexto para los rerankers, así
-que los 384 por defecto **están trimming el pasaje**, no es que el modelo no
-aguante. Ver `bugs.md`, BUG-4.
+`window = min(PairTokens, MaxTokens)` y reparte ese presupuesto entre query y
+pasaje. El catálogo declara 8192 tokens de contexto para los rerankers, así que
+**los 384 por defecto estaban trimming el pasaje**: con el chunking por
+default (800 tokens por chunk) se perdía más de la mitad de cada chunk antes
+de puntuarlo. Ver `bugs.md`, BUG-4.
 
 ## El camino de `Score`
 
@@ -78,7 +79,8 @@ aguante. Ver `bugs.md`, BUG-4.
 2. **Correr el lote** (`runBatch`). Se hace padding a la fila más larga del
    lote: `input_ids` con ceros y `attention_mask` con ceros en el padding.
 3. **Convertir a probabilidad**. `sigmoid(logit)` sobre el tensor `logits`,
-   que el modelo emite con forma `[batch, 1]`.
+   que el modelo emite con forma `[batch, 1]` (o `[batch, 2]`; el módulo lee
+   la primera columna de cada fila).
 
 El padding usa el id 0 como relleno y la máscara lo anula. El stub ONNX de
 test suma los ids presentes multiplicados por la máscara, así que reproduce
