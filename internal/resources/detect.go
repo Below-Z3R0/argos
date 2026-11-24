@@ -240,7 +240,7 @@ func cgroupFreeMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, bool) {
 			continue
 		}
 		f := int(l/(1<<20)) - int(u/(1<<20))
-		f += int(reclaimableBytes(h.limit)/(1<<20))
+		f += int(reclaimableBytes(h.limit) / (1 << 20))
 		if f < 0 {
 			f = 0 // agotado de verdad, no desconocido
 		}
