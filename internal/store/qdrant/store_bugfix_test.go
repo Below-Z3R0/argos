@@ -36,3 +36,75 @@ func TestEnsurePayloadIndexesOnlyToleratesAlreadyExists(t *testing.T) {
 		t.Errorf("error does not name the field: %v", err)
 	}
 }
+
+// BUG-M6 (MEDIUM): filterFor could only build keyword matches, but the store
+// indexes "mtime" as an integer. A keyword match against an integer payload
+// returns zero results and no error, so a filter on a date silently found
+// nothing.
+//
+// Fix: the filter builder knows the payload schema and emits an integer
+// match for integer fields.
+func TestFilterForUsesAnIntegerMatchForIntegerFields(t *testing.T) {
+	flt, err := filterFor(map[string]string{"mtime": "1700000000"})
+	if err != nil {
+		t.Fatalf("filterFor: %v", err)
+	}
+
+	must := flt.GetMust()
+	if len(must) != 1 {
+		t.Fatalf("got %d conditions, want 1", len(must))
+	}
+	fc := must[0].GetField()
+	if fc == nil {
+		t.Fatal("the condition is not a field match")
+	}
+	if fc.GetMatch().GetInteger() != 1700000000 {
+		t.Errorf("the match is not an integer match: %v", fc.GetMatch())
+	}
+	if fc.GetMatch().GetKeyword() != "" {
+		t.Errorf("the match still carries a keyword: %v", fc.GetMatch())
+	}
+}
+
+// BUG-M6d: a field the store does not index has no known type, so the filter
+// carries both matches: the payload may hold it as a string or as a number.
+func TestFilterForTriesBothTypesForUnknownFields(t *testing.T) {
+	flt, err := filterFor(map[string]string{"tokens": "42"})
+	if err != nil {
+		t.Fatalf("filterFor: %v", err)
+	}
+	group := flt.GetMust()[0].GetFilter()
+	if group == nil {
+		t.Fatal("the condition is not a group of alternatives")
+	}
+	alts := group.GetShould()
+	if len(alts) != 2 {
+		t.Fatalf("got %d alternatives, want 2", len(alts))
+	}
+	if alts[0].GetField().GetMatch().GetKeyword() != "42" {
+		t.Errorf("the first alternative is not the keyword match: %v", alts[0])
+	}
+	if alts[1].GetField().GetMatch().GetInteger() != 42 {
+		t.Errorf("the second alternative is not the integer match: %v", alts[1])
+	}
+}
+
+// BUG-M6b: a keyword field keeps its keyword match.
+func TestFilterForKeepsKeywordMatchesForKeywordFields(t *testing.T) {
+	flt, err := filterFor(map[string]string{"lang": "es"})
+	if err != nil {
+		t.Fatalf("filterFor: %v", err)
+	}
+	fc := flt.GetMust()[0].GetField()
+	if fc.GetMatch().GetKeyword() != "es" {
+		t.Errorf("the match is not a keyword match: %v", fc.GetMatch())
+	}
+}
+
+// BUG-M6c: a filter on an integer field with a value that is not an integer
+// is an error, not a filter that matches nothing.
+func TestFilterForRejectsANonIntegerForAnIntegerField(t *testing.T) {
+	if _, err := filterFor(map[string]string{"mtime": "not-a-number"}); err == nil {
+		t.Fatal("filterFor accepted a non-integer for an integer field, want an error")
+	}
+}

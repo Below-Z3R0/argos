@@ -142,14 +142,16 @@ func TestUpsertReturnsErrorOnUnsupportedPayloadType(t *testing.T) {
 	}
 }
 
-// BUG-4 (MEDIUM): filterFor can only express a keyword equality, but
+// BUG-4 (MEDIUM): filterFor could only express a keyword equality, but
 // EnsurePayloadIndexes registers "mtime" as an integer field. An integer
-// field is not reachable through the only filter the store offers.
+// field was not reachable through the only filter the store offers.
 //
-// When the bug is fixed this test must assert that a filter on an integer
-// field carries an integer match, not a keyword one.
-func TestFilterForCannotExpressIntegerFields(t *testing.T) {
-	flt := filterFor(map[string]string{"mtime": "1700000000"})
+// Fixed: a filter on an integer field carries an integer match.
+func TestFilterForExpressesIntegerFields(t *testing.T) {
+	flt, err := filterFor(map[string]string{"mtime": "1700000000"})
+	if err != nil {
+		t.Fatalf("filterFor: %v", err)
+	}
 
 	must := flt.GetMust()
 	if len(must) != 1 {
@@ -159,11 +161,11 @@ func TestFilterForCannotExpressIntegerFields(t *testing.T) {
 	if fc == nil {
 		t.Fatal("the condition is not a field match")
 	}
-	if fc.GetMatch().GetKeyword() != "1700000000" {
-		t.Fatalf("the bug is gone: the match is not a keyword match: %v", fc.GetMatch())
+	if fc.GetMatch().GetInteger() != 1700000000 {
+		t.Errorf("the match does not carry the integer: %v", fc.GetMatch())
 	}
-	if fc.GetMatch().GetInteger() != 0 {
-		t.Fatalf("the bug is gone: the match carries an integer: %v", fc.GetMatch())
+	if fc.GetMatch().GetKeyword() != "" {
+		t.Errorf("the match still carries a keyword: %v", fc.GetMatch())
 	}
 }
 
