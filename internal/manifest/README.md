@@ -64,7 +64,7 @@ primer index sobre una colección nueva no necesita que nadie prepare `data/`.
 |---|---|---|
 | `Open(path)` | Devuelve un manifiesto usable o error. Crea el archivo y el bucket `files` | `manifest.go:49` |
 | `Close()` | Cierra la base | `manifest.go:72` |
-| `Get(rel)` | `(FileState{}, false, nil)` si no existe; `(estado, true, nil)` si existe; **error** si el valor guardado está corrupto | `manifest.go:79` |
+| `Get(rel)` | `(FileState{}, false, nil)` si no existe **o si el valor guardado está corrupto**; `(estado, true, nil)` si existe y es legible | `manifest.go:86` |
 | `Put(st)` | Escribe el registro de `st.Rel` **completo** | `manifest.go:97` |
 | `Delete(rel)` | Borra el registro. **Borrar algo que no existe no es error** | `manifest.go:111` |
 | `All()` | Todos los registros **legibles**, **ordenados por clave** (byte a byte). Los ilegibles se saltean y se loguean | `manifest.go:121` |
@@ -75,13 +75,14 @@ Cuatro detalles que no son obvios:
    `FileState` sin `Chunks`, **borrás la lista de ids del archivo**. Esto no es un detalle:
    ver [El contrato de los ids](#el-contrato-de-los-ids-de-chunks) y BUG-1.
 2. **`Put` con `Rel` vacío falla** con `key required` de bbolt: la clave es el `rel`.
-3. **`Get` y `All` no tratan igual un valor ilegible.** `Get` **falla**
-   (envuelto como `manifest: get <rel>: corrupt value: …`, con `ErrCorruptValue`
-   para que el llamador lo distinga con `errors.Is` — aunque hoy esa marca
-   también aparece en los errores **de la base**, no solo en los del valor);
-   `All` **no falla**: saltea el registro ilegible, lo loguea con `slog.Warn` y
-   devuelve el resto. El detalle de esa asimetría está en [`bugs.md`](bugs.md),
-   BUG-7 y BUG-8.
+3. **`Get` y `All` tratan igual un valor ilegible.** `Get` **no falla**: un
+   registro cuyo valor no es JSON válido se devuelve como **ausente**
+   (`(FileState{}, false, nil)`), para que el archivo se reindexe y el `Put` de
+   la corrida siguiente repare la entrada (BUG-7). `All` tampoco falla: saltea
+   el registro ilegible, lo loguea con `slog.Warn` y devuelve el resto, y
+   `AllWithCorrupt` lo nombra aparte. Lo que **sí** falla es la base, y ese
+   error sale marcado con `ErrCorruptValue` — aunque hoy esa marca también
+   aparece en los errores **de la base**, no solo en los del valor (BUG-8).
 4. **`All` no es un snapshot ordenado por tiempo**: es el orden de clave de bbolt, o sea
    lexicográfico por `rel`. No confíes en el orden de `All` para nada temporal.
 

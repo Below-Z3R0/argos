@@ -78,22 +78,35 @@ func (m *Manifest) Close() error { return m.db.Close() }
 // value disagrees. The disagreement is reported as a warning, because a
 // record that names a file it does not belong to is a damaged record.
 //
-// A stored value that cannot be decoded fails with an error wrapping
-// ErrCorruptValue: that record is damaged, but the database is fine. The
-// caller can tell the two apart with errors.Is.
+// A stored value that cannot be decoded is treated as an absent record: the
+// value is damaged data, not a database failure, so Get reports found=false
+// with no error and the file gets reindexed. AllWithCorrupt still names the
+// key so the operator can see the damage, and the next Put repairs the
+// record. Only a real failure of the database is an error.
 func (m *Manifest) Get(rel string) (FileState, bool, error) {
 	var st FileState
 	found := false
+	damaged := false
 	err := m.db.View(func(tx *bolt.Tx) error {
 		raw := tx.Bucket(bucket).Get([]byte(rel))
 		if raw == nil {
 			return nil
 		}
+		if uerr := json.Unmarshal(raw, &st); uerr != nil {
+			damaged = true
+			return nil
+		}
 		found = true
-		return json.Unmarshal(raw, &st)
+		return nil
 	})
 	if err != nil {
 		return FileState{}, false, fmt.Errorf("manifest: get %s: %w: %w", rel, ErrCorruptValue, err)
+	}
+	if damaged {
+		// Un registro danado existe pero no es usable: Get lo trata como
+		// ausente para que el archivo se reindexe (BUG-7). AllWithCorrupt
+		// sigue nombrando la clave para que el operador lo vea.
+		return FileState{}, false, nil
 	}
 	if found {
 		st.Rel = recordRel(rel, st)
