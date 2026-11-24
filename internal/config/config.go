@@ -97,9 +97,13 @@ type Filters struct {
 // Paths are the host directories Argos uses. State never lives inside the
 // corpus: Home is a reserved directory, Vault is the read-only source.
 type Paths struct {
-	Home    string `yaml:"home"`
-	Vault   string `yaml:"vault"`
-	Compose string `yaml:"compose"`
+	Home  string `yaml:"home"`
+	Vault string `yaml:"vault"`
+	// Compose is the checkout where `argosctl init` writes the stack's
+	// .env. It is left out of the file when empty: an empty value would
+	// shadow the detected default forever, because the file wins over the
+	// default.
+	Compose string `yaml:"compose,omitempty"`
 }
 
 // Defaults pins one model per task.
@@ -191,6 +195,12 @@ func Load(path string) (Config, error) {
 	cfg.Paths.Home = expandTilde(cfg.Paths.Home)
 	cfg.Paths.Vault = expandTilde(cfg.Paths.Vault)
 	cfg.Paths.Compose = expandTilde(cfg.Paths.Compose)
+	// An empty compose in the file means "not set": the default detects the
+	// checkout. The file wins over the default everywhere else, so without
+	// this a stale empty value would freeze the compose at "no checkout".
+	if cfg.Paths.Compose == "" {
+		cfg.Paths.Compose = defaultCompose()
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
