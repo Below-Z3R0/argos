@@ -43,17 +43,19 @@ nivel se usa solo cuando el anterior no entra en el presupuesto:
 2. **Párrafo** (`splitParagraphs`, `chunk.go:209`). Los párrafos se separan por
    línea en blanco. `\r\n` se normaliza a `\n` antes de cortar, así que un
    archivo de Windows produce los mismos chunks que uno de Unix.
-3. **Oración** (`splitSentences`, `chunk.go:222`). Solo corta en `.`, `!` o `?`
-   **seguido de un espacio o salto de línea**. Un signo de pregunta al final del
-   párrafo no corta: la oración final se emite entera.
-4. **Palabra** (`splitWords`, `chunk.go:242`). Último recurso. Una palabra suelta
-   más larga que el presupuesto se **corta por runas** (`cutRunes`,
-   `chunk.go:280`) y sale en varias piezas: es la única forma de no pasar el
-   tope duro. El corte es por runas, no por grafemas, así que un emoji con ZWJ
-   o una bandera puede quedar partido (bugs.md B-14).
+3. **Oración** (`splitSentences`, `chunk.go:305`). Solo corta en `.`, `!` o `?`
+   **seguido de un espacio o salto de línea**, y **no** corta después de una
+   abreviatura (`Sr.`, `Dr.`, `etc.`, `p.ej.`): partir ahí deja la segunda
+   mitad de la frase sin sujeto (bugs.md B-1). Un signo de pregunta al final
+   del párrafo no corta: la oración final se emite entera.
+4. **Palabra** (`splitWords`, `chunk.go:363`). Último recurso. Una palabra suelta
+   más larga que el presupuesto se **corta por clusters de grafemas**
+   (`cutRunes`, `chunk.go:406`) y sale en varias piezas: es la única forma de no
+   pasar el tope duro. El corte respeta el cluster: un emoji con ZWJ o una
+   bandera no quedan partidos (bugs.md B-14).
 
 El texto de cada chunk es `encabezado + "\n\n" + cuerpo`, donde el encabezado lo
-arma `header()` (`chunk.go:116`):
+arma `header()` (`chunk.go:172`):
 
 | Título del documento | Ruta de la sección | Encabezado |
 |---|---|---|
@@ -67,19 +69,35 @@ El encabezado va **dentro** del texto indexado, no en el payload. Es lo que le
 da al embedding el contexto de dónde viene el pasaje: sin él, un chunk que dice
 "se publican puertos con `-p`" no dice de quéDocker.
 
+Un chunk **fusionado** (por `MinTokens`) lleva **un solo** encabezado: el del
+camino común de las secciones que fusiona, que es el mismo que su `Heading`.
+El texto que se indexa no lleva dos encabezados (bugs.md B-12).
+
 ### El presupuesto
 
-`pack` (`chunk.go:130`) calcula el presupuesto real:
+`pack` (`chunk.go:186`) calcula el presupuesto real:
 
 ```go
 budget := s.MaxTokens - s.Counter(prefix+"\n\n")
+if budget > s.MaxTokens {
+    budget = s.MaxTokens
+}
+if budget < 1 {
+    budget = 1
+}
 ```
 
-El encabezado **gasta** del presupuesto antes de que empiece el cuerpo. Si el
-encabezado ya se comió todo, `budget` baja a un mínimo de 20 tokens
-(`chunk.go:134`) y después se recorta a `MaxTokens` (`chunk.go:137`). Con un
-encabezado enorme el cuerpo queda con poco o con nada, pero el chunk nunca se
-arma vacío.
+El encabezado **gasta** del presupuesto antes de que empiece el cuerpo, y
+**siempre**: el recorte va antes del piso, así que el descuento no se pierde
+para ningún `MaxTokens` (bugs.md B-15). El piso es de **1** token: si el
+encabezado ya se comió todo, el cuerpo entra de a un token y el chunk excede
+`MaxTokens` — la limitación que queda de B-3, porque truncar el contexto del
+heading sería peor que el desborde.
+
+El presupuesto es el del **texto unido**, no la suma de las piezas: cada
+separador `\n\n` entre piezas cuenta (`sep = Counter("\n\n")`), y el overlap
+que se reinyecta entra en el presupuesto del chunk que lo recibe (bugs.md
+B-13 y B-11).
 
 **El presupuesto no es una promesa.** `Counter` es quien cuenta, y el que
 manda es el tokenizer del modelo (`embed.CountTokens`). Cuando el tokenizer
@@ -97,7 +115,7 @@ palabras, `Tokens` es una cota inferior.
 ### Solapamiento
 
 Sí hay overlap, y es a nivel de **trozo**, no de tokens sueltos. `overlapTail`
-(`chunk.go:170`) toma las últimas piezas del chunk anterior que entran en el
+(`chunk.go:249`) toma las últimas piezas del chunk anterior que entran en el
 presupuesto de overlap y las antepone al siguiente:
 
 ```go
@@ -110,15 +128,14 @@ Tres consecuencias:
   medio párrafo que ya estaba en el chunk anterior.
 - El overlap es de **piezas completas** (párrafos, oraciones o palabras), nunca
   de caracteres sueltos. Si una pieza sola excede el presupuesto de overlap,
-  no hay overlap: `overlapTail` devuelve `nil` (`chunk.go:185`).
+  no hay overlap: `overlapTail` devuelve `nil` (`chunk.go:249`).
 - El overlap **cruza la frontera de sección**. `pack` corre por sección, pero
   el `current` acumulado vive en la llamada a `pack`; al cambiar de sección el
   buffer se reinicia, así que **no** hay overlap entre la última pieza de una
   sección y la primera de la siguiente.
-- El overlap **no se descuenta del presupuesto del chunk que lo recibe**. El
-  chunk que arranca con overlap puede medir `Overlap + MaxTokens`: es un bug
-  abierto (bugs.md B-11, verificado con los defaults de producción: 821
-  tokens con `MaxTokens: 800`).
+- El overlap **se descuenta del presupuesto del chunk que lo recibe**: si no
+  entra junto a la pieza nueva, se recorta o se descarta. El chunk nunca mide
+  más de `MaxTokens` por culpa del overlap (bugs.md B-11, cerrado).
 
 ## El `ID`: qué mira y qué NO mira
 
@@ -127,7 +144,7 @@ re-embeber lo que no cambió, y usa el `ID` para borrar los chunks que
 desaparecieron. Si el `ID` mintiera sobre algo, el índice queda corrupto en
 silencio.
 
-El `ID` se arma en `finalize` (`chunk.go:100-113`):
+El `ID` se arma en `finalize` (`chunk.go:133-155`):
 
 ```go
 sum := sha256.Sum256([]byte(chunks[i].Text))
@@ -231,7 +248,7 @@ separado: sin `heading`, un pasaje suelto no se puede atribuir a nada; sin
 
 ## Errores
 
-Ninguno. `Split` no devuelve error: una sección vacía se salta (`chunk.go:60`),
+Ninguno. `Split` no devuelve error: una sección vacía se salta (`chunk.go:72`),
 un documento sin secciones devuelve una lista vacía, y un texto que no entra
 en el presupuesto se emite igual, excediendo el límite. Los problemas se
 detectan leyendo `Chunk.Tokens`, no leyendo un error.
