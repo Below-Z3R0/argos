@@ -278,9 +278,9 @@ func TestOverlapIsDroppedWhenTheLastPieceDoesNotFit(t *testing.T) {
 	}
 }
 
-func TestCharacterization_LongHeaderCanPushTheChunkOverMaxTokens(t *testing.T) {
-	// El piso de 20 del presupuesto (chunk.go:134) ignora los tokens que ya
-	// consumio el encabezado: el chunk pasa del tope duro (bugs.md B-3).
+// B-15 (B-3a): un encabezado largo tampoco empuja el chunk por encima del
+// tope: el presupuesto del cuerpo es el que queda despues del encabezado.
+func TestLongHeaderNeverPushesTheChunkOverMaxTokens(t *testing.T) {
 	path := strings.Repeat("palabra ", 12)
 	body := strings.Repeat("cuerpo ", 30)
 	d := parse.Document{Rel: "d.md", Title: path, Sections: []parse.Section{
@@ -291,9 +291,10 @@ func TestCharacterization_LongHeaderCanPushTheChunkOverMaxTokens(t *testing.T) {
 	if len(chunks) == 0 {
 		t.Fatal("expected chunks")
 	}
-	if chunks[0].Tokens <= 25 {
-		t.Fatalf("expected the header to push the chunk over MaxTokens, got %d tokens",
-			chunks[0].Tokens)
+	for i, c := range chunks {
+		if c.Tokens > 25 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 25", i, c.Tokens)
+		}
 	}
 }
 
