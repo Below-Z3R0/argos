@@ -133,6 +133,32 @@ completo, incluyendo basura de sincronización.
 **Qué falta:** o una regla "los ocultos no se indexan" (y entonces `.notas.md` tampoco entra), o
 una lista explícita y completa. Hoy es "casi todos los ocultos entran, menos cuatro".
 
+**Estado:** 📌 **propuesta** — no se arregla acá: las dos salidas cambian **qué entra al índice**,
+y esa decisión no es del paquete `vault`.
+
+**Por qué no se arregla:** las dos opciones tienen consecuencias que `vault` no puede decidir solo:
+
+| Opción | Qué cambia | Qué cuesta |
+|---|---|---|
+| Regla "los ocultos no se indexan" | `.cache/`, `.config/`, `.venv2/` dejan de entrar, **y `.notas.md` también** | Rompe el test de contrato `TestWalkIncludesHiddenFiles` (que hoy exige que `.notas.md` entre) y cambia el corpus de quien ya indexó |
+| Lista explícita y completa | La lista de `ExcludeDirs` crece | Es una lista sin fin (`.space`, `.stfolder`, `.sync`, `.venv2`, …): no hay "completa" |
+
+**La opción, escrita:** agregar `Options.ExcludeHidden bool` (default `false`, para no cambiar el
+comportamiento de nadie) con dos variantes documentadas:
+
+- `ExcludeHidden: true` → se saltea **todo** directorio cuyo nombre empieza con `.`, a cualquier
+  profundidad. Los archivos ocultos (`.notas.md`) siguen entrando: son documentos, no directorios.
+- `ExcludeHiddenDirs: [...]` → una lista explícita de directorios ocultos que el usuario quiera
+  excluir sin nombrar de a uno.
+
+Eso deja la decisión en `config` (`internal/config/config.go:85`, junto a `exclude_dirs`), que es
+donde ya viven los filtros del proyecto, y no en el default de un paquete. **No se implementa en
+esta tanda:** tocar `internal/config` y `cmd/argosctl` es otro módulo, y el encargo excluye
+tocarlos.
+
+**Nota:** mientras tanto el comportamiento es el documentado (README, sección "Qué NO se ignora")
+y está cubierto por `TestWalkDefaultDoesNotExcludeArbitraryHiddenDirs`.
+
 ---
 
 ## MEDIUM — `.gitignore` no se sigue, y no hay forma de pedirlo
