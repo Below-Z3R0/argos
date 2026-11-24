@@ -16,6 +16,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// maxCatalogDims is the biggest vector size any model of the catalogue can
+// produce (internal/registry/catalog.yaml). The catalogue is not importable
+// from here: internal/registry imports internal/config, so the check would
+// be an import cycle. The constant is kept in sync by the external test
+// (catalog_bounds_test.go), which reads the real catalogue.
+const maxCatalogDims = 1024
+
 // Config is the on-disk configuration.
 type Config struct {
 	Paths     Paths     `yaml:"paths"`
@@ -289,8 +296,8 @@ func (c Config) Validate() error {
 	if c.Index.Dims < 0 {
 		return fmt.Errorf("index.dims must be >= 0, got %d", c.Index.Dims)
 	}
-	if c.Index.Dims > 8192 {
-		return fmt.Errorf("index.dims is larger than any catalog model (%d)", c.Index.Dims)
+	if c.Index.Dims > maxCatalogDims {
+		return fmt.Errorf("index.dims is larger than any catalog model (%d), got %d", maxCatalogDims, c.Index.Dims)
 	}
 	for name, dev := range map[string]string{"embed": c.Resources.Devices.Embed, "rerank": c.Resources.Devices.Rerank} {
 		switch dev {

@@ -644,12 +644,20 @@ func TestValidateIgnoresChunkingWhenMaxTokensIsZero(t *testing.T) {
 
 func TestValidateAcceptsTheBoundaries(t *testing.T) {
 	cfg := validConfig(t)
-	cfg.Index.Dims = 8192
+	// BUG-11: 8192 was accepted because the ceiling was a round number, not
+	// a fact about the catalogue: no model in it produces more than 1024.
+	cfg.Index.Dims = 1024
 	cfg.Resources.PauseAtPct = 0
 	cfg.Chunking = Chunking{MaxTokens: 100, MinTokens: 100, Overlap: 99}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("the boundaries must be accepted: %v", err)
 	}
+
+	cfg.Index.Dims = 1025
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("dims above the biggest catalogue model must be rejected")
+	}
+	cfg.Index.Dims = 1024
 
 	cfg.Resources.PauseAtPct = 100
 	cfg.Chunking = Chunking{MaxTokens: 100, MinTokens: 0, Overlap: 0}
