@@ -175,6 +175,11 @@ La raíz inexistente devuelve `vault: <error de os.Stat>`. El error del recorrid
 el prefijo `vault: `. Un caller que filtre por prefijo para distinguir "error de vault" de "error
 de otro lado" se rompe con el segundo.
 
+**Estado:** ✅ **arreglado** — el error del recorrido sale con el mismo `fmt.Errorf("vault: %w", err)`
+que el de la raíz, y conserva la causa (`errors.Is` sigue funcionando). Cubierto por
+`TestTheWalkErrorIsWrappedLikeTheRootError` (el test documentaba el bug: la aserción está
+invertida).
+
 **Por qué importa:** es cosmético, pero los errores sin contexto son los que más cuesta
 diagnosticar en un log de indexado.
 
