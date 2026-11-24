@@ -41,7 +41,7 @@ cierran las dos afirmaciones que sólo el servidor real puede responder.
 **Estado:** ✅ **cerrado en `ingest`** — `f602c2a`: el prune borra por id de chunk y ya no usa
 `DeleteByPayload` sobre `file_hash`.
 
-**Archivo:** `store.go:252-262` (`DeleteByPayload`)
+**Archivo:** `store.go:324-338` (`DeleteByPayload`)
 
 `DeleteByPayload` borra **todos** los puntos cuyo `file_hash` coincida. El indexer la usa en el
 prune para eliminar los chunks de un archivo que desapareció del disco.
@@ -69,7 +69,7 @@ para el esquema sin nombre y para una dimensión 0. Cubierto por
 `TestCollectionDimMissingCollectionIsAnError`, `TestCollectionDimRejectsUnnamedSchema` y
 `TestCollectionDimZeroDimensionIsAnError`.
 
-**Archivo:** `store.go:121-129`
+**Archivo:** `store.go:173-193`
 
 ```go
 info, err := s.client.GetCollectionsClient().Get(ctx, &qdrant.GetCollectionInfoRequest{CollectionName: name})
@@ -85,7 +85,7 @@ tuviera dimensión cero.
 
 Un 0 es un valor que parece válido: el caller no puede distinguir "colección vacía" de
 "colección con esquema equivocado". `EnsureCollection` sí distingue los dos casos (falla
-claramente, `store.go:75-86`); `CollectionDim` no.
+claramente, `store.go:72-125`); `CollectionDim` no.
 
 **Cómo se verifica:** `CollectionDim` sobre una colección con esquema unnamed.
 
@@ -100,7 +100,7 @@ claramente, `store.go:75-86`); `CollectionDim` no.
 (`codes.AlreadyExists`), no por el texto del error. Test:
 `TestEnsurePayloadIndexesOnlyToleratesAlreadyExists` (`store_bugfix_test.go`).
 
-**Archivo:** `store.go:148-152`
+**Archivo:** `store.go:197-213`
 
 ```go
 if err != nil && !strings.Contains(err.Error(), "already exists") {
@@ -132,7 +132,7 @@ sin error. El texto de "already exists" sigue sin ser un contrato.
 
 **Estado:** 📌 **PROPUESTA** — no se arregla acá porque la decisión no es de este módulo.
 
-**Archivo:** `store.go:100-107`
+**Archivo:** `store.go:132-140`
 
 La cuantización int8 se crea con `always_ram: true`. Qdrant mantiene **todo** el vector
 cuantizado en RAM para poder cuantizar contra él.
@@ -178,7 +178,7 @@ correctitud: Qdrant sigue contestando bien.
 **Estado:** ✅ **arreglado** — `ff26e70`. El filtro queda **fijado por un test** en las tres patas
 y el código explica por qué está en las tres.
 
-**Archivo:** `store.go:221-249`
+**Archivo:** `store.go:288-321`
 
 El filtro se aplica en los dos `Prefetch` y **también** en el `Query` de fusión:
 
@@ -220,7 +220,7 @@ explica que el filtro de la fusión se aplica **antes** de la fusión.
 "la colección existe pero su esquema no es el esperado". `ErrCollectionNotFound` queda para lo
 único que dice: no existe.
 
-**Archivo:** `store.go:129-149` (rama de `store.go:141-144`)
+**Archivo:** `store.go:173-193` (rama de `store.go:185-188`)
 
 **Estado:** regresión introducida por `5208ca3` ("CollectionDim falla cuando la coleccion no
 existe"), que es justamente el arreglo que añadió `ErrCollectionNotFound`.
@@ -277,7 +277,7 @@ errors.Is(err, ErrCollectionNotFound) -> true      // la colección EXISTE
 **Qué falta:** ~~un sentinel aparte para "existe pero el esquema no es el esperado" (o un error
 sin `ErrCollectionNotFound` para el caso "no tiene dense vector"), y que `doctor` distinga "no
 indexada" de "indexada con otro esquema".~~ **Hecho la parte del store** (`ErrCollectionSchema`,
-`store.go:126-133`): `errors.Is(err, ErrCollectionNotFound)` es `false` para una colección que
+`store.go:168`): `errors.Is(err, ErrCollectionNotFound)` es `false` para una colección que
 existe con otro vector, y `errors.Is(err, ErrCollectionSchema)` es `true`. El caller de
 `argosctl doctor` sigue sin distinguir los dos casos: es un cambio en `cmd/argosctl`, fuera del
 alcance de este módulo, y queda anotado acá para que no se pierda.
@@ -289,7 +289,7 @@ alcance de este módulo, y queda anotado acá para que no se pierda.
 **Estado:** ✅ **arreglado** — `080e16b`. `Upsert`/`UpsertWithWait` usan `qdrant.TryValueMap` y
 devuelven el error. Test: `TestUpsertReturnsErrorOnUnsupportedPayloadType`.
 
-**Archivo:** `store.go:204` (`qdrant.NewValueMap(p.Payload)`)
+**Archivo:** `store.go:237-243` (`qdrant.TryValueMap(p.Payload)`)
 
 `qdrant.NewValueMap` es el helper **que hace panic** del cliente: llama a `TryValueMap` y, si la
 conversión falla, ejecuta `panic(err)`. El que devuelve error es `TryValueMap`.
@@ -324,7 +324,7 @@ indexado como entero se compara con un **match entero**, y un valor que no es en
 **error**, no un filtro que no matchea nada. Un campo que el store no indexa se busca como
 keyword **y** como entero.
 
-**Archivo:** `store.go:343-349` (`filterFor`) contra `store.go:161` (`mtime` como `FieldType_Integer`)
+**Archivo:** `store.go:450-463` (`filterFor`) contra `store.go:410` (`mtime` como `FieldType_Integer`)
 
 `EnsurePayloadIndexes` registra `mtime` como **entero**:
 
@@ -385,13 +385,15 @@ modifier del sparse (`Modifier_Idf`), y el error dice **qué** se encontró. Tes
 `TestEnsureCollectionRejectsASparseVectorWithoutIDF` y
 `TestEnsureCollectionRejectsAnotherMetricAgainstTheRealServer` (servidor real).
 
-**Archivo:** `store.go:70-113`
+**Archivo:** `store.go:72-145`
 
 `EnsureCollection` verifica, contra una colección que ya existe:
 
-- que exista el vector `dense` (`store.go:75-78`),
-- que el tamaño coincida (`store.go:79-81`),
-- que exista el vector `sparse` (`store.go:82-84`).
+- que exista el vector `dense` (`store.go:77-87`),
+- que el tamaño coincida (`store.go:92-98`),
+- que la métrica sea coseno (`store.go:104-106`),
+- que exista el vector `sparse` (`store.go:107-110`),
+- que el sparse traiga el modifier IDF (`store.go:114-116`).
 
 **No** verifica la **métrica de distancia** ni el **modifier** del sparse. Una colección creada
 con `Distance_Euclid` y 512 dims pasa todos los chequeos y el Store la declara compatible
@@ -495,7 +497,7 @@ por simetría y **desactivara** la alarma sin querer. Eso quedó cerrado con `03
 vez de preguntar por una colección que no existe. Tests: `TestHealthReportsTheServerFailure` y
 `TestHealthIsGreenOnALiveServer`.
 
-**Archivo:** `store.go:115-119`
+**Archivo:** `store.go:151-156`
 
 ```go
 func (s *Store) Health(ctx context.Context) error {
@@ -522,7 +524,7 @@ rota pasaba por sano.
 nombrado que no es `dense`, y **nombra el vector real**. Test:
 `TestEnsureCollectionWithOtherVectorNameNamesTheRealVector`.
 
-**Archivo:** `store.go:75-78`
+**Archivo:** `store.go:77-87`
 
 ```go
 dense, ok := vectors["dense"]
@@ -558,7 +560,7 @@ vector `text` ahora reporta el nombre `text` en el error.
 **Estado:** ✅ **arreglado** — `17679f3`. Cada elemento de una lista conserva su tipo, y un
 `Struct` se devuelve como mapa. Test: `TestPayloadOfKeepsNonStringListItems`.
 
-**Archivo:** `store.go:368-376`
+**Archivo:** `store.go:491-499`
 
 ```go
 case *qdrant.Value_ListValue:
@@ -594,7 +596,7 @@ string vacío.
 **Estado:** ✅ **arreglado** — `4029c94`. `EnsureCollection` rechaza la dimensión 0 con el mismo
 motivo que usa `CollectionDim`. Test: `TestEnsureCollectionRejectsADimensionOfZero`.
 
-**Archivo:** `store.go:79-81` contra `store.go:145-147`
+**Archivo:** `store.go:92-95` contra `store.go:189-191`
 
 ```go
 // EnsureCollection
@@ -617,7 +619,7 @@ Los dos métodos chocan sobre la misma colección: `EnsureCollection` la da por 
 ## Notas (no son bugs)
 
 - **`DeleteByIDs` con lista vacía o con ids inexistentes:** sin bug. La lista vacía no genera
-  petición (`store.go:288-290`, fijado por `TestDeleteByIDsEmptyIsNoop`) y borrar un id que no
+  petición (`store.go:342-344`, fijado por `TestDeleteByIDsEmptyIsNoop`) y borrar un id que no
   existe devuelve `nil` contra Qdrant real (verificado: `Delete` de un UUID ausente → `err=<nil>`).
   Lo que sí falla es un id **no UUID**, y eso está en el hallazgo del falso más arriba.
 - **`UpsertWithWait` y la semántica de `wait`:** sin bug. Contra Qdrant v1.20.0, un upsert con
@@ -627,11 +629,11 @@ Los dos métodos chocan sobre la misma colección: `EnsureCollection` la da por 
 - **`SearchHybrid` cuando la colección no tiene vector `sparse`:** sin bug alcanzable. Si la
   colección existe sin `sparse`, el prefetch falla con `InvalidArgument: Not existing vector name
   error: sparse` (verificado) en vez de degradar a dense. Pero `EnsureCollection` **rechaza** una
-  colección sin sparse (`store.go:82-84`), así que toda colección que Argos use la tiene. La
-  degradación a dense del `store.go:244-246` es por el **sparse de la consulta** vacío, que es
+  colección sin sparse (`store.go:107-110`), así que toda colección que Argos use la tiene. La
+  degradación a dense del `store.go:289-291` es por el **sparse de la consulta** vacío, que es
   justo lo que el README dice.
 - **Filtro de la fusión y los prefetches:** contra Qdrant v1.20.0 el filtro de nivel superior se
-  propaga solo a los prefetches, así que la duplicación de `store.go:253-260` es redundante pero
+  propaga solo a los prefetches, así que la duplicación de `store.go:298-310` es redundante pero
   no dañina. Verificado: un filtro solo en el `Query` de fusión devuelve los mismos 2 hits que el
   camino del Store.
 - **`Health` con un servidor lento:** `ListCollections` devuelve la lista completa de colecciones.
