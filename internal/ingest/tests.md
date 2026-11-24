@@ -136,7 +136,7 @@ sabe de qué chunk vino.
 
 | test | qué fija |
 |---|---|
-| `TestTouchedFileWithSameContentIsSkipped` | un archivo **tocado** (mtime nuevo) pero con el **mismo contenido** se saltea por hash: no se re-embebe. Es el segundo chequeo, el que la puerta rápida no cubre. |
+| `TestTouchedFileWithSameContentIsSkipped` | un archivo **tocado** (mtime nuevo) pero con el **mismo contenido** se saltea por hash: no se re-embebe. |
 | `TestModelChangeReEmbedsChunksWithTheNewModel` | **BUG-6 (arreglado)**: cambiar de modelo **re-embebe** los chunks (el id del chunk no lleva el modelo, así que el reuso exige que el modelo coincida): el embedder vuelve a ser llamado, `Embed > 0`, `Reused == 0`, los vectores guardados son del modelo nuevo y el manifiesto declara el modelo nuevo. |
 | `TestFullRunReEmbedsWithTheNewModel` | `--full` también re-embebe con el modelo nuevo. |
 
@@ -186,7 +186,7 @@ afirman el comportamiento correcto.
 | `TestReusedChunksKeepTheOldChunkIndex` | **BUG-13 (MEDIUM)**: el `chunk_index` del payload de un chunk reusado queda desfasado al insertar una sección antes. |
 | `TestEmptyFileReportsTheManifestPutError` | **BUG-14 (MEDIUM, arreglado)**: la ruta de archivo vacío **propaga** el error del `manifest.Put` (`_ =` → `if err := ...; err != nil`): `Stats.Errors` lista `a.md` y el manifiesto sigue con los chunks que ya no existen (el `Put` falló). |
 | `TestEmptiedFileIsReportedAsUpdated` | **BUG-15 (LOW, arreglado)**: vaciar un archivo se reporta como `updated` (`Updated: 1, Skipped: 0`), no como "sin cambios", aunque sus puntos se acabaron de borrar. |
-| `TestFastPathSkipsAFileWhoseContentChanged` | **BUG-16 (MEDIUM)**: la puerta rápida (`mtime` + tamaño) saltea un archivo cuyo contenido cambió pero conserva el mtime y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo). |
+| `TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` | **BUG-16 (MEDIUM, arreglado)**: un archivo cuyo contenido cambió pero conserva el `mtime` y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo) **se reindexa**: el índice deja de llevar el texto viejo. |
 
 ## 2 ter. El indexado parcial (`ingest_partial_test.go`)
 

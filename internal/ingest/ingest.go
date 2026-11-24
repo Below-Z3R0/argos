@@ -168,13 +168,10 @@ func indexFile(
 	if err != nil {
 		return "", 0, 0, 0, err
 	}
-	// Stat is enough for the common case: an unchanged file must not be read
-	// and hashed again on every index. A touched file with identical content
-	// still falls through to the hash check below.
-	if !opts.Full && known && prev.Model == opts.Model &&
-		prev.MTime == file.MTime && prev.Size == file.Size {
-		return "skipped", 0, 0, 0, nil
-	}
+	// The content hash is the only skip criterion. mtime+size do not
+	// determine the content: `rsync -a`, `cp -p` and `tar -x` restore the
+	// mtime, and the mtime of the vault has a one-second resolution, so a
+	// file that changed while keeping both was skipped forever (BUG-16).
 	hash, err := vault.Hash(file.Path)
 	if err != nil {
 		return "", 0, 0, 0, err
