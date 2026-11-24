@@ -170,11 +170,11 @@ func TestFilterForExpressesIntegerFields(t *testing.T) {
 	}
 }
 
-// BUG-5 (LOW): payloadOf keeps only the string items of a list, so a list of
-// numbers comes back empty.
+// BUG-5 (LOW): payloadOf kept only the string items of a list, so a list of
+// numbers came back empty.
 //
-// When the bug is fixed this test must assert that the numbers survive.
-func TestPayloadOfDropsNonStringListItems(t *testing.T) {
+// Fixed: every item keeps its type.
+func TestPayloadOfKeepsNonStringListItems(t *testing.T) {
 	in := map[string]*qdrant.Value{
 		"nums": qdrant.NewValueFromList(
 			qdrant.NewValueInt(1),
@@ -187,9 +187,14 @@ func TestPayloadOfDropsNonStringListItems(t *testing.T) {
 
 	got, ok := out["nums"].([]any)
 	if !ok {
-		t.Fatalf("the bug is gone: nums is %T, want a list", out["nums"])
+		t.Fatalf("nums is %T, want a list", out["nums"])
 	}
-	if len(got) != 0 {
-		t.Fatalf("the bug is gone: got %d items, want 0", len(got))
+	if len(got) != 3 {
+		t.Fatalf("got %d items, want 3", len(got))
+	}
+	for i, want := range []any{int64(1), int64(2), int64(3)} {
+		if got[i] != want {
+			t.Errorf("item %d = %v (%T), want %v", i, got[i], got[i], want)
+		}
 	}
 }
