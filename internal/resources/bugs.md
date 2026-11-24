@@ -137,6 +137,7 @@ func availableMB() int {
 
 ## BUG-03 — `MemAvailable` no ve el swap ni el RSS de nadie
 
+**Estado:** 📌 **PROPUESTA** — la mitad "RSS de nadie" no es exacta (el `MemAvailable` del host ya descuenta la memoria que otros procesos tienen tomada) y la mitad del swap necesita una decisión de política que no es de este módulo.
 **Severidad:** MEDIUM
 **Archivo:** `internal/resources/detect.go:107-124`
 
@@ -175,6 +176,32 @@ Lo que **sí** está verificado es que el módulo reporta el número tal cual
 sale, sin ajuste por swap. Que el sistema sufra luego la presión de swap es
 la consecuencia esperable de medir una sola variable de un sistema de
 memoria que tiene tres.
+
+**Precisión (la mitad de la entrada es inexacta):** `MemAvailable` es memoria
+**libre + caché reclamable − reservas**. La memoria que otros procesos tienen
+asignada **no** está en esa cifra: ya se descuenta. Verificado en esta máquina:
+un mmap de 1 GiB anónimo baja `MemAvailable` en **912 MB**, mientras 1 GiB de
+memoria *file-backed* lo baja en **59 MB** — la diferencia es la caché
+reclamable, no el RSS. O sea: el módulo **sí** ve el RSS de los demás, de
+forma indirecta pero correcta. Lo que el módulo no ve es el **swap**, que es
+la mitad real de esta entrada.
+
+**Propuesta (escrita):** que el módulo mida el swap como **dato aparte** y que
+la decisión la tome el service:
+
+- `internal/resources` expone `SwapFreeMB()` (de `SwapFree` en `/proc/meminfo`)
+  y `SwapLimitMB()` (de `memory.swap.max` del cgroup v2 — el techo de swap del
+  contenedor, que hoy no se mira).
+- `AvailableRAMMB()` **no cambia de significado**: sigue siendo RAM, no
+  RAM + swap. Sumar el swap al número sería cambiar el contrato de un valor
+  que el service ya compara contra `RAMMB + 256`.
+- `internal/service` decide si el swap cuenta como memoria disponible para el
+  guard, con la política explícita (hoy: no cuenta).
+
+**Qué se pierde si no se hace:** con el swap lleno y la RAM justa, la cifra
+optimista aprueba una carga que va a swapear — que es lento, y si el swap es
+insuficiente termina en OOM igual. El módulo tampoco puede decir "el swap está
+lleno", así que el guard no tiene con qué trabajar.
 
 ---
 
