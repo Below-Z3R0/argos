@@ -149,6 +149,80 @@ func TestDetectInFilters(t *testing.T) {
 	}
 }
 
+// TestDedicatedFollowsTheHardwareNotTheVendor pins BUG-05 (LOW): Dedicated()
+// used to answer by vendor, so an AMD APU integrated in the CPU counted as
+// "dedicated" and Best() picked it over a real dGPU.
+//
+// Closed: the scan records what the hardware says. A discrete card has
+// dedicated VRAM and the driver publishes its size (mem_info_vram); an APU
+// has none. When the driver publishes nothing there is no evidence and the
+// old vendor rule is the fallback, so a hand-built GPU keeps behaving as
+// before.
+func TestDedicatedFollowsTheHardwareNotTheVendor(t *testing.T) {
+	root := fixture(t, map[string]map[string]string{
+		// AMD APU: integrated, the driver publishes 0 bytes of VRAM.
+		"card0": {"vendor": "0x1002\n", "uevent": "DRIVER=amdgpu\n", "mem_info_vram": "0\n"},
+		// AMD dGPU: 8 GB of dedicated VRAM.
+		"card1": {"vendor": "0x1002\n", "uevent": "DRIVER=amdgpu\n", "mem_info_vram": "8589934592\n"},
+		// Intel iGPU: no VRAM attribute at all.
+		"card2": {"vendor": "0x8086\n", "uevent": "DRIVER=i915\n"},
+	})
+	gpus := detectIn(root)
+	if len(gpus) != 3 {
+		t.Fatalf("expected 3 gpus, got %d: %+v", len(gpus), gpus)
+	}
+	if gpus[0].Dedicated() {
+		t.Errorf("card0 (APU de AMD, 0 bytes de VRAM) = dedicada: %+v", gpus[0])
+	}
+	if !gpus[1].Dedicated() {
+		t.Errorf("card1 (dGPU de AMD, 8 GB de VRAM) = integrada: %+v", gpus[1])
+	}
+	if gpus[2].Dedicated() {
+		t.Errorf("card2 (iGPU de Intel) = dedicada: %+v", gpus[2])
+	}
+
+	// Best() tiene que elegir la dGPU de verdad, no la APU.
+	best, ok := Best(gpus)
+	if !ok || best.Index != 1 {
+		t.Fatalf("Best() = %+v ok=%v, want la dGPU (index 1)", best, ok)
+	}
+}
+
+// TestDedicatedFallsBackToTheVendorWithoutEvidence fixes the fallback: a GPU
+// that nobody scanned has no hardware evidence, so the vendor rule decides —
+// the same answer it gave before the fix, for a card that was never in
+// sysfs.
+func TestDedicatedFallsBackToTheVendorWithoutEvidence(t *testing.T) {
+	if !(GPU{Vendor: "nvidia"}).Dedicated() {
+		t.Error("una GPU construida a mano con vendor nvidia debe seguir siendo dedicada")
+	}
+	if !(GPU{Vendor: "amd"}).Dedicated() {
+		t.Error("una GPU construida a mano con vendor amd debe seguir siendo dedicada")
+	}
+	if (GPU{Vendor: "intel"}).Dedicated() {
+		t.Error("una GPU construida a mano con vendor intel no debe ser dedicada")
+	}
+	if (GPU{Vendor: "unknown"}).Dedicated() {
+		t.Error("una GPU desconocida no puede ser dedicada")
+	}
+}
+
+// TestDedicatedIgnoresAnUnparsableVRAM pins the "no evidence" case of a
+// driver that publishes a file the module cannot read: that is not
+// "integrated", it is "I don't know", and the vendor rule decides.
+func TestDedicatedIgnoresAnUnparsableVRAM(t *testing.T) {
+	root := fixture(t, map[string]map[string]string{
+		"card0": {"vendor": "0x1002\n", "mem_info_vram": "mucha vram\n"},
+	})
+	gpus := detectIn(root)
+	if len(gpus) != 1 {
+		t.Fatalf("expected 1 gpu, got %d: %+v", len(gpus), gpus)
+	}
+	if !gpus[0].Dedicated() {
+		t.Errorf("VRAM ilegible debe caer al regla del vendor: %+v", gpus[0])
+	}
+}
+
 // TestDetectInSortsByNumericIndex fixes the ordering: card9 must come before
 // card10, even though the lexicographic order of the directory is the
 // opposite.

@@ -25,7 +25,7 @@ type GPU struct {
 }
 
 func (g GPU) Provider() string   // "CUDA" | "ROCM" | "OpenVINO" | "CPU"
-func (g GPU) Dedicated() bool    // vendor == nvidia || amd
+func (g GPU) Dedicated() bool    // hardware: VRAM propia; si no hay evidencia, vendor
 
 func Detect() []GPU                        // escanea /sys/class/drm
 func Best(gpus []GPU) (GPU, bool)          // dGPU > iGPU > nada
@@ -53,11 +53,13 @@ El resultado viene ordenado por índice.
 
 ### Cómo se elige
 
-`Best` (`detect.go:128`): primero la **dedicada** (`Dedicated()` = nvidia o amd), si no hay ninguna
+`Best` (`detect.go:128`): primero la **dedicada** (`Dedicated()`), si no hay ninguna
 la primera de la lista (la integrada), y si no hay ninguna devuelve `(GPU{}, false)`.
 
-`Dedicated()` decide **por vendor, no por hardware**: una APU de AMD (`vendor=0x1002`) cuenta como
-dedicada aunque esté integrada en la CPU. Ver `bugs.md` (BUG-05).
+`Dedicated()` sigue el **hardware**, no el vendor: una tarjeta discreta tiene VRAM propia y el
+driver publica el tamaño (`cardN/device/mem_info_vram`); una APU integrada en la CPU publica 0.
+Cuando el driver no publica nada (una tarjeta que nadie escaneó, o un driver sin ese atributo)
+**no hay evidencia** y la regla del vendor queda como respaldo. Ver `bugs.md` (BUG-05).
 
 ### Quién lo usa
 

@@ -19,6 +19,12 @@ type GPU struct {
 	Vendor string // nvidia | amd | intel | unknown
 	Name   string
 	Driver string
+
+	// discrete is what the HARDWARE says, not what the vendor says.
+	// hasEvidence is false when the driver published nothing at all: then
+	// there is no evidence and Dedicated() falls back to the vendor rule.
+	discrete    bool
+	hasEvidence bool
 }
 
 // Provider maps a vendor to the ONNX Runtime execution provider.
@@ -36,7 +42,21 @@ func (g GPU) Provider() string {
 }
 
 // Dedicated reports whether the card is a discrete GPU.
-func (g GPU) Dedicated() bool { return g.Vendor == "nvidia" || g.Vendor == "amd" }
+//
+// The answer comes from the hardware when the driver published the size of
+// the dedicated VRAM: a discrete card has VRAM of its own, an APU
+// integrated in the CPU has none. Deciding by vendor alone was wrong for
+// AMD APUs, which are integrated and were counted as discrete (BUG-05).
+//
+// When the driver published nothing there is no evidence — a card that was
+// never scanned, or a driver with no VRAM attribute — and the vendor rule
+// is the fallback.
+func (g GPU) Dedicated() bool {
+	if g.hasEvidence {
+		return g.discrete
+	}
+	return g.Vendor == "nvidia" || g.Vendor == "amd"
+}
 
 // Detect scans /sys/class/drm for cards.
 func Detect() []GPU { return detectIn("/sys/class/drm") }
@@ -61,15 +81,37 @@ func detectIn(root string) []GPU {
 		if vendor == "unknown" {
 			continue
 		}
+		discrete, hasEvidence := discreteFromVRAM(device)
 		out = append(out, GPU{
-			Index:  idx,
-			Vendor: vendor,
-			Name:   readTrim(filepath.Join(device, "product_name")),
-			Driver: driverOf(readTrim(filepath.Join(device, "uevent"))),
+			Index:       idx,
+			Vendor:      vendor,
+			Name:        readTrim(filepath.Join(device, "product_name")),
+			Driver:      driverOf(readTrim(filepath.Join(device, "uevent"))),
+			discrete:    discrete,
+			hasEvidence: hasEvidence,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
 	return out
+}
+
+// discreteFromVRAM reads the size of the dedicated VRAM the driver
+// publishes in mem_info_vram.
+//
+// A discrete card has VRAM of its own and the driver says how much; an APU
+// integrated in the CPU reports zero. The second return value is false when
+// the driver published nothing usable: that is "I don't know", not
+// "integrated", and the caller keeps the vendor rule as the fallback.
+func discreteFromVRAM(device string) (bool, bool) {
+	raw := readTrim(filepath.Join(device, "mem_info_vram"))
+	if raw == "" {
+		return false, false
+	}
+	bytes, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return false, false
+	}
+	return bytes > 0, true
 }
 
 func vendorOf(id string) string {
