@@ -64,6 +64,11 @@ func (m *Manager) Get(name string) (Meta, error) {
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return Meta{}, fmt.Errorf("db %s: %w", name, err)
 	}
+	// The directory is the identity of a base. The name inside meta.json can
+	// disagree (a hand-edited file, a copy of another base): trusting it made
+	// `db rm` delete the wrong directory, after the collection was already
+	// gone. The directory always wins.
+	meta.Name = name
 	return meta, nil
 }
 
