@@ -388,9 +388,9 @@ func TestTwoBasesCanShareTheSameCollection(t *testing.T) {
 
 // --- unique() sigue los symlinks --------------------------------------------
 
-// unique() usa os.Stat, que sigue el enlace: un symlink colgante da ENOENT,
-// unique() cree que el nombre está libre y el MkdirAll posterior falla.
-func TestUniqueTreatsADanglingSymlinkAsFree(t *testing.T) {
+// unique() mira el enlace sin seguirlo: un symlink colgante ocupa el nombre
+// (el MkdirAll fallaría con "file exists"), así que Create toma otro nombre.
+func TestUniqueTreatsADanglingSymlinkAsTaken(t *testing.T) {
 	m := manager(t)
 	if err := os.MkdirAll(m.Root, 0o755); err != nil {
 		t.Fatal(err)
@@ -399,8 +399,11 @@ func TestUniqueTreatsADanglingSymlinkAsFree(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "no-existe"), link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	// BUG: Create falla con "file exists" en vez de elegir otro nombre.
-	if _, err := m.Create(Meta{Name: "enlace", Source: source(t, "c")}); err == nil {
-		t.Fatal("el bug ya no existe: Create pasó con un symlink colgante (borrar este bloque)")
+	meta, err := m.Create(Meta{Name: "enlace", Source: source(t, "c")})
+	if err != nil {
+		t.Fatalf("Create failed with a dangling symlink in the way: %v", err)
+	}
+	if meta.Name == "enlace" {
+		t.Fatalf("name %q: the dangling symlink occupies the name", meta.Name)
 	}
 }

@@ -279,15 +279,19 @@ func within(child, parent string) bool {
 }
 
 // unique appends a 4-char suffix until the name is free.
+//
+// The lookup does not follow symlinks: a dangling symlink still occupies the
+// name (the directory it points at does not exist, but the link does), and
+// os.Stat would report it as free and let MkdirAll fail with "file exists".
 func (m *Manager) unique(name string) string {
-	if _, err := os.Stat(m.Dir(name)); os.IsNotExist(err) {
+	if _, err := os.Lstat(m.Dir(name)); os.IsNotExist(err) {
 		return name
 	}
 	for i := 0; i < 20; i++ {
 		buf := make([]byte, 2)
 		_, _ = rand.Read(buf)
 		candidate := name + "-" + hex.EncodeToString(buf)
-		if _, err := os.Stat(m.Dir(candidate)); os.IsNotExist(err) {
+		if _, err := os.Lstat(m.Dir(candidate)); os.IsNotExist(err) {
 			return candidate
 		}
 	}
