@@ -127,6 +127,11 @@ func cgroupPaths(t *testing.T) []cgroupPath {
 //
 // It reports false when the cgroup has no limit, no usage, or a limit so
 // large that it is really "no limit": there is no figure to compare with.
+//
+// The reclaimable page cache is added back, exactly like the module does:
+// `memory.current` counts it as used and `MemAvailable` counts it as
+// available, so a window that did not account for it would be narrower than
+// the module's own answer (BUG-14).
 func cgroupFreeKB(limitPath, usedPath string) (int, bool) {
 	limit, ok := readBytes(limitPath)
 	if !ok || limit >= 1<<60 {
@@ -136,7 +141,7 @@ func cgroupFreeKB(limitPath, usedPath string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	free := limit - used
+	free := limit - used + reclaimableBytes(limitPath)
 	if free < 0 {
 		free = 0
 	}
