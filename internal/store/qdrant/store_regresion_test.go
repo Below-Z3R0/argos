@@ -12,9 +12,11 @@ import (
 	"google.golang.org/grpc"
 )
 
-// This file documents the behaviour of the findings in bugs.md. Every test
-// asserts the CURRENT behaviour, including the buggy one: when the bug is
-// fixed, the test has to change. The comment on each test says which.
+// This file documents the behaviour of the findings in bugs.md. It was
+// written to assert the buggy behaviour of the 2026-11-19 regression
+// review; when each bug was fixed the assertion was inverted, so today
+// every test pins the FIXED behaviour and fails if the bug comes back.
+// The comment on each test says which finding it belongs to.
 
 // namedVectorServer serves a collection whose only named vector is "text",
 // not "dense". The collection exists; only the vector name is different.
@@ -88,12 +90,11 @@ func TestCollectionDimExistingCollectionWithOtherVectorNameIsNotCollectionNotFou
 	}
 }
 
-// BUG-2 (LOW): EnsureCollection tells the user the collection "uses the old
+// BUG-2 (LOW): EnsureCollection told the user the collection "uses the old
 // unnamed schema" when the collection is fine and only names its vector
-// differently. The message points at the wrong fix.
+// differently. The message pointed at the wrong fix.
 //
-// When the bug is fixed this test must assert that the message names the
-// vector the collection actually uses.
+// Fixed: the message names the vector the collection actually uses.
 func TestEnsureCollectionWithOtherVectorNameNamesTheRealVector(t *testing.T) {
 	s := startNamedVectorStore(t, "text")
 
@@ -102,11 +103,11 @@ func TestEnsureCollectionWithOtherVectorNameNamesTheRealVector(t *testing.T) {
 	if err == nil {
 		t.Fatal("EnsureCollection accepted a collection without a dense vector, want an error")
 	}
-	if !strings.Contains(err.Error(), "unnamed") {
-		t.Fatalf("the bug is gone: err = %v, want it to still mention the unnamed schema", err)
+	if !strings.Contains(err.Error(), "text") {
+		t.Errorf("the error does not name the vector the collection uses: %v", err)
 	}
-	if strings.Contains(err.Error(), "text") {
-		t.Fatalf("the bug is gone: err = %v, want it to still hide the real vector name", err)
+	if strings.Contains(err.Error(), "unnamed") {
+		t.Errorf("the error blames the unnamed schema for a named collection: %v", err)
 	}
 }
 
