@@ -190,6 +190,7 @@ afirman el comportamiento correcto.
 | `TestAFailedUpsertLeavesNoUntrackedPoints` | **BUG-8 (MEDIUM, arreglado)**: un upsert que falla a mitad se revierte — el store queda como antes, sin puntos cuyos ids no están en el manifiesto (esos puntos no los puede borrar el prune nunca). |
 | `TestAManifestPutErrorLeavesNoUntrackedPoints` | **BUG-10 (LOW, arreglado)**: un `manifest.Put` fallido revierte el upsert — el store queda vacío y el manifiesto no dice que el archivo esté indexado. |
 | `TestPruneOfALegacyEntryDoesNotTakeThePointsOfASibling` | **BUG-8 (MEDIUM, arreglado)**: el prune de una entrada del manifiesto sin ids de chunk borra por `path`, no por `file_hash` — el hermano con el mismo contenido conserva sus puntos. |
+| `TestAFailedStaleDeleteLeavesNoUntrackedPoints` | **BUG-11 (LOW, arreglado)**: el borrado de los chunks stale falla **después** del upsert → se revierte también — el store queda como antes, sin puntos cuyos ids no están en el manifiesto. |
 
 ## 2 ter. El indexado parcial (`ingest_partial_test.go`)
 
