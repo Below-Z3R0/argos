@@ -64,8 +64,9 @@ func memAvailableWindow(t *testing.T, call func() int) (lo, hi, got int) {
 
 // TestAvailableRAMMBContract fixes the contract of AvailableRAMMB:
 //
-//   - when the platform does not expose MemAvailable the answer is 0, and 0
-//     means "unknown, do not block" for the caller (internal/service);
+//   - when the platform does not expose MemAvailable the answer is
+//     UnknownRAMMB (-1), which the caller (internal/service) reads as
+//     "unknown, do not block";
 //   - when it does expose it, the answer is MemAvailable converted to MB,
 //     never more than the total RAM of the machine.
 //
@@ -73,19 +74,20 @@ func memAvailableWindow(t *testing.T, call func() int) (lo, hi, got int) {
 // with 2 GB as readily as on one with 128 GB.
 func TestAvailableRAMMBContract(t *testing.T) {
 	if _, err := os.ReadFile("/proc/meminfo"); err != nil {
-		// No /proc/meminfo: the documented answer is 0, and the caller
-		// treats 0 as "unknown, do not block".
-		if got := AvailableRAMMB(); got != 0 {
-			t.Fatalf("AvailableRAMMB() = %d without /proc/meminfo, want 0", got)
+		// No /proc/meminfo: the documented answer is UnknownRAMMB (-1),
+		// and the caller treats it as "unknown, do not block".
+		if got := AvailableRAMMB(); got != UnknownRAMMB {
+			t.Fatalf("AvailableRAMMB() = %d without /proc/meminfo, want %d", got, UnknownRAMMB)
 		}
 		return
 	}
 
 	data := meminfo(t)
 	if _, hasAvail := data["MemAvailable"]; !hasAvail {
-		// Kernel without MemAvailable (pre 3.14): 0, same contract.
-		if got := AvailableRAMMB(); got != 0 {
-			t.Fatalf("AvailableRAMMB() = %d without MemAvailable, want 0", got)
+		// Kernel without MemAvailable (pre 3.14): UnknownRAMMB, same
+		// contract.
+		if got := AvailableRAMMB(); got != UnknownRAMMB {
+			t.Fatalf("AvailableRAMMB() = %d without MemAvailable, want %d", got, UnknownRAMMB)
 		}
 		return
 	}

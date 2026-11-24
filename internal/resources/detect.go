@@ -102,11 +102,19 @@ func readTrim(path string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// UnknownRAMMB is the sentinel for "I could not measure". It is not 0: zero
+// means the memory is exhausted, and confusing the two cases disables the
+// guard exactly when it has to block.
+const UnknownRAMMB = -1
+
 // AvailableRAMMB returns the memory this process can still use.
 //
 // In a container /proc/meminfo still reports the host: a 7 GB laptop with a
 // 2 GB cgroup limit would look like 7 GB and the loader would approve a model
 // that the kernel then OOM-kills. The cgroup limit wins whenever it is lower.
+//
+// It returns UnknownRAMMB (-1) when the memory could not be measured, and 0
+// only when there is genuinely no memory left.
 func AvailableRAMMB() int {
 	return availableRAMMB(
 		"/proc/meminfo",
@@ -121,19 +129,24 @@ func availableRAMMB(meminfo, cg2Max, cg2Current, cg1Limit, cg1Usage string) int 
 	if limit, used, ok := cgroupMemoryMB(cg2Max, cg2Current, cg1Limit, cg1Usage); ok {
 		free := limit - used
 		if free < 0 {
-			free = 0
+			free = 0 // agotado de verdad, no desconocido
 		}
-		if host == 0 || free < host {
+		if host < 0 || free < host {
 			return free
 		}
 	}
 	return host
 }
 
+// memAvailableMB reads MemAvailable from /proc/meminfo, in megabytes.
+//
+// Every failure returns UnknownRAMMB: "I could not measure" is a different
+// fact from "there is no memory left", and the caller has to be able to tell
+// them apart.
 func memAvailableMB(path string) int {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return UnknownRAMMB
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
@@ -142,28 +155,35 @@ func memAvailableMB(path string) int {
 		}
 		kb, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
-			return 0
+			return UnknownRAMMB
 		}
 		return int(kb / 1024)
 	}
-	return 0
+	return UnknownRAMMB
 }
 
 // cgroupMemoryMB returns the cgroup memory limit and usage in megabytes.
 // cgroup v2 is tried first (memory.max), then v1. A limit of "max" or a v1
 // value that is effectively infinite means "no limit".
+//
+// The third return value is false when the cgroup cannot be measured at all:
+// no limit file, or a limit whose usage file is unreadable. "No usage" is not
+// "no usage": reporting the whole limit as free is the most optimistic
+// possible answer to an I/O error (BUG-13).
 func cgroupMemoryMB(cg2Max, cg2Current, cg1Limit, cg1Usage string) (int, int, bool) {
 	if limit, ok := readBytes(cg2Max); ok {
 		used, useOK := readBytes(cg2Current)
 		if !useOK {
-			used = 0
+			// No pude leer el uso: no puedo decir cuánto queda libre.
+			return 0, 0, false
 		}
 		return int(limit / (1 << 20)), int(used / (1 << 20)), true
 	}
 	if limit, ok := readBytes(cg1Limit); ok && limit < 1<<60 {
 		used, useOK := readBytes(cg1Usage)
 		if !useOK {
-			used = 0
+			// No pude leer el uso: no puedo decir cuánto queda libre.
+			return 0, 0, false
 		}
 		return int(limit / (1 << 20)), int(used / (1 << 20)), true
 	}

@@ -8,14 +8,16 @@ ok  github.com/Below-Z3R0/argos/internal/resources  0.010s  coverage: 100.0% of 
 ```
 
 **Antes de esta pasada la cobertura era 63.2%** (3 tests, 62 líneas de test
-para 138 de producción). Ahora es **100%**, con 4 archivos de test:
+para 138 de producción). Ahora es **100%**, con 6 archivos de test:
 
 | Archivo | Líneas | Qué cubre |
 |---|---|---|
 | `detect_test.go` | 62 | Lo que ya existía: detección, provider, `Best`, sin GPU |
 | `detect_gpu_test.go` | 198 | La mitad GPU: funciones puras, filtros, orden, `Detect()` real |
-| `detect_ram_test.go` | 164 | La mitad RAM: contrato, truncamiento, invariantes |
-| `detect_ram_fakeproc_test.go` | 154 | Los tres caminos de error de `AvailableRAMMB` |
+| `detect_ram_test.go` | 156 | La mitad RAM: contrato, truncamiento, invariantes |
+| `detect_ram_fakeproc_test.go` | 160 | Los tres caminos de error de `AvailableRAMMB` |
+| `detect_cgroup_test.go` | 121 | El cgroup manda, `max` en v2, v1, y los caminos donde no se puede medir |
+| `detect_regresion_test.go` | 190 | Los bugs documentados en `bugs.md`, fijados por su nombre |
 
 | Función | Antes | Ahora |
 |---|---|---|
@@ -101,10 +103,10 @@ equivocado se desvía 1024x, un campo equivocado, gigabytes.
 
 | Test | Qué fija |
 |---|---|
-| `TestAvailableRAMMBContract` | El contrato completo: sin `/proc/meminfo` → `0`; sin línea `MemAvailable` (kernel < 3.14) → `0`; con ella → el valor de `MemAvailable` en MB dentro de la ventana, nunca más que el RAM total, y con la conversión `kb / 1024` **entera** (el remanente del floor es menor de 1 MB) |
+| `TestAvailableRAMMBContract` | El contrato completo: sin `/proc/meminfo` → `-1` (`UnknownRAMMB`); sin línea `MemAvailable` (kernel < 3.14) → `-1`; con ella → el valor de `MemAvailable` en MB dentro de la ventana, nunca más que el RAM total, y con la conversión `kb / 1024` **entera** (el remanente del floor es menor de 1 MB) |
 | `TestAvailableRAMMBIsStableAcrossCalls` | El número es un **snapshot vivo**, no un valor aleatorio ni una constante cacheada al inicio. Las dos llamadas tienen que caer dentro de la ventana de lecturas tomadas alrededor |
 | `TestAvailableRAMMBCountsCacheAsAvailable` | El número incluye la caché reclamable (`>= MemFree`), no es `MemFree` puro, y nunca excede `MemTotal`. Registra en el log que un `memory.max` de cgroup presente **no** cambia el resultado: el módulo no mira cgroups (BUG-02 de `bugs.md`). **Ojo: esta aserción es la que falla dentro de un contenedor con `--memory`** (ver `bugs.md`, BUG-16) |
-| `detect_cgroup_test.go` (nuevo en `4233140`) | El cgroup manda cuando es más estricto que el host; `max` en v2 = sin límite; v1; sin nada legible = 0. **Todos con rutas falsas**: el módulo nunca ve el cgroup real del proceso (**BUG-10**) |
+| `detect_cgroup_test.go` (nuevo en `4233140`) | El cgroup manda cuando es más estricto que el host; `max` en v2 = sin límite; v1; sin nada legible = `-1` (`UnknownRAMMB`); **uso ilegible** (v2 y v1) → cae al host, nunca el límite entero como libre (BUG-13); `free` negativo → 0 = "agotado"; archivo de cgroup con basura → se ignora. **Todos con rutas falsas**: el módulo nunca ve el cgroup real del proceso (**BUG-10**) |
 
 ### `detect_ram_fakeproc_test.go` (nuevo)
 
@@ -117,14 +119,14 @@ Los cinco casos del `/proc` falso:
 
 | `/proc/meminfo` | `AvailableRAMMB()` | Por qué |
 |---|---|---|
-| (no existe) | `0` | La lectura falla → "desconocido, no bloquear" |
-| `MemTotal` solamente | `0` | No hay línea `MemAvailable:` → kernel pre 3.14 |
-| `MemAvailable: notanumber kB` | `0` | `strconv.Atoi` falla → "desconocido" |
+| (no existe) | `-1` | La lectura falla → `UnknownRAMMB` = "desconocido, no bloquear" |
+| `MemTotal` solamente | `-1` | No hay línea `MemAvailable:` → kernel pre 3.14 |
+| `MemAvailable: notanumber kB` | `-1` | `strconv.Atoi` falla → "desconocido" |
 | `MemAvailable: 1572864 kB` | `1536` | El camino normal: 1572864 / 1024 |
-| `MemAvailableX: 1572864 kB` | `0` | El match es **exacto** (`fields[0] != "MemAvailable:"`), no un prefijo |
+| `MemAvailableX: 1572864 kB` | `-1` | El match es **exacto** (`fields[0] != "MemAvailable:"`), no un prefijo |
 
 El último caso importa: un `grep` por prefijo dejaría pasar `MemAvailableX`
-y devolvería 1536 en vez de 0.
+y devolvería 1536 en vez de `-1`.
 
 **El hijo escribe los resultados en un archivo**, no en stdout. La razón es
 que el padre necesita distinguir dos situaciones que en stdout se
@@ -192,7 +194,7 @@ documentado como **R-1 de `bugs.md`** en vez de aplicado.
 | La lectura de RAM no es inyectable | Obliga al truco del namespace para cubrir 3 ramas, y hace que la cobertura dependa de que el sandbox tenga user namespaces. Con una variable de paquete, los tres casos serían tests de una línea en el propio proceso | ALTA |
 | El guard de `internal/service` no tiene test con `AvailableRAMMB` real | `checkRAM` está testeado con un `ramAvailable` inyectado (`engine_test.go:273`), nunca contra el valor real del host. Un cambio en el módulo no rompería ningún test del service | MEDIA |
 | `Detect()` con un `/sys/class/drm` real y varied | Solo se prueba la máquina actual. Un `/sys` de verdad con GPU Intel + NVIDIA simultáneas no se puede fabricar sin una máquina con las dos | BAJA |
-| El `0` de "desconocido" no está distinguido de "no hay memoria" | El contrato es ambiguo a propósito (`detect.go:105-106`). Un test no puede fijar un contrato que el código no expresa | MEDIA |
+| ~~El `0` de "desconocido" no está distinguido de "no hay memoria"~~ | **Cerrado**: el centinela `UnknownRAMMB = -1` separa los dos casos y el guard de `internal/service` bloquea con `0` y no con `-1` | — |
 
 El primero es el importante: es la razón de que este módulo tenga la mitad
 GPU al 100 % y la mitad RAM al 75 % sin truco.
