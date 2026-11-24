@@ -328,6 +328,12 @@ func indexFile(
 		Indexed: time.Now().UTC(),
 	}
 	if err := man.Put(state); err != nil {
+		// The points are in the store but no manifest entry knows their ids:
+		// the prune can never delete them, so the content of the file would
+		// outlive the file (BUG-10). Roll them back.
+		if rbErr := rollbackUntracked(ctx, store, opts.Collection, written, prev); rbErr != nil {
+			return "", 0, 0, 0, fmt.Errorf("%w (rollback: %v)", err, rbErr)
+		}
 		return "", 0, 0, 0, err
 	}
 	return actionFor(known), len(chunksList), embedded, reused, nil

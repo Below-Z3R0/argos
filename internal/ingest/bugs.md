@@ -344,7 +344,8 @@ dice nada".
 ## BUG-10 — Un error de `manifest.Put` deja el archivo indexado sin estado
 
 **Severidad:** LOW
-**Dónde:** `internal/ingest/ingest.go:284-286`
+**Estado:** ✅ **arreglado** — commit `fix(ingest): un error del manifiesto no deja puntos sin estado (BUG-10)`
+**Dónde:** `internal/ingest/ingest.go:311-321` (el `man.Put` del archivo)
 
 ### Qué se rompe
 
@@ -373,12 +374,41 @@ mitad.
 manifiesto a mitad de camino; el `Put` falla, el error se registra y el `prune` posterior también
 falla porque el manifiesto está cerrado.
 
+`TestAManifestPutErrorLeavesNoUntrackedPoints` (`ingest_pipeline_test.go`) verifica el estado del
+store: el manifiesto se cae justo después del upsert, así que el `Put` que viene después falla. El
+test comprueba que **el store quedó vacío** (los puntos que se escribieron se revirtieron) y que
+el manifiesto **no** dice que el archivo esté indexado.
+
 ### Qué se espera
 
 Ninguna corrección urgente. Si se quiere robustez: escribir el estado del manifiesto **antes**
 del upsert (con los chunks deseados) y borrarlo si el upsert falla. Así el manifiesto nunca
 declara algo que no está en el store. Es el mismo patrón que usa el prune
 (`DeleteByPayload` primero, `man.Delete` después).
+
+### El arreglo (aplicado)
+
+Se eligió la otra mitad de la alternativa: en vez de escribir el manifiesto antes, **se revierte
+el upsert cuando el manifiesto falla**. `rollbackUntracked` (el mismo helper de BUG-8) borra los
+puntos que se escribieron y que ninguna entrada del manifiesto conoce.
+
+Por qué esta y no la otra:
+
+- **Escribir el manifiesto antes rompe el orden que el módulo promete.** El README garantiza que
+  "el upsert va antes que el delete": si el embed falla, el archivo conserva sus puntos. Si el
+  manifiesto se escribiera primero y el upsert fallara, el manifiesto declararía chunks que
+  nunca llegaron al store — y el prune los borraría en la corrida siguiente como si fueran
+  basura, dejando el archivo sin nada. El fallo pasa de "queda de más" a "queda de menos".
+- **Revertir es local y no cambia el contrato.** `man.Put` sigue siendo la última operación del
+  archivo y el manifiesto sigue siendo la memoria del indexador entre corridas.
+
+Lo que cambia: un `Put` fallido ahora cuesta un `DeleteByIDs` extra y el archivo **no** queda
+indexado sin estado — la próxima corrida lo indexa desde cero, como si nunca hubiera pasado.
+
+Efecto colateral aceptado: si el rollback también falla (Qdrant caído mientras se guarda el
+manifiesto), el error se reporta con los dos: `put: ... (rollback: ...)`. El archivo puede
+quedar indexado sin estado, que es la situación que este bug arregla — pero ahora **se dice** en
+el error.
 
 ---
 
@@ -891,7 +921,7 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-7 | MEDIUM | `ingest.go:189-195` | ✅ arreglado: vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
 | BUG-8 | MEDIUM | `ingest.go:322-343` | ✅ arreglado: la corrida fallida dejaba puntos sin rastrear (el upsert a medias no se revertía) y el prune de una entrada vieja borraba por hash de contenido, llevándose los puntos del hermano con el mismo contenido |
 | BUG-9 | LOW | `ingest.go:89-91` | `resources.batch` no controla el lote de upsert: `argosctl index` manda un `64` hardcodeado |
-| BUG-10 | LOW | `ingest.go:284-286` | un `manifest.Put` fallido deja el archivo indexado sin estado (se recupera en la corrida siguiente) |
+| BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
 | BUG-11 | LOW | `ingest.go:116-120` | la corrida no es transaccional: el prune no sabe qué archivos fallaron |
 | **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
 | **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |

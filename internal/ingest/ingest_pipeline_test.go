@@ -36,6 +36,7 @@ type stubStore struct {
 	calls               []string
 	onDeleteByPayload   func()
 	onDeleteByIDs       func()
+	onUpsertWithWait    func()
 }
 
 func (s *stubStore) EnsureCollection(context.Context, string, int, string) (bool, error) {
@@ -62,7 +63,13 @@ func (s *stubStore) UpsertWithWait(ctx context.Context, c string, points []runti
 	if s.failUpsertAfter > 0 && s.upsertCalls > s.failUpsertAfter {
 		return errors.New("qdrant: write failed")
 	}
-	return s.fakeStore.UpsertWithWait(ctx, c, points, wait)
+	if err := s.fakeStore.UpsertWithWait(ctx, c, points, wait); err != nil {
+		return err
+	}
+	if s.onUpsertWithWait != nil {
+		s.onUpsertWithWait()
+	}
+	return nil
 }
 
 func (s *stubStore) DeleteByIDs(ctx context.Context, c string, ids []string) error {
@@ -367,6 +374,54 @@ func TestUpsertErrorIsRecordedPerFile(t *testing.T) {
 	}
 	if len(stats.Errors) != len(files) {
 		t.Fatalf("got %d errors, want %d: %v", len(stats.Errors), len(files), stats.Errors)
+	}
+}
+
+// BUG-10: un error del manifiesto deja los puntos del archivo sin estado.
+//
+// El upsert escribe los puntos y el manifiesto se guarda después. Si el
+// `Put` falla, los puntos quedan en el store y **ninguna entrada del
+// manifiesto los conoce**: el prune no los puede borrar nunca, así que el
+// contenido del archivo sobrevive al archivo.
+//
+// La corrida fallida tiene que dejar el store como estaba.
+func TestAManifestPutErrorLeavesNoUntrackedPoints(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.md"), []byte("# A\n\n"+strings.Repeat("Texto de la nota. ", 30)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "m.db")
+	man, err := manifest.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = man.Close() })
+
+	store := &stubStore{fakeStore: newFakeStore()}
+	// El manifiesto se cae justo después del upsert: el `Put` que viene
+	// después falla.
+	store.onUpsertWithWait = func() { _ = man.Close() }
+
+	stats, runErr := Run(context.Background(), walkOne(t, root, ".md"), parse.DefaultRegistry(),
+		splitter(), &fakeEmbedder{dim: 4}, store, man, Options{Collection: "c", Model: "m"})
+	if runErr == nil {
+		t.Fatal("expected the run to fail on the closed manifest")
+	}
+	if len(stats.Errors) == 0 {
+		t.Fatalf("expected the put failure to be recorded: %+v", stats)
+	}
+	if len(store.points) != 0 {
+		t.Fatalf("the failed put left %d points in the store: %+v", len(store.points), store.points)
+	}
+
+	// Y el manifiesto no dice que el archivo está indexado.
+	man2, err := manifest.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer man2.Close()
+	if _, known, err := man2.Get("a.md"); err != nil || known {
+		t.Fatalf("the manifest claims the file is indexed: known=%v err=%v", known, err)
 	}
 }
 
