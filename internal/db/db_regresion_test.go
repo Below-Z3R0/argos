@@ -96,9 +96,10 @@ func TestOrphanDirectoryBlocksTheNameAndCannotBeRemoved(t *testing.T) {
 
 // --- List() salta los symlinks, Get() y Remove() no --------------------------
 
-// List() usa e.IsDir(), que para un symlink es false: una base enlazada no
-// aparece en db list. Pero Get() sí la sigue.
-func TestListSkipsSymlinkedBaseButGetFindsIt(t *testing.T) {
+// List() y Get() coinciden: una base enlazada aparece en db list y se puede
+// leer. Antes List() la saltaba (e.IsDir() es false para un symlink) y la
+// base quedaba invisible.
+func TestListShowsTheSymlinkedBaseAndGetFindsIt(t *testing.T) {
 	tmp := t.TempDir()
 	real := filepath.Join(tmp, "real")
 	if err := os.MkdirAll(real, 0o755); err != nil {
@@ -120,17 +121,21 @@ func TestListSkipsSymlinkedBaseButGetFindsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 0 {
-		t.Fatalf("List returned %d bases, want 0", len(list))
+	if len(list) != 1 {
+		t.Fatalf("List returned %d bases, want 1: %+v", len(list), list)
+	}
+	if list[0].Name != "enlace" {
+		t.Fatalf("name %q", list[0].Name)
 	}
 	if _, err := m.Get("enlace"); err != nil {
 		t.Fatalf("Get on the symlinked base: %v", err)
 	}
 }
 
-// Remove borra el symlink, no el directorio real que apunta: la base de
-// verdad queda en disco con su meta.json.
-func TestRemoveDeletesTheSymlinkNotTheTarget(t *testing.T) {
+// Remove borra la base enlazada entera: el directorio real que apunta y el
+// enlace. Si solo se borrara el enlace, el meta.json real quedaría en disco
+// apuntando a una colección que el llamador ya borró.
+func TestRemoveDeletesTheSymlinkedBaseAndItsTarget(t *testing.T) {
 	tmp := t.TempDir()
 	real := filepath.Join(tmp, "real")
 	if err := os.MkdirAll(real, 0o755); err != nil {
@@ -154,8 +159,8 @@ func TestRemoveDeletesTheSymlinkNotTheTarget(t *testing.T) {
 	if _, err := os.Lstat(link); !os.IsNotExist(err) {
 		t.Fatalf("the symlink is still there: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(real, "meta.json")); err != nil {
-		t.Fatalf("the real base was deleted too: %v", err)
+	if _, err := os.Stat(filepath.Join(real, "meta.json")); !os.IsNotExist(err) {
+		t.Fatalf("the real base survived the removal: %v", err)
 	}
 }
 
