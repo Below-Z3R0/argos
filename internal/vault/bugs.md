@@ -763,6 +763,9 @@ produzca).
 
 ## Revisión 2026-11-19 — resumen
 
+> Los hallazgos de esta revisión ya tienen estado final: los que estaban abiertos en la tanda
+> MED/LOW están resueltos en la tabla de abajo. Este resumen es el registro de la revisión.
+
 | Severidad | Cantidad | Hallazgos |
 |---|---|---|
 | CRITICAL | 0 | — |
