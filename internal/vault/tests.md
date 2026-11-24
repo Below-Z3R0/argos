@@ -21,6 +21,10 @@ go vet ./internal/vault/... && gofmt -l internal/vault/    # sin salida
 |---|---|---|
 | `vault_test.go` | El test original, preexistente | 6 |
 | `vault_contract_test.go` | El contrato del módulo: recorrido, filtros, symlinks, permisos, `Hash` | 28 |
+| `vault_partial_test.go` | El recorrido parcial: lo que no se pudo leer | 3 |
+| `vault_root_test.go` | La raíz ilegible | 2 |
+| `vault_stat_test.go` | El error del `d.Info()` | 1 |
+| `vault_med2_*.go` (8 archivos) | La tanda MED/LOW: cada archivo es una entrada de `bugs.md` | 12 |
 
 El archivo nuevo se llama `contract` por la misma razón que en `internal/store/qdrant`: los tests
 preexistentes probaban **resultados** ("con estos filtros salen estos archivos"), los nuevos
@@ -95,6 +99,31 @@ corren todos.
 | `TestHashDependsOnContentOnly` | Mismo contenido en rutas distintas → mismo hash; cambiar el **mtime** no cambia el hash; cambiar el contenido sí. Fija qué entra y qué no en el hash |
 | `TestHashMissingFileReturnsError` | Archivo inexistente → error y hash vacío |
 | `TestHashOnADirectoryReturnsError` | Un directorio → error (se puede abrir, pero no se puede leer como stream) |
+
+## `vault_med2_*.go` — la tanda MED/LOW
+
+Cada archivo es **una entrada** de `bugs.md`, y su test documenta el bug: la aserción está
+**invertida** (falla antes del arreglo, pasa después). Ninguno borra un test anterior: el de
+`TestSummarizeGroupsByExt` teve su aserción invertida, porque fijaba la clave `""`.
+
+| Archivo | Test | Qué fija |
+|---|---|---|
+| `vault_med2_test.go` | `TestWalkReturnsAbsolutePathsWithARelativeRoot` | Con una raíz relativa, `File.Path` es **absoluta** y apunta al archivo |
+| `vault_med2_symlink_test.go` | `TestFilePathStaysUnderTheConfiguredRootWhenTheRootIsASymlink` | Con la raíz symlink, `File.Path` queda bajo la raíz **configurada**, no la resuelta, y `Rel` sigue siendo `a.md` |
+| `vault_med2_excludedirs_test.go` | `TestExcludeDirsAcceptsARootAnchoredPathPattern` | `"/build"` saltea solo el `build` de la raíz; `"build"` sigue matcheando a cualquier profundidad |
+| `vault_med2_error_test.go` | `TestTheWalkErrorIsWrappedLikeTheRootError` | El error del recorrido sale con el prefijo `vault: ` como el de la raíz, y conserva la causa (`errors.Is`) |
+| `vault_med2_summarize_test.go` | `TestSummarizeLabelsTheFilesWithoutExtension` | Los archivos sin extensión van bajo `ExtNone`, y la clave `""` no se usa |
+| `vault_med2_hash_test.go` | `TestHashRejectsWhatIsNotARegularFile` | Un directorio o un device no se hashean: error "not a regular file" |
+| | `TestHashFailsWhenTheFileChangesWhileItIsRead` | Un archivo que cambió mientras lo leía es un error, no un hash de un estado partido |
+| | `TestHashSucceedsWhenTheFileDoesNotChange` | El caso normal: sin error |
+| `vault_med2_hash_error_test.go` | `TestHashFailsWhenTheFileCannotBeOpened` | Si el archivo desaparece entre el stat y el open, el error llega al caller y el hash queda vacío |
+| | `TestHashFailsWhenTheFinalStatFails` | Si el stat posterior al read falla, también es un error |
+| `vault_med2_root_test.go` | `TestWalkFailsWhenTheRootSymlinkCannotBeResolved` | Una raíz symlink que no se puede resolver es un **error explícito**, no cero archivos sin error |
+| | `TestWalkSurvivesAFailedResolutionOfAPlainRoot` | Una raíz que no es symlink se recorre igual si la resolución falla |
+
+**Seams.** Tres pasos del código se aíslan con variables de paquete para que los tests sean
+deterministas: `walkDir` (el recorrido), `statFile` (el stat de `Hash`) y `evalSymlinks` (la
+resolución de la raíz). Los tres son `var` internas, no cambian la API pública.
 
 ## `vault_stat_test.go` — el error del `stat`
 

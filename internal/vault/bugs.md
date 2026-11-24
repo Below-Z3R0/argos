@@ -104,6 +104,17 @@ aviso.
 **Qué falta:** documentarlo (ya está en el README), o admitir un patrón de ruta
 (`/build` vs `build`).
 
+**Estado:** ✅ **arreglado** — `ExcludeDirs` admite las dos formas:
+
+| Entrada | Qué saltea |
+|---|---|
+| `"build"` | el **nombre base** `build`, a cualquier profundidad (comportamiento viejo, intacto) |
+| `"/build"` | solo el `build` **de la raíz**, por ruta relativa a la raíz |
+
+El default no cambia (ninguna de sus entradas tiene `/`). Cubierto por
+`TestExcludeDirsAcceptsARootAnchoredPathPattern` (el test documentaba el bug: la aserción está
+invertida).
+
 ---
 
 ## MEDIUM — Un directorio oculto no está excluido salvo que esté en la lista
@@ -122,6 +133,32 @@ completo, incluyendo basura de sincronización.
 **Qué falta:** o una regla "los ocultos no se indexan" (y entonces `.notas.md` tampoco entra), o
 una lista explícita y completa. Hoy es "casi todos los ocultos entran, menos cuatro".
 
+**Estado:** 📌 **propuesta** — no se arregla acá: las dos salidas cambian **qué entra al índice**,
+y esa decisión no es del paquete `vault`.
+
+**Por qué no se arregla:** las dos opciones tienen consecuencias que `vault` no puede decidir solo:
+
+| Opción | Qué cambia | Qué cuesta |
+|---|---|---|
+| Regla "los ocultos no se indexan" | `.cache/`, `.config/`, `.venv2/` dejan de entrar, **y `.notas.md` también** | Rompe el test de contrato `TestWalkIncludesHiddenFiles` (que hoy exige que `.notas.md` entre) y cambia el corpus de quien ya indexó |
+| Lista explícita y completa | La lista de `ExcludeDirs` crece | Es una lista sin fin (`.space`, `.stfolder`, `.sync`, `.venv2`, …): no hay "completa" |
+
+**La opción, escrita:** agregar `Options.ExcludeHidden bool` (default `false`, para no cambiar el
+comportamiento de nadie) con dos variantes documentadas:
+
+- `ExcludeHidden: true` → se saltea **todo** directorio cuyo nombre empieza con `.`, a cualquier
+  profundidad. Los archivos ocultos (`.notas.md`) siguen entrando: son documentos, no directorios.
+- `ExcludeHiddenDirs: [...]` → una lista explícita de directorios ocultos que el usuario quiera
+  excluir sin nombrar de a uno.
+
+Eso deja la decisión en `config` (`internal/config/config.go:85`, junto a `exclude_dirs`), que es
+donde ya viven los filtros del proyecto, y no en el default de un paquete. **No se implementa en
+esta tanda:** tocar `internal/config` y `cmd/argosctl` es otro módulo, y el encargo excluye
+tocarlos.
+
+**Nota:** mientras tanto el comportamiento es el documentado (README, sección "Qué NO se ignora")
+y está cubierto por `TestWalkDefaultDoesNotExcludeArbitraryHiddenDirs`.
+
 ---
 
 ## MEDIUM — `.gitignore` no se sigue, y no hay forma de pedirlo
@@ -139,6 +176,27 @@ como excluidos. En un vault con `.gitignore` usado para excluir notas privadas o
 
 **Qué falta:** si se quiere, una capa explícita de `.gitignore` con su propia suite de tests. Si
 no, al menos una línea en el doc comment de `Walk` que diga que no se sigue.
+
+**Estado:** ⛔ **aceptado** — no se sigue el `.gitignore`, y ahora la decisión está escrita donde
+se lee: el doc comment de `Walk` dice que el recorrido **no** sigue el `.gitignore` (además del
+README, sección "Qué NO se ignora"). Eso cierra la mitad del hallazgo ("no está escrita como
+decisión en el código").
+
+**Motivo técnico:** el vault no es un checkout de git —es un corpus personal, y `git init` no es
+un requisito— y un archivo ignorado por git puede ser justo el documento que se quiere indexar.
+Las reglas de `.gitignore` son un lenguaje entero (negación con `!`, globs `**`, patrones
+anclados, directorios-only, un `.gitignore` por directorio): seguirlas a medias es peor que no
+seguirlas.
+
+**Qué se pierde:** quien espera semántica de gitignore —excluir borradores o notas privadas
+marcados en el `.gitignore`— tiene que traducirlo a mano a `ExcludeDirs`/`Exclude`, y las reglas
+que no se traducen (negación, globs) no tienen equivalente en las opciones actuales. El README lo
+dice para que no sea sorpresa.
+
+**La parte "no hay forma de pedirlo" queda como propuesta dentro de esta entrada:** un
+`Options.FollowGitignore` con su propio matcher es un módulo nuevo (patrones, negación,
+`.gitignore` por directorio) y otra suite de tests. No entra en un arreglo de MED/LOW, y tocarlo
+sin su suite deja la regla a medias.
 
 ---
 
@@ -165,6 +223,24 @@ inconsistentes.
 **Qué falta:** hashear el archivo y devolver su tamaño en la misma pasada, o al menos hashear
 desde el `File` que ya se leyó.
 
+**Estado:** ✅ **arreglado (la parte que no cambia la firma)** — `Hash` ahora **verifica antes de
+leer** (la ruta tiene que ser un archivo regular: un directorio, un device o un fifo no
+describen ningún contenido, y abrir un fifo se queda bloqueado para siempre) y **verifica después
+de leer** (si el archivo cambió mientras se leía —tamaño o mtime— el hash no describe nada real,
+así que es un error y no un hash de un estado partido). Cubierto por
+`TestHashRejectsWhatIsNotARegularFile`, `TestHashFailsWhenTheFileChangesWhileItIsRead` y
+`TestHashSucceedsWhenTheFileDoesNotChange`.
+
+**Lo que queda como PROPUESTA:** que `Hash` devuelva el tamaño que leyó, para que el manifest
+guarde `Hash` y `Size` de la **misma** pasada. Eso cambia la firma pública de `Hash` —
+`Hash(path string) (string, error)` → `Hash(path string) (hash string, size int64, err error)`— y
+por lo tanto toca `internal/ingest/ingest.go:178` y el contrato del manifest. No se hace acá.
+
+**Nota de contrato:** `Hash` ahora devuelve error en dos casos que antes pasaban: una ruta que no
+es un archivo regular, y un archivo que cambió mientras se leía. Los callers que dependían de que
+`Hash` nunca fallara (o que tolerate un hash de un estado partido) tienen que revisar eso. Hoy el
+único caller es `internal/ingest/ingest.go:178`, que ya trata el error como error.
+
 ---
 
 ## LOW — El error de la raíz y el error del recorrido no se envuelven igual
@@ -174,6 +250,11 @@ desde el `File` que ya se leyó.
 La raíz inexistente devuelve `vault: <error de os.Stat>`. El error del recorrido sale crudo, sin
 el prefijo `vault: `. Un caller que filtre por prefijo para distinguir "error de vault" de "error
 de otro lado" se rompe con el segundo.
+
+**Estado:** ✅ **arreglado** — el error del recorrido sale con el mismo `fmt.Errorf("vault: %w", err)`
+que el de la raíz, y conserva la causa (`errors.Is` sigue funcionando). Cubierto por
+`TestTheWalkErrorIsWrappedLikeTheRootError` (el test documentaba el bug: la aserción está
+invertida).
 
 **Por qué importa:** es cosmético, pero los errores sin contexto son los que más cuesta
 diagnosticar en un log de indexado.
@@ -196,6 +277,37 @@ borra el índice.
 **Qué falta:** un error explícito cuando el recorrido no encontró nada pero el directorio tenía
 contenido, o al menos un warning.
 
+**Estado:** 📌 **propuesta** — `vault` no puede distinguir los dos casos por sí solo, y la
+diferencia que importa no es "la lista está vacía" sino **"la lista vacía no es el corpus"**.
+
+**Por qué no se arregla acá:** para decir "el filtro no matchea nada" hay que contar **qué se
+excluyó**, y hoy la exclusión no deja rastro: `WalkChecked` cuenta los archivos que **entran**
+(`WalkResult.Files`) y los que **no se pudieron leer** (`WalkResult.Skipped`), pero no los que
+el filtro tiró. Sumarlos exige un campo nuevo en `WalkResult` —un contrato público— o una
+estadística nueva en `Walk`. Y el aviso que importa lo tiene que dar **quien llama**, no el
+paquete: `argosctl index` es el que sabe si `--include` vino de un flag o del config, y el que
+tiene que decidir si aborta o avisa.
+
+**Lo que sí está resuelto hoy, y es la parte que podía perder datos:** el `prune` de `ingest` ya
+no corre cuando la lista no es el corpus completo. Por dos caminos, ambos ya en el código:
+
+- `ingest.Options.Partial` (`internal/ingest/ingest.go:54`): lo declara quien llama.
+- `WalkResult.Partial()` (`vault.go:98`): lo declara el recorrido, cuando quedó algo sin leer.
+
+Y `cmd/argosctl` marca `partial = true` cuando el walk fue parcial
+(`cmd/argosctl/main.go:1356`). Con eso, **un typo en `--include` ya no borra el índice**: es el
+escenario que el hallazgo describe como "borra el índice", y ya no ocurre por ese camino.
+
+**La opción, escrita:** agregar a `WalkResult` un contador de lo que el filtro descartó
+(`WalkResult.Filtered int`, o `WalkResult.Matched bool` + el total de candidatos vistos), y que
+`cmd/argosctl` avise por stderr cuando `len(Files) == 0 && Filtered > 0`: "el filtro no matchea
+nada". Es un cambio de contrato público de `WalkResult` **más** un cambio en `cmd/argosctl`: dos
+módulos. Por eso es propuesta y no un arreglo.
+
+**Qué se pierde mientras tanto:** `argosctl index` con un filtro equivocado imprime un resumen de
+0 archivos sin decir por qué. El daño (borrar el índice) ya no ocurre; lo que falta es el
+diagnóstico.
+
 ---
 
 ## LOW — `Summarize` no distingue "extensión vacía" de "sin extensión"
@@ -206,6 +318,18 @@ contenido, o al menos un warning.
 En el resumen de `argosctl` eso aparece como una fila con tipo vacío.
 
 **Qué falta:** una etiqueta explícita para "sin extensión".
+
+**Estado:** ✅ **arreglado** — `Summarize` agrupa los archivos sin extensión bajo la constante
+exportada `ExtNone` (`"(sin extensión)"`), así que el resumen del CLI muestra una fila con tipo
+explícito en vez de una celda vacía. La clave `""` ya no se usa. El test de contrato que fijaba
+el comportamiento defectuoso (`TestSummarizeGroupsByExt`) teve su aserción **invertida**: ahora
+exige la etiqueta y que la clave vacía no exista. Cubierto por
+`TestSummarizeLabelsTheFilesWithoutExtension`.
+
+**Nota de contrato:** la firma de `Summarize` no cambió, pero **la clave de `ByExt` para los
+archivos sin extensión sí** (de `""` a `ExtNone`). Los callers que leían `ByExt[""]` tienen que
+usar `ByExt[vault.ExtNone]`. Hoy el único caller es `cmd/argosctl`, que itera el mapa entero: no
+toca la clave `""`.
 
 ---
 
@@ -402,7 +526,7 @@ terminó sin archivos y hay algo que no pudo leer. Antes, con el directorio en `
 
 **Archivo:** `vault.go:198` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46`
 **Impacto en:** `internal/ingest/ingest.go:163`
-**Estado:** verificado de punta a punta
+**Verificado:** de punta a punta
 
 `Walk` trunca el mtime a segundos enteros. El fast-path de `ingest` compara mtime y tamaño contra
 el manifest:
@@ -445,13 +569,46 @@ cambió".
 validando el hash cuando el mtime no pasó de largo. Los dos son cambios en otro módulo; la
 decisión de la granularidad es de acá.
 
+**Estado:** 📌 **propuesta** — el arreglo completo toca **otro módulo** (`internal/ingest`), que
+esta tanda no puede tocar. La parte que sí es de `vault` se puede dejar lista.
+
+**Lo que ya se sabe del otro lado:** el fast-path de `ingest`
+(`internal/ingest/ingest.go:175`) compara `prev.MTime == file.MTime && prev.Size == file.Size`.
+Con el mtime truncado a segundos, dos cambios dentro del mismo segundo son indistinguibles y el
+archivo se saltea. El bug **no está en `vault`**: `vault` entrega un mtime de un segundo y
+`ingest` lo compara con uno de un segundo. Arreglar solo un lado no arregla nada.
+
+**La opción, escrita** (dos alternativas, ambas fuera del alcance de esta tanda):
+
+1. **`File.MTime` en nanosegundos** (`info.ModTime().UnixNano()`). Es el arreglo de una línea en
+   `vault.go:198`, pero cambia el **significado de un campo público** (`File.MTime` está
+   documentado como "unix seconds" en `vault.go:46` y en el README) y el formato del manifest
+   (`manifest.FileState.MTime`, `internal/manifest/manifest.go:36`), que hoy guarda segundos. Un
+   manifest viejo con segundos y uno nuevo con nanosegundos no son comparables: hay que migrar
+   o versionar. **Rompe el contrato público de `File`**: es una propuesta, no un parche.
+2. **El mtime se queda en segundos y `ingest` valida el hash** cuando el mtime es demasiado
+   reciente (los últimos N segundos) o cuando el tamaño no cambió pero el mtime sí. Es la opción
+   más chica y la que menos contrato toca, pero vive entera en `internal/ingest`.
+
+**Lo que se pierde mientras tanto:** el índice puede servir el texto viejo de un documento
+editado en el sitio, con el mismo tamaño, dentro del mismo segundo de la corrida. Es la
+respuesta incorrecta, no un crash: el run reporta `skipped=1` y ningún error.
+
+**Por qué no se hace acá:** las dos opciones tocan `internal/manifest` o `internal/ingest`, y el
+encargo dice que si un arreglo obliga a tocar otro paquete, es PROPUESTA.
+
 ---
 
 ## MEDIUM — Con la raíz symlink, `File.Path` queda bajo la raíz **resuelta**, no la configurada: el filtro por path deja de matchear
 
 **Archivo:** `vault.go:141-143`
 **Impacto en:** `cmd/argosctl/main.go:1672-1685` (`filterByPath`)
-**Estado:** verificado
+**Estado:** ✅ **arreglado** — la raíz resuelta se usa solo para **recorrer**; las rutas que salen
+del paquete se expresan bajo la raíz que el llamador configuró (`underRoot`). `File.Path` vuelve a
+empezar por la ruta configurada, así que `filterByPath` vuelve a matchear. `Rel` sigue siendo
+relativo a la raíz resuelta (mismo `Rel` caminando el link o el directorio real: el manifest no se
+rompe). Cubierto por `TestFilePathStaysUnderTheConfiguredRootWhenTheRootIsASymlink` (el test
+documentaba el bug: la aserción está invertida).
 
 El fix `9447283` resuelve la raíz antes de recorrer:
 
@@ -498,7 +655,10 @@ recorrer, o `filterByPath` resuelve el target antes de comparar.
 
 **Archivo:** `vault.go:42` (`Path string // absolute`), `vault.go:130-137` (no se llama a` (`Path string // absolute`), `vault.go:130-137` (no se llama a
 `filepath.Abs`)
-**Estado:** verificado
+**Estado:** ✅ **arreglado** — `WalkChecked` hace `filepath.Abs(root)` antes de validar la raíz,
+así que `File.Path` es absoluta aunque la raíz sea relativa. Cubierto por
+`TestWalkReturnsAbsolutePathsWithARelativeRoot` (el test documentaba el bug: la aserción está
+invertida).
 
 El contrato dice `Path` absoluta y el test de contrato lo exige:
 
@@ -539,7 +699,11 @@ YAML pueden ser relativos.
 
 **Archivo:** `vault.go:71-79` (`dirSet`: solo `TrimSpace`) vs `vault.go:61-69` (`normalizeList`:
 también `ToLower`)
-**Estado:** verificado
+**Estado:** ✅ **arreglado** — `dirSet` normaliza con `ToLower` como `normalizeList`, y la
+comparación del nombre del directorio también baja a minúsculas. `ExcludeDirs: ["node_modules"]`
+saltea `Node_Modules`, `VENV` y `.Venv`. Cubierto por
+`TestExcludeDirsMatchesTheBaseNameIgnoringCase` (el test documentaba el bug: la aserción está
+invertida).
 
 Las extensiones se normalizan a minúsculas; los nombres de directorio no. Verificado:
 
@@ -584,9 +748,23 @@ caso, el fallback es silencioso y reproduce el HIGH histórico.
 **Qué falta:** si `EvalSymlinks` falla, devolver el error en vez de seguir con la raíz sin
 resolver.
 
+**Estado:** ✅ **arreglado** — el fallback ya no es silencioso. Si la resolución de la raíz falla
+**y la raíz es un symlink**, `WalkChecked` devuelve un error explícito
+(`vault: cannot resolve the root symlink …`) en vez de recorrer un link sin resolver —que es
+justo el camino que devuelve cero archivos sin error. Si la raíz **no** es un symlink, la
+resolución puede fallar sin consequence: se recorre tal cual.
+
+Cubierto por `TestWalkFailsWhenTheRootSymlinkCannotBeResolved` y
+`TestWalkSurvivesAFailedResolutionOfAPlainRoot` (el caso real sigue siendo raro: por eso el
+test fuerza el fallo con un seam, `evalSymlinks`, en vez de esperar a que el filesystem lo
+produzca).
+
 ---
 
 ## Revisión 2026-11-19 — resumen
+
+> Los hallazgos de esta revisión ya tienen estado final: los que estaban abiertos en la tanda
+> MED/LOW están resueltos en la tabla de abajo. Este resumen es el registro de la revisión.
 
 | Severidad | Cantidad | Hallazgos |
 |---|---|---|
@@ -611,13 +789,57 @@ parcial. `Walk` sigue existiendo con su firma de siempre.
 | Severidad | Cantidad | ¿Bloquea el indexado? |
 |---|---|---|
 | CRITICAL | 0 | — |
-| HIGH | 2 | Ya no: los dos están arreglados (`36b96ac`, `c51e014`) |
+| HIGH | 2 | Ya no: los dos están arreglados (`36b96ac` y `c51e014`) |
 | MEDIUM | 3 | No, pero cada uno cambia qué se indexa |
 | LOW | 3 | No |
 
 **El HIGH de la raíz symlinkada fue el que había que mirar antes de indexar el vault completo**: es
 el único que puede borrar lo ya indexado sin error visible. Ya está arreglado (`9447283`), y ahora
 el caso hermano —un recorrido parcial— también lo está (`36b96ac`).
+
+
+---
+
+## Tanda MED/LOW — 2026-11-24 (rama `mod/vault-med2`)
+
+Las once entradas abiertas de la tanda MED/LOW. Cada una quedó **arreglada** (test que falla
+antes y pasa después, con el hash del commit), **aceptada** (con el motivo técnico y qué se
+pierde) o **propuesta** (con la opción escrita).
+
+| # | Severidad | Entrada | Estado | Commit |
+|---|---|---|---|---|
+| 1 | MEDIUM | `ExcludeDirs` saltea por nombre base, en cualquier profundidad | ✅ arreglado | `fc54311` |
+| 2 | MEDIUM | Un directorio oculto no está excluido salvo que esté en la lista | 📌 propuesta | `2c3191b` |
+| 3 | MEDIUM | `.gitignore` no se sigue, y no hay forma de pedirlo | ⛔ aceptado | `9d71c2e` |
+| 4 | MEDIUM | `Hash` lee el archivo entero sin verificar nada antes | ✅ arreglado (+ propuesta) | `08870f2` |
+| 5 | MEDIUM | `File.MTime` tiene granularidad de un segundo | 📌 propuesta | `72561cc` |
+| 6 | MEDIUM | Con la raíz symlink, `File.Path` queda bajo la raíz resuelta | ✅ arreglado | `db29bef` |
+| 7 | MEDIUM | `File.Path` no es absoluto cuando la raíz es relativa | ✅ arreglado | `5d803f4` |
+| 8 | LOW | El error de la raíz y el error del recorrido no se envuelven igual | ✅ arreglado | `b13f6dd` |
+| 9 | LOW | `Walk` no distingue "no hay archivos" de "el filtro no matchea nada" | 📌 propuesta | `1bfd282` |
+| 10 | LOW | `Summarize` no distingue "extensión vacía" de "sin extensión" | ✅ arreglado | `62d9aa0` |
+| 11 | LOW | `ExcludeDirs` matchea por nombre base con mayúsculas/minúsculas exactas | ✅ arreglado | `4ebb169` |
+
+Los hashes de las propuestas y del aceptado son los de los commits de documentación: cada
+entrada tiene su commit.
+
+**Ocho arreglos** (siete de las once entradas + la sospecha del `EvalSymlinks`) no cambian ninguna
+firma pública: `Walk`, `WalkChecked`, `Hash` y `Summarize` mantienen su firma. Lo que sí cambió
+es el **comportamiento**, en cuatro puntos que los callers tienen que conocer:
+
+1. `File.Path` es **siempre** absoluta y está bajo la raíz **configurada** (`~/Vault/a.md`, no
+   `/mnt/datos/a.md`). El filtro por path del CLI (`filterByPath`) vuelve a matchear.
+2. `Hash` **falla** si la ruta no es un archivo regular, o si el archivo cambió mientras lo leía.
+3. `Summarize` agrupa los archivos sin extensión bajo `ExtNone` (`"(sin extensión)"`), no bajo la
+   clave `""`.
+4. `ExcludeDirs` acepta un patrón anclado a la raíz (`"/build"`) además del nombre base
+   (`"build"`), y el match de nombres ignora mayúsculas.
+
+**Las cuatro propuestas** (#2, #4 parcial, #5, #9) quedan escritas con su opción y su motivo en
+las secciones de arriba. **El aceptación** (#3) queda con su motivo técnico y con qué se pierde.
+
+Los ocho arreglos son: `4ebb169`, `5d803f4`, `db29bef`, `b13f6dd`, `62d9aa0`, `fc54311`,
+`08870f2` y `8689009`.
 
 *(Los dos HIGH de arriba están arreglados — `9447283` y `e0cee16`, más `36b96ac` y `c51e014` para
 los de la revisión del 2026-11-19.)*

@@ -17,9 +17,10 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 | `WalkChecked(root, opts) (WalkResult, error)` | Igual, pero **informa qué no pudo leer**: el que indexa necesita esa diferencia |
 | `WalkResult` | `Files []File` + `Skipped []Skip`; `Partial() bool` dice si el recorrido fue incompleto |
 | `Skip` | Una entrada que el recorrido no pudo leer: `Path` + `Err` |
-| `File` | Un candidato: path absoluto (si la raíz es absoluta), rel, ext, tamaño, mtime |
+| `File` | Un candidato: path absoluto (siempre), rel, ext, tamaño, mtime |
 | `NormalizeExt(ext) string` | `"md"`, `".MD"`, `" .Pdf "` → `".md"`, `".pdf"`, `""` |
 | `Summarize(files) Summary` | Agrupa por extensión: cantidad y bytes |
+| `ExtNone` | La clave de `Summary.ByExt` para los archivos sin extensión: `"(sin extensión)"` |
 | `Hash(path) (string, error)` | sha256 del contenido, hex |
 
 `Options`:
@@ -28,7 +29,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 |---|---|---|
 | `Include` | Extensiones a conservar (`".md"`, `"pdf"`). **Vacío significa todas** | `[".md"]` |
 | `Exclude` | Extensiones a quitar del conjunto incluido | vacío |
-| `ExcludeDirs` | Directorios a saltear por **nombre base**, a cualquier profundidad | `[".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"]` |
+| `ExcludeDirs` | Directorios a saltear por **nombre base**, a cualquier profundidad, **sin distinguir mayúsculas**. Una entrada que empieza con `/` es un patrón anclado a la raíz | `[".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"]` |
 | `MaxSize` | Saltea archivos mayores a N bytes. `0` = sin límite | `0` |
 
 ## El filtro de extensiones
@@ -63,7 +64,9 @@ Un archivo sin extensión (`README`) tiene ext `""`, así que **no entra** con e
 | `node_modules`, `venv` | Sí | idem, por nombre base |
 
 `ExcludeDirs` matchea el **nombre base**, no la ruta: `ExcludeDirs: ["build"]` saltea
-`/a/build/` y `/b/build/`. No hay forma de excluir "solo el `build` de la raíz".
+`/a/build/` y `/b/build/`. Para excluir solo el `build` de la raíz hay que anclar el patrón con
+`/`: `ExcludeDirs: ["/build"]` saltea `<root>/build` y nada más. Las dos formas conviven: un
+nombre sin `/` sigue matcheando a cualquier profundidad.
 
 El `.gitignore` no se sigue por decisión de diseño: el vault personal no es un checkout de git, y
 un archivo ignorado por git puede ser justo el documento que se quiere indexar. Cuando el filtro
@@ -93,8 +96,10 @@ elección de `WalkDir` es lo que hace que el bug de loop no exista.
 
 **Excepción:** la raíz. `Walk` la resuelve con `filepath.EvalSymlinks` antes de recorrer
 (`vault.go:141-143`), así que una raíz que es symlink a un directorio **sí** entra y sus archivos
-aparecen. El precio: `File.Path` es la ruta **resuelta**, no la configurada, y `Rel` es relativo
-a la raíz resuelta. Ver `bugs.md`.
+aparecen. La resolución es solo para **recorrer**: `File.Path` se expresa bajo la raíz
+**configurada** (`~/Vault/a.md`, no `/mnt/datos/a.md`), así que los filtros del llamador —que
+comparan contra la ruta configurada— siguen matcheando. `Rel` es relativo a la raíz resuelta: es
+el mismo caminando el link o el directorio real, y el manifest no se rompe. Ver `bugs.md`.
 
 ## Archivos que cambian durante el recorrido
 
@@ -144,6 +149,12 @@ manifest aunque el contenido sea idéntico.
 `hash.Hash`, así que la memoria usada es la del buffer de `io.Copy` (32 KB), no la del archivo.
 Un PDF de 200 MB no se carga entero en RAM.
 
+`Hash` **verifica**. Antes de leer: la ruta tiene que ser un archivo regular —un directorio, un
+device o un fifo no describen ningún contenido, y abrir un fifo se queda bloqueado para
+siempre—. Después de leer: si el archivo cambió mientras se leía (tamaño o mtime), el hash no
+describe ningún contenido real, así que es un **error**, no un hash de un estado partido. Los dos
+errores salen con el prefijo `vault: `.
+
 ## Errores
 
 | Situación | Resultado |
@@ -154,10 +165,15 @@ Un PDF de 200 MB no se carga entero en RAM.
 | Sin permiso para leer un archivo | Se saltea el archivo, sin aviso |
 | Un archivo desaparece durante el recorrido | Se saltea y queda en `Skipped` con `ENOENT`: no es un recorrido parcial (el archivo ya no está) |
 | Cualquier error a mitad del recorrido | La entrada se saltea, **queda en `Skipped`** y el recorrido sigue |
+| El recorrido entero falla | `vault: <error del recorrido>`, con la causa intacta (`errors.Is` funciona) |
+| La raíz es un symlink que no se puede resolver | `vault: cannot resolve the root symlink <ruta>: <error>` |
+| `Hash` sobre algo que no es un archivo regular | `vault: <ruta> is not a regular file` |
+| `Hash` sobre un archivo que cambió mientras lo leía | `vault: <ruta> changed while it was being hashed` |
 
-El wrap `"vault: %w"` existe en el `os.Stat` inicial y en el error que se devuelve cuando la
-corrida termina sin archivos. Los errores que no terminan la corrida **no se descartan**: quedan en
-`WalkResult.Skipped`, que es donde el indexer lee si el recorrido fue parcial. Ver `bugs.md`.
+El wrap `"vault: %w"` existe en el `os.Stat` inicial, en el error del recorrido y en el error que
+se devuelve cuando la corrida termina sin archivos. Los errores que no terminan la corrida **no se
+descartan**: quedan en `WalkResult.Skipped`, que es donde el indexer lee si el recorrido fue
+parcial. Ver `bugs.md`.
 
 ## Recorrido parcial: `WalkChecked`
 
@@ -193,7 +209,8 @@ dentro **sí** es un error). Para el indexador, `WalkChecked` es la entrada corr
    (`vault.go:141-143`), con las consecuencias en `bugs.md`.
 2. `Exclude` gana sobre `Include`.
 3. `Include` vacío = todas las extensiones. `DefaultOptions()` es el único default seguro.
-4. `ExcludeDirs` matchea por nombre base, a cualquier profundidad.
+4. `ExcludeDirs` matchea por nombre base, a cualquier profundidad, sin distinguir mayúsculas de
+   minúsculas (igual que las extensiones).
 5. `Hash` es sha256 hex del contenido puro. Cambiarlo reindexa todo.
 6. Un error en una rama no aborta el recorrido y **queda registrado** en `WalkResult.Skipped`: el
    llamador puede distinguir "el vault tiene N" de "el vault tiene N y algunos más que no vi".
