@@ -115,6 +115,27 @@ func TestFilePathLivesInsideArgosHome(t *testing.T) {
 	}
 }
 
+func TestFilePathRejectsARelativeArgosHome(t *testing.T) {
+	// BUG-10: a relative ARGOS_HOME used to produce a config path relative
+	// to the working directory: the same value meant two different files
+	// depending on where the binary was run.
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_HOME", "relative/path")
+	if _, err := FilePath(); err == nil {
+		t.Fatal("FilePath must fail when ARGOS_HOME is relative")
+	}
+}
+
+func TestHomeIsEmptyWithARelativeArgosHome(t *testing.T) {
+	// BUG-10: Home() hands out the state root. A relative one is not a
+	// usable root: every path built from it depends on the cwd.
+	clearConfigEnv(t)
+	t.Setenv("ARGOS_HOME", "relative/path")
+	if got := Home(); got != "" {
+		t.Fatalf("Home() = %q, want empty", got)
+	}
+}
+
 func TestFilePathFailsWithoutHome(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("HOME", "")
