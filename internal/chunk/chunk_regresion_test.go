@@ -69,9 +69,10 @@ func TestOverlapNeverPushesTheChunkOverMaxTokensWithProdDefaults(t *testing.T) {
 	}
 }
 
-// B-12: mergeShort concatena con "\n\n" pero compara la suma de dos conteos
-// separados: el chunk fusionado excede MaxTokens y lleva DOS encabezados.
-func TestCharacterization_MergedChunkExceedsMaxTokens(t *testing.T) {
+// B-12: el chunk fusionado se mide contra el conteo real del texto
+// concatenado y lleva UN solo encabezado: el del camino comun de las dos
+// secciones. Antes excedia MaxTokens y traia dos encabezados.
+func TestMergedChunkFitsTheBudgetWithASingleHeader(t *testing.T) {
 	runes := func(t string) int { return len([]rune(t)) }
 	body := strings.Repeat("x", 47) // + "A\n\n" = 50 runas
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
@@ -83,15 +84,11 @@ func TestCharacterization_MergedChunkExceedsMaxTokens(t *testing.T) {
 	if len(chunks) != 1 {
 		t.Fatalf("expected one merged chunk, got %d", len(chunks))
 	}
-	if chunks[0].Tokens <= 100 {
-		t.Fatalf("expected the merged chunk to exceed MaxTokens, got %d tokens",
-			chunks[0].Tokens)
+	if chunks[0].Tokens > 100 {
+		t.Fatalf("the merged chunk has %d tokens, MaxTokens is 100", chunks[0].Tokens)
 	}
-	if chunks[0].Tokens != 102 {
-		t.Fatalf("tokens = %d, want 102", chunks[0].Tokens)
-	}
-	if n := strings.Count(chunks[0].Text, "A\n\n"); n != 2 {
-		t.Fatalf("headers in the merged text = %d, want 2", n)
+	if n := strings.Count(chunks[0].Text, "A\n\n"); n != 1 {
+		t.Fatalf("headers in the merged text = %d, want 1: %q", n, chunks[0].Text)
 	}
 }
 
