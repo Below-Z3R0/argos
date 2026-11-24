@@ -355,6 +355,16 @@ cambia la cabeza de score.
 
 ## BUG-6 — `specialIDs` parsea el tokenizer entero para leer dos ids
 
+**Estado:** ✅ **arreglado** — `fix(rerank): el tokenizador se escanea sin materializar el
+vocabulario`. `specialIDs` ahora recorre el archivo con un decoder de streaming:
+los `added_tokens` se leen primero y el vocabulario se camina **solo hasta
+encontrar los dos markers**, que en el tokenizer real están en los índices 0 y
+2. Sobre el tokenizer real de `bge-reranker-v2-m3-int8` (16 MB): **982 µs y
+1.3 MiB** de asignaciones, contra los 320 ms y 135 MiB que documentaba esta
+misma entrada. Los ids siguen siendo los mismos (`[0 2]`). Cubierto por
+`TestSpecialIDsOnALargeTokenizer` y
+`TestSpecialIDsDoesNotMaterializeTheVocabulary`.
+
 **Severidad:** LOW
 **Archivo:** `internal/rerank/rerank.go:309-372`
 
@@ -376,10 +386,21 @@ consulta (que es lo que pasa con el modelo no cacheado), son 135 MiB de
 basura por carga. No es un bug de correctitud —el resultado es correcto—,
 es un costo que se paga en el camino caliente.
 
-**Arreglo:** buscar `<s>` y `</s>` con un scanner sobre el JSON en vez de
-materializar el vocabulario entero, o leerlos del tokenizer ya cargado (la
-libreria de Rust sabe los ids: `tokenizers.VocabSize` y los ids de los
-added tokens).
+**Arreglo:** recorrer el archivo con `json.Decoder` en modo streaming:
+
+- los `added_tokens` se leen primero (son una lista corta);
+- el `vocab` se camina entrada por entrada y el recorrido **termina en
+  cuanto aparecen los dos markers**: en el tokenizer real son los índices 0 y
+  2, así que de 250002 entradas se leen tres;
+- el resto del archivo (el `normalizer` con su charmap de varios megabytes,
+  el `pre_tokenizer`, el `decoder`) se salta token por token, sin
+  materializarlo;
+- la precedencia no cambia: **el vocabulario gana sobre los added tokens**,
+  como antes.
+
+La librería de Rust que carga el tokenizer no expone los ids de los tokens
+added (`tokenizers.Tokenizer` solo ofrece `VocabSize`, `Encode` y `Decode`),
+así que el escaneo del JSON es la vía.
 
 ---
 
