@@ -40,6 +40,14 @@ excepción, y sólo porque su default es un valor *detectado* y no una constante
 `--no-compose`" de "el directorio no existe" y avise en vez de tragarse el `ErrNotExist`
 (`cmd/argosctl/main.go:211`).
 
+**Pendiente en las máquinas que ya tienen un `config.yaml`.** El archivo gana sobre el
+default, así que un `paths.compose:` guardado con el valor viejo sigue apuntando a la
+ruta que no existe: el default nuevo no lo corrige, hay que corregir el archivo. En esta
+máquina, `~/Services/argos/config.yaml` tiene `compose: ~/Documents/Github/argos` (el
+valor roto de antes). Se arregla con `argosctl config set paths.compose
+~/Documents/Github/Argos/argos` o borrando la clave: con la clave ausente, el default
+detectado manda.
+
 ```go
 return filepath.Join(home, "Documents", "Github", "argos")
 ```
