@@ -498,7 +498,10 @@ recorrer, o `filterByPath` resuelve el target antes de comparar.
 
 **Archivo:** `vault.go:42` (`Path string // absolute`), `vault.go:130-137` (no se llama a` (`Path string // absolute`), `vault.go:130-137` (no se llama a
 `filepath.Abs`)
-**Estado:** verificado
+**Estado:** ✅ **arreglado** — `WalkChecked` hace `filepath.Abs(root)` antes de validar la raíz,
+así que `File.Path` es absoluta aunque la raíz sea relativa. Cubierto por
+`TestWalkReturnsAbsolutePathsWithARelativeRoot` (el test documentaba el bug: la aserción está
+invertida).
 
 El contrato dice `Path` absoluta y el test de contrato lo exige:
 

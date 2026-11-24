@@ -132,6 +132,14 @@ func (r WalkResult) firstError() error {
 // the result: the caller has to be able to tell a complete corpus from a
 // partial one, because it prunes the index against this list.
 func WalkChecked(root string, opts Options) (WalkResult, error) {
+	// `File.Path` promises to be absolute, so the root is made absolute
+	// before anything else: with a relative root the paths came out relative
+	// and the CLI's path filter (which compares against an absolute path)
+	// matched nothing.
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return WalkResult{}, fmt.Errorf("vault: %w", err)
+	}
 	st, err := os.Stat(root)
 	if err != nil {
 		return WalkResult{}, fmt.Errorf("vault: %w", err)
