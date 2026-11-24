@@ -54,7 +54,9 @@ func validName(name string) bool {
 // Get reads one base.
 func (m *Manager) Get(name string) (Meta, error) {
 	if !validName(name) {
-		return Meta{}, fmt.Errorf("db: invalid name %q", name)
+		// A name that is not a directory name cannot be a base: the caller
+		// sees "not found", not a broken request.
+		return Meta{}, fmt.Errorf("db: invalid name %q: %w", name, fs.ErrNotExist)
 	}
 	data, err := os.ReadFile(filepath.Join(m.Dir(name), "meta.json"))
 	if err != nil {
