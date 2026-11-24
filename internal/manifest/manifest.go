@@ -109,6 +109,12 @@ func (m *Manifest) Get(rel string) (FileState, bool, error) {
 			damaged = true
 			return nil
 		}
+		if !describesFile(st) {
+			// El valor decodifica pero no describe ningun archivo: es dato
+			// danado, no un registro sano (BUG-10).
+			damaged = true
+			return nil
+		}
 		found = true
 		return nil
 	})
@@ -129,8 +135,32 @@ func (m *Manifest) Get(rel string) (FileState, bool, error) {
 	return st, found, nil
 }
 
+// describesFile reports whether a decoded record describes an indexed file.
+//
+// A record has to carry the identity of the content: the hash of the file or
+// the ids of its chunks. Without one of them there is nothing to compare
+// against a new hash to know whether the file changed, and nothing to delete
+// by id when the file leaves the vault. A value that decodes without error
+// but describes nothing (null, {}, a rel on its own) is damaged data, not a
+// healthy record (BUG-10).
+//
+// A file that produced no chunks is NOT this case: it still has its hash,
+// and only the list of ids is empty (BUG-1).
+func describesFile(st FileState) bool {
+	return st.Hash != "" || len(st.Chunks) > 0
+}
+
 // Put stores the state of a file.
+//
+// The state has to describe a file: it must carry the hash of the content or
+// the ids of its chunks. A state with neither describes nothing, and the
+// module would refuse to read it back (Get would treat it as absent and All
+// would report it as damaged). Put refuses it instead of writing a record
+// that cannot be read (BUG-10).
 func (m *Manifest) Put(st FileState) error {
+	if !describesFile(st) {
+		return fmt.Errorf("manifest: put %s: the state describes no file: it has neither a hash nor chunk ids", st.Rel)
+	}
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return fmt.Errorf("manifest: put %s: %w", st.Rel, err)
@@ -165,7 +195,8 @@ func (m *Manifest) All() ([]FileState, error) {
 	return all, nil
 }
 
-// AllWithCorrupt also returns the keys of the records it could not decode. One
+// AllWithCorrupt also returns the keys of the records it could not decode,
+// and of the ones that decode but describe no file at all (BUG-10). One
 // damaged value must not block the prune of every other file: the record is
 // skipped and reported, and the database keeps working.
 func (m *Manifest) AllWithCorrupt() ([]FileState, []string, error) {
@@ -175,6 +206,12 @@ func (m *Manifest) AllWithCorrupt() ([]FileState, []string, error) {
 		return tx.Bucket(bucket).ForEach(func(k, v []byte) error {
 			var st FileState
 			if err := json.Unmarshal(v, &st); err != nil {
+				corrupt = append(corrupt, string(k))
+				return nil
+			}
+			if !describesFile(st) {
+				// Decodifica pero no describe ningun archivo: el registro
+				// es fantasma y el prune no lo puede usar (BUG-10).
 				corrupt = append(corrupt, string(k))
 				return nil
 			}
