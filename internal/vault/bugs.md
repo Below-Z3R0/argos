@@ -526,7 +526,7 @@ terminó sin archivos y hay algo que no pudo leer. Antes, con el directorio en `
 
 **Archivo:** `vault.go:198` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46` (`MTime: info.ModTime().Unix()`), contrato en `vault.go:46`
 **Impacto en:** `internal/ingest/ingest.go:163`
-**Estado:** verificado de punta a punta
+**Verificado:** de punta a punta
 
 `Walk` trunca el mtime a segundos enteros. El fast-path de `ingest` compara mtime y tamaño contra
 el manifest:
