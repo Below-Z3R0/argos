@@ -228,7 +228,9 @@ index:
 - `collection`: **obligatoria**. ⚠ El default `"argos_vault"` no corresponde a ninguna base
   real: `internal/db/db.go:115` deriva `"argos_" + meta.Name`. Ver **BUG-2**.
 - `dims`: 0 = la dimensión por defecto del modelo (ver el catálogo). Cambiarla cambia el
-  espacio vectorial y **exige una colección nueva**. Rango válido `0..8192`.
+  espacio vectorial y **exige una colección nueva**. Rango válido `0..1024`: 1024 es la
+  dimensión más grande que produce cualquier modelo del catálogo (BUG-11, cerrado), así que
+  un valor mayor solo puede fallar después, en `EnsureCollection`, con un error de Qdrant.
 - `quantization`: `none | int8`. Comprime los vectores almacenados.
 
 ### `search` — recuperación
