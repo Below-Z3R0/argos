@@ -542,6 +542,30 @@ func TestLoadKeepsTheDetectedComposeWhenTheFileHasNone(t *testing.T) {
 	}
 }
 
+func TestLoadFallsBackToTheDetectedComposeWhenTheFileSetsItEmpty(t *testing.T) {
+	// An explicit "compose: \"\"" in the file is "not set": the file wins
+	// over the default everywhere else, but a frozen empty value would
+	// leave the config without compose forever.
+	clearConfigEnv(t)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	checkout := filepath.Join(fake, "Documents", "Github", "Argos", "argos")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadConfig(t, "paths:\n  compose: \"\"\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Paths.Compose != checkout {
+		t.Fatalf("paths.compose = %q, want the detected %q", cfg.Paths.Compose, checkout)
+	}
+}
+
 func TestSaveCreatesTheDirectory(t *testing.T) {
 	clearConfigEnv(t)
 	path := filepath.Join(t.TempDir(), "a", "b", "config.yaml")

@@ -1,11 +1,11 @@
 # Tests — `internal/config`
 
-Tres archivos de test, 431 líneas de módulo bajo prueba y **96,2 % de cobertura**
+Tres archivos de test, 441 líneas de módulo bajo prueba y **96,3 % de cobertura**
 (partía de 63,3 %).
 
 ```bash
 go test ./internal/config/... -cover -count=1
-# ok  github.com/Below-Z3R0/argos/internal/config  0.016s  coverage: 96.2% of statements
+# ok  github.com/Below-Z3R0/argos/internal/config  0.016s  coverage: 96.3% of statements
 ```
 
 **Dos paquetes de test.** `config_paths_test.go` y `config_test.go` son el paquete interno
@@ -106,6 +106,9 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 
 | Test | Qué prueba |
 |---|---|
+| `TestSaveDoesNotPersistAnEmptyCompose` | **BUG-3**: un compose vacío **no** se escribe: si se guardara, taparía el default detectado para siempre (el archivo gana sobre el default). |
+| `TestLoadKeepsTheDetectedComposeWhenTheFileHasNone` | Un archivo sin `compose` conserva el default detectado. |
+| `TestLoadFallsBackToTheDetectedComposeWhenTheFileSetsItEmpty` | Un `compose: ""` explícito en el archivo significa "no está puesto": manda el default detectado. |
 | `TestSaveCreatesTheDirectory` | `Save` crea los directorios intermedios (`a/b/`). |
 | `TestSaveRejectsAnInvalidConfig` | `Save` valida **antes** de escribir: config inválido ⇒ error y **nada** en disco. |
 | `TestSaveFailsWhenTheDirectoryCannotBeCreated` | Si el padre es un archivo, `MkdirAll` falla y `Save` lo reporta. |
@@ -129,21 +132,21 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 ## Cobertura por función
 
 ```
-config.go:129  Default              100.0%
-config.go:157  FilePath             100.0%
-config.go:172  Load                 100.0%
-config.go:204  decodeStrict          91.7%   ← el error de yaml del 2º documento
-config.go:227  Save                  76.5%   ← las 3 ramas de error de I/O del temporal
-config.go:254  Validate             100.0%
-config.go:330  Home                 100.0%
-config.go:338  defaultHome          100.0%
-config.go:352  expandTilde          100.0%
-config.go:368  envOr                100.0%
-config.go:375  defaultVault         100.0%
-config.go:386  firstNonEmpty        100.0%
-config.go:409  defaultCompose       100.0%
-config.go:428  isComposeCheckout    100.0%
-total                              96.2%
+config.go:133  Default              100.0%
+config.go:161  FilePath             100.0%
+config.go:176  Load                 100.0%
+config.go:214  decodeStrict          91.7%   ← el error de yaml del 2º documento
+config.go:237  Save                  76.5%   ← las 3 ramas de error de I/O del temporal
+config.go:264  Validate             100.0%
+config.go:340  Home                 100.0%
+config.go:348  defaultHome          100.0%
+config.go:362  expandTilde          100.0%
+config.go:378  envOr                100.0%
+config.go:385  defaultVault         100.0%
+config.go:396  firstNonEmpty        100.0%
+config.go:419  defaultCompose       100.0%
+config.go:438  isComposeCheckout    100.0%
+total                              96.3%
 ```
 
 ### `catalog_bounds_test.go` (paquete externo `config_test`)
