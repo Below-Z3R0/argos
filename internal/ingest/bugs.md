@@ -219,7 +219,7 @@ De paso, la acción devuelta debería ser `"updated"` (o una acción nueva tipo 
 ## BUG-8 — El prune borra antes de que el upsert termine para archivos con el mismo hash
 
 **Severidad:** MEDIUM
-**Estado:** ✅ **arreglado** — commit `fix(ingest): la corrida fallida no deja puntos sin rastrear (BUG-8)`
+**Estado:** ✅ **arreglado** — commit `1db5017` `fix(ingest): la corrida fallida no deja puntos sin rastrear (BUG-8)`
 **Dónde:** `internal/ingest/ingest.go:322-343` (`prune`) y `ingest.go:265-269` (`DeleteByIDs`)
 
 ### Qué se rompe
@@ -301,8 +301,9 @@ Efecto colateral: un upsert fallido cuesta un `DeleteByIDs` extra.
 ## BUG-9 — `resources.batch` no controla el tamaño del lote de upsert
 
 **Severidad:** LOW
-**Estado:** 📝 **PROPUESTO** — el arreglo exige tocar otro paquete (`cmd/argosctl` +
-`internal/config`), fuera del alcance de este encargo. La opción está escrita abajo.
+**Estado:** 📝 **PROPUESTO** — commit `7491589` `docs(ingest): BUG-9 queda propuesto, no
+arreglado`. El arreglo exige tocar otro paquete (`cmd/argosctl` + `internal/config`), fuera del
+alcance de este encargo. La opción está escrita abajo.
 **Dónde:** `internal/ingest/ingest.go:89-91` y `cmd/argosctl/main.go:1495-1505`
 
 ### Qué se rompe
@@ -378,7 +379,7 @@ del embedder y, con él, el pico de RAM del modelo — pero no el del upsert.
 ## BUG-10 — Un error de `manifest.Put` deja el archivo indexado sin estado
 
 **Severidad:** LOW
-**Estado:** ✅ **arreglado** — commit `fix(ingest): un error del manifiesto no deja puntos sin estado (BUG-10)`
+**Estado:** ✅ **arreglado** — commit `44cc074` `fix(ingest): un error del manifiesto no deja puntos sin estado (BUG-10)`
 **Dónde:** `internal/ingest/ingest.go:311-321` (el `man.Put` del archivo)
 
 ### Qué se rompe
@@ -449,8 +450,8 @@ el error.
 ## BUG-11 — La corrida no es transaccional: el prune no sabe qué falló
 
 **Severidad:** LOW
-**Estado:** ✅ **arreglado** — commit `fix(ingest): una corrida fallida no deja puntos sin
-rastrear (BUG-11)`.
+**Estado:** ✅ **arreglado** — commit `d0428b5` `fix(ingest): una corrida fallida no deja puntos
+sin rastrear (BUG-11)`.
 **Dónde:** `internal/ingest/ingest.go:116-120` y `ingest.go:322-343`
 
 ### Qué se rompe
@@ -521,8 +522,8 @@ Efecto colateral: un borrado fallido cuesta un `DeleteByIDs` extra.
 ## BUG-12 — El prune borra los archivos que no están en la lista que recibió `Run`
 
 **Severidad:** HIGH
-**Estado:** ✅ **arreglado** — commit `fix(ingest): no podar cuando la lista de entrada es
-parcial` (el hash exacto va en el mensaje del commit). `Options.Partial` + prune salteado
+**Estado:** ✅ **arreglado** — commit `d0bb481` `fix(ingest): no podar cuando la lista de
+entrada es parcial`. `Options.Partial` + prune salteado
 cuando la lista no es el corpus entero.
 **Dónde:** `internal/ingest/ingest.go:110-112` (`present`) y `internal/ingest/ingest.go:343-346`
 (`prune`)
@@ -642,9 +643,9 @@ se movieron al archivo nuevo.
 ## BUG-13 — Un chunk reusado conserva el payload viejo: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados
 
 **Severidad:** MEDIUM
-**Estado:** 📝 **PROPUESTO** — las tres opciones de arreglo exigen tocar otro paquete
-(`internal/store/qdrant` o `internal/chunk`), fuera del alcance de este encargo. La opción
-recomendada está escrita abajo.
+**Estado:** 📝 **PROPUESTO** — commit `d15087c` `docs(ingest): BUG-13 queda propuesto, no
+arreglado`. Las tres opciones de arreglo exigen tocar otro paquete (`internal/store/qdrant` o
+`internal/chunk`), fuera del alcance de este encargo. La opción recomendada está escrita abajo.
 **Dónde:** `internal/ingest/ingest.go:229-235` (el reuso) y `internal/ingest/ingest.go:249-271`
 (el payload)
 
@@ -793,7 +794,7 @@ cambia el contrato de `Run` ni de `Options` para cerrar un MEDIUM a medias.
 ## BUG-14 — La ruta de "archivo vacío" se come el error del `manifest.Put`
 
 **Severidad:** MEDIUM
-**Estado:** ✅ **arreglado** — commit `fix(ingest): la ruta de archivo vacío reporta el error del manifiesto`
+**Estado:** ✅ **arreglado** — commit `6d45c75` `fix(ingest): la ruta de archivo vacío reporta el error del manifiesto`
 **Dónde:** `internal/ingest/ingest.go:215` (la ruta de "documento sin chunks")
 
 ### Qué se rompe
@@ -876,7 +877,7 @@ correr (no-op) y el `Put` reescribe la entrada vacía.
 ## BUG-15 — Vaciar un archivo se reporta como "sin cambios"
 
 **Severidad:** LOW
-**Estado:** ✅ **arreglado** — commit `fix(ingest): vaciar un archivo se reporta como updated (BUG-15)`
+**Estado:** ✅ **arreglado** — commit `3b48d88` `fix(ingest): vaciar un archivo se reporta como updated (BUG-15)`
 **Dónde:** `internal/ingest/ingest.go:201-227` (la ruta de "documento sin chunks")
 
 ### Qué se rompe
@@ -951,7 +952,7 @@ usuario lee para saber si el índice está al día.
 ## BUG-16 — La puerta rápida se come un cambio de contenido si el mtime y el tamaño no cambian
 
 **Severidad:** MEDIUM
-**Estado:** ✅ **arreglado** — commit `fix(ingest): el hash del contenido es el único criterio de skip (BUG-16)`
+**Estado:** ✅ **arreglado** — commit `cbada73` `fix(ingest): el hash del contenido es el único criterio de skip (BUG-16)`
 **Dónde:** `internal/ingest/ingest.go:167-180` (el chequeo de skip de `indexFile`)
 
 ### Qué se rompe
@@ -1050,7 +1051,7 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-9 | LOW | `ingest.go:89-91` | 📝 **PROPUESTO**: `resources.batch` no controla el lote de upsert — `argosctl index` manda un `64` hardcodeado; el cableado cae en `cmd/argosctl` + `internal/config` (fuera de alcance) |
 | BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
 | BUG-11 | LOW | `ingest.go:116-120` | ✅ arreglado: la corrida no era transaccional — el borrado de chunks stale que fallaba dejaba los puntos nuevos sin entrada en el manifiesto (inborables por el prune) |
-| **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
+| BUG-12 | HIGH | `ingest.go:110-112`, `ingest.go:343-346` | ✅ arreglado (`d0bb481`): el prune borraba del store y del manifiesto todo archivo que no vino en la lista — `--path`, `--limit` o un filtro vacío dejaban el índice a medias o lo borraban entero |
 | **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | 📝 **PROPUESTO**: **un chunk reusado conserva el payload viejo** — `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice. El arreglo necesita una operación de payload en `internal/store/qdrant` (fuera de alcance) |
 | BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |
 | BUG-15 | LOW | `ingest.go:201-227` | ✅ arreglado: vaciar un archivo se reportaba como "skipped" — el usuario veía "sin cambios" cuando había perdido contenido del índice |
