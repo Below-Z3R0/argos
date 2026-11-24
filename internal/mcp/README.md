@@ -39,7 +39,7 @@ métricas y el flag de solo lectura.
 
 | Tool | Input | Qué ejecuta | Notas |
 |---|---|---|---|
-| `search` | `query`, `db`, `model`, `exclude_dbs`, `k`, `max_per_file`, `min_score`, `rerank`, `mode`, `rerank_depth`, `filter`, `path_prefix` | `argosd` y, si falla, `argosctl search --json --local` | El fallback paga una carga de modelo por llamada: es el camino caro |
+| `search` | `query`, `db`, `model`, `exclude_dbs`, `k`, `max_per_file`, `min_score`, `rerank`, `mode`, `rerank_depth`, `filter`, `path_prefix` | `argosd`; si no responde, `argosctl search --json --local` | Si el daemon **responde con un error**, ese error se propaga (no hay fallback). El fallback es solo para el daemon caído y paga una carga de modelo por llamada |
 | `service_status` | — | `GET /v1/status` | Colección, modelo y modelos residentes |
 | `db_list` | — | `argosctl db list` | |
 | `db_info` | `name` | `argosctl db info <name>` | |
@@ -79,7 +79,9 @@ cliente consulta `job_status` (con paginación por bytes) o cancela con
 - `GET /v1/status`
 
 Un status distinto de 200 se convierte en error con el status y el cuerpo de
-`argosd`.
+`argosd`. Ese error es un `*daemon.StatusError`: el daemon **respondió**, y su
+respuesta —buena o mala— es la respuesta. Un error de transporte (el daemon no
+responde) es de otro tipo, y es el único caso en que `search` cae al CLI local.
 
 ### Solo lectura
 
@@ -136,8 +138,12 @@ para jobs), `--read-only`, `--argosd` (http://127.0.0.1:7712).
 - **Por qué:** el servicio tiene los modelos cargados; el camino CLI carga el
   modelo en cada llamada.
 - **Alternativa descartada:** usar siempre el CLI (más simple, mucho más caro).
-- **Costo:** un fallo del daemon se traduce en una caída silenciosa al camino
-  caro (ver `bugs.md`).
+- **Regla:** si `argosd` **responde con un error**, ese error es la respuesta y
+  se propaga: caer al CLI cambiaría la causa real por el coste de una carga de
+  modelo. El fallback al CLI queda solo para el daemon **inalcanzable**
+  (error de transporte), y ahí se registra en el log.
+- **Costo:** un daemon inalcanzable se traduce en una caída al camino caro
+  (ver `bugs.md`, BUG-01).
 
 ### Los jobs corren con un runner sin timeout
 

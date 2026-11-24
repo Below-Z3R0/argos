@@ -17,6 +17,9 @@ Severidades:
 - **Severidad:** HIGH
 - **Ubicación:** `internal/mcp/tools/tools.go:38-54`
 - **Tipo:** pérdida de diagnóstico / degradación silenciosa de rendimiento
+- **Estado:** ✅ **arreglado** — `fix(mcp): search propaga el error de argosd
+  en vez de caer al CLI local` (rama `mod/mcp-bug01`). El diagnóstico original
+  quedó en `9ab7f0b`.
 
 ### Qué se rompe
 
@@ -70,6 +73,41 @@ Propagar el error del daemon cuando la causa es terminal (4xx/5xx de
 explícito en que el usuario pidió `mode: "local"`. Si se quiere mantener el
 fallback automático, la respuesta debe incluir **ambos**: el error del daemon
 y el resultado del CLI, y el log del servidor debe registrar el 502.
+
+### Arreglo aplicado
+
+El cliente de `argosd` ahora **distingue las dos causas** que antes se
+mezclaban en el mismo `fmt.Errorf`:
+
+- `daemon.StatusError{Status, Body}` — el daemon **respondió** con un status
+  distinto de 200. Es su respuesta, y es la respuesta de la tool.
+- Error de transporte — el daemon **no respondió**. El fallback al CLI sigue
+  siendo legítimo: es el único camino que queda.
+
+En `tools.go`, `search` hace `errors.As(err, &statusErr)`:
+
+- **Con `StatusError`:** `d.fail(fmt.Errorf("search: %w", err))`. El cliente
+  recibe el status y el cuerpo del daemon ("502 Bad Gateway: Collection
+  `argos_knowledge` doesn't exist!") y **no** se corre `argosctl`: no se paga
+  la carga de 1,66 GB y no se cambia la causa por otra.
+- **Sin `StatusError` (transporte):** se loguea el motivo y la búsqueda sigue
+  por el CLI local, como antes.
+
+La métrica `argos_mcp_search_total` distingue los dos caminos por `source`:
+`source="daemon"` y `source="cli"`. La señal va al log y a la métrica, **no**
+al texto del resultado: la tool promete JSON con `path/heading/text/score` y
+prefijar un aviso rompe a los clientes que parsean.
+
+### Cómo se verifica
+
+1. `TestSearchPropagatesDaemonErrorWhenDaemonAnswers` (`tools_test.go`): un
+   daemon que responde 502 → la tool devuelve error con el texto del daemon y
+   `recordingArgosctl` **no** registra ninguna llamada.
+2. `TestSearchFallsBackToCLIWhenDaemonIsUnreachable` (`tools_test.go`): un
+   daemon con el puerto cerrado → la tool cae al CLI y la llamada funciona.
+3. `TestNonOKStatusIsAStatusError` y
+   `TestTransportErrorIsNotAStatusError` (`daemon/client_test.go`): la
+   distinción del cliente es explícita en los dos sentidos.
 
 ---
 
@@ -229,8 +267,9 @@ reportar como bug.
 ## Limitaciones documentadas (no son bugs)
 
 - **El fallback de `search` al CLI local existe por diseño** (README, sección
-  "argosd primero en search"). Lo que es bug es que **no reporte** el error
-  del daemon (BUG-01), no que el fallback exista.
+  "argosd primero en search"), pero **solo cuando `argosd` no responde**
+  (error de transporte). Cuando el daemon **responde con un error**, su error
+  es la respuesta y se propaga (BUG-01, arreglado).
 - **Los jobs no tienen timeout.** Decisión documentada: indexar puede llevar
   horas. El riesgo asociado (job colgado) es de BUG-04.
 - **`Runner` es un tipo concreto**, no una interfaz. Los tests usan un
@@ -239,14 +278,13 @@ reportar como bug.
 
 ## Resumen
 
-| # | Bug | Ubicación | Severidad |
-|---|---|---|---|
-| 01 | `search` descarta el error del daemon y cae al CLI local | `tools/tools.go:38-54` | HIGH |
-| 02 | `models_install` descarga ~600 MB dentro de la llamada | `tools/tools.go:178-185` | MEDIUM |
-| 03 | stdout+stderr mezclados rompen el JSON de la tool | `tools/tools.go:474-480`, `jobs/jobs.go:78-84` | MEDIUM |
-| 04 | El estado de los jobs vive solo en memoria | `jobs/jobs.go` | LOW |
+| # | Bug | Ubicación | Severidad | Estado |
+|---|---|---|---|---|
+| 01 | `search` descarta el error del daemon y cae al CLI local | `tools/tools.go:38-54` | HIGH | ✅ arreglado (`mod/mcp-bug01`) |
+| 02 | `models_install` descarga ~600 MB dentro de la llamada | `tools/tools.go:178-185` | MEDIUM | abierto |
+| 03 | stdout+stderr mezclados rompen el JSON de la tool | `tools/tools.go:474-480`, `jobs/jobs.go:78-84` | MEDIUM | abierto |
+| 04 | El estado de los jobs vive solo en memoria | `jobs/jobs.go` | LOW | abierto |
 
-Sin correcciones aplicadas: esta ronda es de documentación y tests. Los
-arreglos de código quedan pendientes de autorización (regla 5 del
-`.hermes.md`: no se refactoriza ni se borra código que funciona sin
-consultar).
+BUG-01 está cerrado. Los otros tres quedan pendientes de autorización
+(regla 5 del `.hermes.md`: no se refactoriza ni se borra código que funciona
+sin consultar).

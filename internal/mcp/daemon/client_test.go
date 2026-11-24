@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -154,5 +155,45 @@ func TestUnreachableDaemonBecomesError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "argosd:") {
 		t.Fatalf("error %q is not tagged as an argosd failure", err)
+	}
+}
+
+// TestNonOKStatusIsAStatusError pins the contract the tools rely on (BUG-01):
+// a non-200 answer is a *StatusError, so the caller can tell "the daemon
+// answered with an error" from "the daemon did not answer at all".
+func TestNonOKStatusIsAStatusError(t *testing.T) {
+	srv, _ := fakeDaemon(t, http.StatusBadGateway, "store unavailable: collection doesn't exist")
+	c := New(srv.URL)
+
+	_, err := c.Status(context.Background())
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("error %v (%T) is not a *StatusError", err, err)
+	}
+	if statusErr.Status != "502 Bad Gateway" {
+		t.Fatalf("status %q", statusErr.Status)
+	}
+	if statusErr.Body != "store unavailable: collection doesn't exist" {
+		t.Fatalf("body %q", statusErr.Body)
+	}
+	if !strings.Contains(err.Error(), "502") {
+		t.Fatalf("error text %q does not carry the status", err)
+	}
+}
+
+// TestTransportErrorIsNotAStatusError is the other half of the contract: a
+// daemon that does not answer must NOT look like one that answered with an
+// error, otherwise the tools would swallow the only case where the CLI
+// fallback is legitimate.
+func TestTransportErrorIsNotAStatusError(t *testing.T) {
+	srv, _ := fakeDaemon(t, http.StatusOK, "{}")
+	url := srv.URL
+	srv.Close()
+
+	c := New(url)
+	_, err := c.Status(context.Background())
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		t.Fatalf("a dead daemon must not produce a *StatusError: %v", err)
 	}
 }
