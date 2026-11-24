@@ -155,15 +155,15 @@ func TestReusedChunksKeepTheOldChunkIndex(t *testing.T) {
 	}
 }
 
-// --- BUG-14: el camino de archivo vacío se come el error del manifiesto -----
+// --- BUG-14: la ruta de archivo vacío propaga el error del manifiesto -------
 //
-// La ruta de "documento sin chunks" hace `_ = man.Put(...)`: el error del
-// manifiesto se descarta. El manifiesto queda diciendo que el archivo tiene
-// los chunks viejos, que en el store ya no existen.
+// La ruta de "documento sin chunks" hacía `_ = man.Put(...)`: el error del
+// manifiesto se descartaba. El `Run` devolvía una corrida exitosa y el
+// sistema no sabía que el store y el manifiesto se habían desincronizado.
 //
-// Cuando la ruta vacía reporte el error del Put, hay que invertir la
-// aserción: stats.Errors tiene que listar el archivo.
-func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
+// El error ahora se propaga como error por archivo: `stats.Errors` lista el
+// archivo y la corrida lo dice.
+func TestEmptyFileReportsTheManifestPutError(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.md")
 	writeTempFile(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 30)+"\n")
@@ -189,8 +189,8 @@ func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
 	if runErr == nil {
 		t.Fatal("expected the run to report the broken manifest")
 	}
-	if len(stats.Errors) != 0 {
-		t.Fatal("BUG-14 was fixed: update this test to assert the per-file error is recorded")
+	if len(stats.Errors) != 1 || !strings.Contains(stats.Errors[0], "a.md") {
+		t.Fatalf("expected the manifest error to be recorded for a.md, got %+v", stats.Errors)
 	}
 
 	// El manifiesto sigue diciendo que el archivo tiene los chunks viejos.
@@ -204,7 +204,7 @@ func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !found || len(st.Chunks) == 0 {
-		t.Fatalf("BUG-14 was fixed: the manifest entry was rewritten (%+v)", st)
+		t.Fatalf("the manifest entry was rewritten even though the Put failed (%+v)", st)
 	}
 	// Y los puntos ya no están en el store: el manifiesto y el store no
 	// coinciden.
@@ -215,14 +215,15 @@ func TestEmptyFileIgnoresTheManifestPutError(t *testing.T) {
 	}
 }
 
-// --- BUG-15: vaciar un archivo se reporta como "sin cambios" -----------------
+// --- BUG-15: vaciar un archivo se reporta como "updated" ---------------------
 //
-// La ruta de "documento sin chunks" devuelve "skipped", así que un archivo
-// cuyos puntos acaban de ser borrados cuenta como "sin cambios". La stats que
-// ve el usuario no refleja lo que pasó.
+// La ruta de "documento sin chunks" devolvía "skipped", así que un archivo
+// cuyos puntos acaban de ser borrados contaba como "sin cambios". La stats
+// que ve el usuario no refletaba lo que pasó.
 //
-// Cuando la ruta vacía devuelva "updated", hay que invertir la aserción.
-func TestEmptiedFileIsReportedAsSkipped(t *testing.T) {
+// Ahora la ruta vacía devuelve "updated" cuando había puntos que borrar, y
+// "skipped" cuando el archivo nunca tuvo chunks (no cambió nada).
+func TestEmptiedFileIsReportedAsUpdated(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.md")
 	writeTempFile(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 30)+"\n")
@@ -238,23 +239,23 @@ func TestEmptiedFileIsReportedAsSkipped(t *testing.T) {
 	writeTempFile(t, path, "")
 
 	stats := index(t, walkOne(t, root, ".md"), store, man)
-	if stats.Skipped != 1 || stats.Updated != 0 {
-		t.Fatalf("BUG-15 was fixed: update this test to assert the emptied file is reported as updated (%+v)", stats)
+	if stats.Updated != 1 || stats.Skipped != 0 {
+		t.Fatalf("the emptied file has to be reported as updated, not as unchanged (%+v)", stats)
 	}
 	if len(store.points) != 0 {
 		t.Fatalf("the points of the emptied file survived: %d", len(store.points))
 	}
 }
 
-// --- BUG-16: la puerta rápida se come un cambio de contenido ---------------
+// --- BUG-16: el hash es el único criterio de skip --------------------------
 //
-// La puerta rápida compara mtime (en segundos) y tamaño. Un archivo cuyo
+// La puerta rápida comparaba mtime (en segundos) y tamaño. Un archivo cuyo
 // contenido cambió pero conserva el mtime y el tamaño -- el mismo segundo en
-// que se indexó, o una herramienta que restaura el mtime -- se saltea y el
-// índice conserva el texto viejo para siempre.
+// que se indexó, o una herramienta que restaura el mtime (`rsync -a`, `cp -p`,
+// `tar -x`) -- se saltaba y el índice conservaba el texto viejo para siempre.
 //
-// Cuando la puerta rápida verifique el hash, hay que invertir la aserción.
-func TestFastPathSkipsAFileWhoseContentChanged(t *testing.T) {
+// Ahora el hash del contenido es el único criterio: el archivo se reindexa.
+func TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.md")
 	old := "# A\n\n" + strings.Repeat("Texto viejo. ", 20) + "\n"
@@ -285,12 +286,16 @@ func TestFastPathSkipsAFileWhoseContentChanged(t *testing.T) {
 	}
 
 	stats := index(t, walkOne(t, root, ".md"), store, man)
-	if stats.Skipped != 1 || stats.Embed != 0 {
-		t.Fatalf("BUG-16 was fixed: update this test to assert the changed file is re-indexed (%+v)", stats)
+	if stats.Updated != 1 || stats.Embed == 0 {
+		t.Fatalf("the changed file was not re-indexed: %+v", stats)
 	}
 	for _, p := range store.points {
-		if text, _ := p.Payload["text"].(string); strings.Contains(text, "nuevo") {
-			t.Fatal("BUG-16 was fixed: the index carries the new text")
+		text, _ := p.Payload["text"].(string)
+		if strings.Contains(text, "viejo") {
+			t.Fatalf("the index still carries the old text: %q", text)
+		}
+		if !strings.Contains(text, "nuevo") {
+			t.Fatalf("the index does not carry the new text: %q", text)
 		}
 	}
 }

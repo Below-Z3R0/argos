@@ -4,11 +4,12 @@
 > `store/qdrant`, `manifest`, `vault`) son piezas independientes con contratos angostos, y eso es
 > lo que permite probar la lógica de diff **sin modelo y sin base vectorial**.
 
-- **Archivos:** `ingest.go` (412 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (929),
-  `ingest_prune_test.go` (165), `ingest_regresion_test.go` (296), `ingest_partial_test.go` (124).
+- **Archivos:** `ingest.go` (510 líneas), `ingest_test.go` (273), `ingest_pipeline_test.go` (1002),
+  `ingest_prune_test.go` (420), `ingest_regresion_test.go` (301), `ingest_partial_test.go` (124).
 - **Cobertura:** ver `tests.md`.
-- **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-8 a BUG-11 y BUG-13 a BUG-16 (BUG-13 a
-  BUG-16 son de la revisión de regresión del 2026-11-19). BUG-12 está arreglado.
+- **Errores conocidos:** ver `bugs.md`. Los abiertos: BUG-9 y BUG-13, los dos **PROPUESTOS**
+  (el arreglo cae en `cmd/argosctl`/`internal/config` y en `internal/store/qdrant`, fuera de
+  este paquete). BUG-8, BUG-10, BUG-11, BUG-12, BUG-14, BUG-15 y BUG-16 están arreglados.
 
 ---
 
@@ -25,10 +26,9 @@ vault.Walk ──▶ Run
                 │
                 └─ por cada archivo (secuencial):
                      1. manifest.Get(rel)          → estado previo
-                     2. ¿skip rápido?              → mtime + size + modelo
-                     3. vault.Hash(path)          → hash del contenido
-                     4. ¿skip real?                → hash + modelo
-                     5. parse.Registry.Parse       → parse.Document
+                     2. vault.Hash(path)           → hash del contenido
+                     3. ¿skip?                     → hash + modelo
+                     4. parse.Registry.Parse       → parse.Document
                      6. layout (docling) opcional  → reemplaza el documento
                      7. chunk.Splitter.Split        → []chunk.Chunk
                      8. diff de chunks             → toEmbed / reused / stale
@@ -80,27 +80,17 @@ type Store interface {
 
 ---
 
-## 2. La regla de skip: `mtime+size` es la puerta, `hash+model` es la decisión
+## 2. La regla de skip: el hash del contenido es la única decisión
 
-Es la parte más sutil del módulo y está repartida en dos chequeos dentro de `indexFile`.
+Es la parte más sutil del módulo: decide si un archivo se vuelve a leer, y está en un solo
+chequeo dentro de `indexFile`.
 
-**Chequeo 1 — puerta rápida (`ingest.go:188-191`).** Si el archivo ya estaba en el manifiesto y
-`model` coincide **y** `MTime` coincide **y** `Size` coincide, se saltea sin leer el archivo:
-
-```go
-if !opts.Full && known && prev.Model == opts.Model &&
-    prev.MTime == file.MTime && prev.Size == file.Size {
-    return "skipped", 0, 0, 0, nil
-}
-```
-
-Es una optimización: un archivo intacto no se vuelve a leer ni a hashear en cada indexada. Un
-archivo *tocado* (mtime nuevo) pero con el mismo contenido **cae** al chequeo 2.
-
-**Chequeo 2 — la decisión real (`ingest.go:196-198`).** Se hashea el contenido y se compara:
+**El chequeo (`ingest.go:171-179`).** Se hashea el contenido y se compara con el manifiesto:
 
 ```go
-if !opts.Full && prev.Hash == hash && prev.Model == opts.Model {
+hash, err := vault.Hash(file.Path)
+...
+if !opts.Full && known && prev.Hash == hash && prev.Model == opts.Model {
     return "skipped", 0, 0, 0, nil
 }
 ```
@@ -109,12 +99,28 @@ De ahí se sigue la regla que hay que tener clara:
 
 | cambió el contenido | cambió el modelo | resultado |
 |---|---|---|
-| no | no | **skipped** (por la puerta rápida, sin hashear) |
+| no | no | **skipped** (se hashea el archivo y se descarta) |
 | no | **sí** | el archivo se reprocesa y **se re-embebe** con el modelo nuevo (BUG-6, arreglado) |
 | **sí** | no | reindexa solo los chunks que cambian (los demás se reusan) |
 | **sí** | **sí** | reindexa solo los chunks que cambian |
 
-`Options.Full` (`--full`) desactiva **los dos** chequeos: ignora el manifiesto y re-embebe todo.
+`Options.Full` (`--full`) desactiva el chequeo: ignora el manifiesto y re-embebe todo.
+
+### Por qué no hay puerta rápida por `mtime+size`
+
+Hubo una: si el `MTime` y el `Size` del manifiesto coincidían con los del archivo, se saltaba
+**sin hashear**. Era una optimización con una premisa falsa: `mtime`+tamaño **no** determinan
+el contenido. `rsync -a`, `cp -p` y `tar -x` restauran el `mtime`, y el `mtime` del vault tiene
+resolución de un segundo, así que un archivo editado dentro del mismo segundo y con el mismo
+tamaño final pasaba el filtro. El índice conservaba el texto viejo **para siempre** y no había
+forma de recuperarlo salvo con `--full` (BUG-16).
+
+El costo de hashear siempre es un `sha256` por archivo por corrida. Medido sobre el vault real
+(65 MB de Markdown + 1 GB de PDF): **~1,8 s** de lectura y hashing en total. Es un precio
+aceptable a cambio de no mentir sobre el contenido del vault.
+
+`mtime` y `size` siguen en el manifiesto y en el payload: no deciden nada, pero son datos que
+el resto del sistema usa para diagnóstico.
 Ojo: `Full` no borra el manifiesto previo — se lo conserva a propósito, porque sus `ChunkRef.ID`
 son la única forma de saber qué puntos hay que borrar después del upsert
 (`ingest.go:234-245`).
@@ -123,7 +129,8 @@ son la única forma de saber qué puntos hay que borrar después del upsert
 *contenido* (`vault.Hash(file.Path)`), no del par contenido+modelo. Si el modelo cambia, el
 archivo se reprocesa pero su `file_hash` sigue siendo el mismo. Ojo: eso ya no rompe el prune
 (que borra por id de chunk), pero **el payload de un chunk reusado no se re-escribe** → el
-`file_hash` del payload puede quedar viejo (BUG-13).
+`file_hash` del payload puede quedar viejo (BUG-13, PROPUESTO: el arreglo necesita una
+operación de payload en `internal/store/qdrant`).
 
 ### El detalle: cambiar de modelo re-embebe (BUG-6, arreglado)
 
@@ -166,7 +173,7 @@ for _, st := range all {
         continue
     }
     // borra por id de chunk; si la entrada no tiene ids (es de una versión
-    // vieja), cae a DeleteByPayload por file_hash
+    // vieja), cae a DeleteByPayload por path
 ```
 
 El borrado es **por id de chunk**, no por `file_hash`: el manifiesto guarda el `ChunkRef.ID` de
@@ -178,6 +185,22 @@ El detalle está en `bugs.md`.
 El prune borra en dos pasos, y el orden importa: primero el store, después `manifest.Delete` (el
 estado local). Si el primero falla, el archivo sigue en el manifiesto y se reintenta en la
 próxima corrida.
+
+La entrada vieja (sin ids de chunk) se borra por **`path`**, no por `file_hash`: el hash es el
+del *contenido*, así que dos archivos con el mismo contenido comparten valor y podar uno se
+llevaba los puntos del otro (BUG-8). `path` es único por archivo.
+
+### Lo que la corrida deja a medias
+
+Una corrida **no** es transaccional: cada archivo se aplica por separado y un error no detiene
+los demás. Para que un archivo fallido no deje basura en el índice, el pipeline hace dos cosas:
+
+- **El upsert que falla a mitad se revierte.** El upsert va por lotes: si el segundo falla, el
+  primero ya escribió puntos cuyos ids no están en ninguna entrada del manifiesto. Esos puntos no
+  los puede borrar el prune nunca, así que el contenido del archivo sobreviviría al archivo.
+  `rollbackUntracked` los borra y deja el store como estaba.
+- **El prune no toca lo que falló.** El prune compara el manifiesto contra la lista de archivos
+  que recibió, así que un archivo que falló sigue en esa lista: el prune no lo borra.
 
 **Ojo:** `present` es la lista que recibió `Run`, no el disco. Por eso el prune sólo es válido
 cuando esa lista es el corpus entero. `Options.Partial` lo dice: cuando está en `true`, el prune
@@ -271,7 +294,8 @@ más lento que esperar una vez.
 `BatchSize: 64` hardcodeado (`cmd/argosctl/main.go`). El default de `resources.batch` en la config
 es `1`, que es el tamaño de lote *del embedder*, no del upsert. El default interno de
 `Options.BatchSize` cuando es `<= 0` es `128` (`ingest.go:93-95`). Los tres números son
-distintos y sólo uno está en la config: ver `bugs.md` (BUG-7).
+distintos y sólo uno está en la config: ver `bugs.md` (BUG-9, PROPUESTO — el cableado cae en
+`cmd/argosctl` + `internal/config`, fuera de este paquete).
 
 **RAM.** El pico de memoria es el lote: los vectores de todos los chunks del archivo se materializan
 juntos en `vecs` antes de convertirse en puntos (`ingest.go:253-281`), y `toEmbed` son **todos** los
@@ -357,7 +381,7 @@ Todo con dobles: **sin Qdrant, sin modelo, sin red**. Ver `tests.md` para el det
   payload.
 - **embedder falso**: `fakeEmbedder` con dims fijas, vectores deterministas
   (`v[0] = len(text) % 100`, `v[1] = i`) y un flag `fail` para simular la caída.
-- **archivos reales** en `t.TempDir()`, escritos a disco y recorridos con `vault.Walk` — el
-  `mtime` y el `size` reales son parte de la regla de skip, así que un `vault.File` inventado no
+- **archivos reales** en `t.TempDir()`, escritos a disco y recorridos con `vault.Walk` — la regla
+  de skip hashea el archivo, así que un `vault.File` inventado (sin archivo detrás) no
   serviría.
 - **manifiesto real**: `manifest.Open` sobre un bbolt en `t.TempDir()`. No hace falta fingirlo.

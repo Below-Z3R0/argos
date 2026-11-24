@@ -219,6 +219,7 @@ De paso, la acción devuelta debería ser `"updated"` (o una acción nueva tipo 
 ## BUG-8 — El prune borra antes de que el upsert termine para archivos con el mismo hash
 
 **Severidad:** MEDIUM
+**Estado:** ✅ **arreglado** — commit `1db5017` `fix(ingest): la corrida fallida no deja puntos sin rastrear (BUG-8)`
 **Dónde:** `internal/ingest/ingest.go:322-343` (`prune`) y `ingest.go:265-269` (`DeleteByIDs`)
 
 ### Qué se rompe
@@ -245,9 +246,19 @@ automática. Hay que tocar el archivo o correr `--full`.
 
 ### Cómo se verifica
 
-No hay test que lo dispare de forma aislada (haría falta un store que mezclase un prune exitoso
-con un upsert fallido para el mismo archivo, lo que BUG-5 ya impide). Se documenta por lectura
-del orden de `Run`: `indexFile` (que hace el upsert) para todos los archivos, y `prune` después.
+`TestAFailedUpsertLeavesNoUntrackedPoints` (`ingest_prune_test.go`):
+
+1. Se indexa el fixture: `a.md` tiene puntos y una entrada en el manifiesto.
+2. El contenido de `a.md` cambia entero y la corrida usa `BatchSize: 1`, así que cada chunk es
+   un lote.
+3. El store falla el **segundo** lote (`stubStore.failUpsertAfter`): el primero ya escribió.
+4. El test verifica que el store quedó **igual que antes**: ningún punto del texto nuevo, los
+   mismos puntos de `a.md` que había, y el manifiesto con el hash viejo.
+
+`TestPruneOfALegacyEntryDoesNotTakeThePointsOfASibling` (`ingest_prune_test.go`) cubre el otro
+lado: una entrada del manifiesto **sin ids de chunk** (de una versión vieja) no puede borrarse por
+id, así que el prune cae a `DeleteByPayload`. El test verifica que esa entrada se borra **por
+`path`** y que el hermano con el **mismo contenido** conserva sus puntos.
 
 ### Qué se espera
 
@@ -262,11 +273,37 @@ borre entradas del manifiesto que **no** están en `present` **y** cuyo `file_ha
 en esta corrida. Como el `Put` no se ejecutó, la entrada vieja sigue en el manifiesto con el
 hash viejo — y el prune la borraría igual. Por eso hace falta la lista explícita de errores.
 
+### El arreglo (aplicado)
+
+Dos.defectos distintos, ambos con test:
+
+**1. El prune de una entrada vieja borraba por hash de contenido.** El prune borra por id de
+chunk; una entrada escrita antes de que el manifiesto guardara los ids no tiene ids, así que
+caía a `DeleteByPayload` por **`file_hash`**. El hash es el del *contenido*: dos archivos con el
+mismo contenido lo comparten, así que podar uno se llevaba los puntos del otro. Ahora cae a
+`DeleteByPayload` por **`path`**, que es único por archivo. (El `path` ya está indexado como
+keyword en `internal/store/qdrant`.)
+
+**2. Un upsert que falla a mitad dejaba puntos que nadie podía borrar.** El upsert va por lotes:
+si el segundo falla, el primero ya escribió puntos. Esos ids no están en ninguna entrada del
+manifiesto (el `Put` no se ejecutó), así que el prune — que borra por los ids del manifiesto —
+nunca los alcanza: el contenido de un archivo sobreviviría al archivo. `rollbackUntracked` los
+borra al detectar el fallo del upsert y deja el store como estaba.
+
+Lo que **no** cambia: `Run` sigue acumulando los errores por archivo y sigue con los demás. Una
+corrida con 500 archivos buenos y 1 malo es un buen día. Lo que se arregla es que el archivo
+malo no deja basura: ni puntos sin rastrear, ni un hermano sin puntos.
+
+Efecto colateral: un upsert fallido cuesta un `DeleteByIDs` extra.
+
 ---
 
 ## BUG-9 — `resources.batch` no controla el tamaño del lote de upsert
 
 **Severidad:** LOW
+**Estado:** 📝 **PROPUESTO** — commit `7491589` `docs(ingest): BUG-9 queda propuesto, no
+arreglado`. El arreglo exige tocar otro paquete (`cmd/argosctl` + `internal/config`), fuera del
+alcance de este encargo. La opción está escrita abajo.
 **Dónde:** `internal/ingest/ingest.go:89-91` y `cmd/argosctl/main.go:1495-1505`
 
 ### Qué se rompe
@@ -305,12 +342,45 @@ nuevo y explícito), en vez de un `64` hardcodeado. El default interno de 128 de
 algo más conservador, o al menos quedar documentado como "el lote por defecto cuando no se
 dice nada".
 
+### La propuesta (escrita)
+
+El arreglo es de una línea, pero **no en este paquete**: el que decide el lote de upsert es
+`cmd/argosctl`, y el valor del knob vive en `internal/config`. Los dos están fuera del alcance
+de este encargo (`internal/ingest` y sus tests).
+
+**Opción A (recomendada) — un knob nuevo y explícito para el upsert.** `resources.batch` es
+el lote del **embedder** (por defecto `1`, conservative: una llamada por vez al modelo). El
+lote del **upsert** es otra cosa: son puntos que ya están en memoria, y un lote grande ahí sólo
+sube el pico de RAM (~1600 MB con 1024 dims, ver `README.md` §RAM). Mezclarlos en un knob hace
+que el usuario baje la RAM sin poder y mueva el embedder sin querer.
+
+1. `internal/config/config.go`: agregar `UpsertBatch int \`yaml:"upsert_batch"\`` a `Resources`,
+   con default **64** en `Default()`.
+2. `cmd/argosctl/main.go:1502`: reemplazar el literal `BatchSize: 64` por
+   `BatchSize: cfg.Resources.UpsertBatch`.
+3. `cmd/argosctl/main.go`: agregar `resources.upsert_batch` al `set` de recursos, con el mismo
+   rango que `resources.batch`.
+
+**Opción B (la mínima) — reusar `resources.batch`.** Pasar `cfg.Resources.Batch` a
+`ingest.Options.BatchSize`. Es una línea, pero ata el lote del upsert al del embedder: con el
+default `1` de la config, cada punto se sube en su propia llamada a Qdrant. El índice se
+vuelve lento y `resources.batch` deja de significar "lote del embedder". **No recomendada.**
+
+**Lo que ya está resuelto dentro de este paquete:** `Options.BatchSize` sí se respeta dentro de
+`internal/ingest` (`upsertBatches`, `ingest.go:373-385`), y el default interno de **128** está
+documentado en `README.md` §3 y en el propio `Options`. Lo que falta es el cableado desde la
+config, que es exactamente lo que este encargo no puede tocar.
+
+Mientras tanto, el knob que el usuario puede tocar hoy (`resources.batch`) **sí** baja el lote
+del embedder y, con él, el pico de RAM del modelo — pero no el del upsert.
+
 ---
 
 ## BUG-10 — Un error de `manifest.Put` deja el archivo indexado sin estado
 
 **Severidad:** LOW
-**Dónde:** `internal/ingest/ingest.go:284-286`
+**Estado:** ✅ **arreglado** — commit `44cc074` `fix(ingest): un error del manifiesto no deja puntos sin estado (BUG-10)`
+**Dónde:** `internal/ingest/ingest.go:311-321` (el `man.Put` del archivo)
 
 ### Qué se rompe
 
@@ -339,6 +409,11 @@ mitad.
 manifiesto a mitad de camino; el `Put` falla, el error se registra y el `prune` posterior también
 falla porque el manifiesto está cerrado.
 
+`TestAManifestPutErrorLeavesNoUntrackedPoints` (`ingest_pipeline_test.go`) verifica el estado del
+store: el manifiesto se cae justo después del upsert, así que el `Put` que viene después falla. El
+test comprueba que **el store quedó vacío** (los puntos que se escribieron se revirtieron) y que
+el manifiesto **no** dice que el archivo esté indexado.
+
 ### Qué se espera
 
 Ninguna corrección urgente. Si se quiere robustez: escribir el estado del manifiesto **antes**
@@ -346,11 +421,37 @@ del upsert (con los chunks deseados) y borrarlo si el upsert falla. Así el mani
 declara algo que no está en el store. Es el mismo patrón que usa el prune
 (`DeleteByPayload` primero, `man.Delete` después).
 
+### El arreglo (aplicado)
+
+Se eligió la otra mitad de la alternativa: en vez de escribir el manifiesto antes, **se revierte
+el upsert cuando el manifiesto falla**. `rollbackUntracked` (el mismo helper de BUG-8) borra los
+puntos que se escribieron y que ninguna entrada del manifiesto conoce.
+
+Por qué esta y no la otra:
+
+- **Escribir el manifiesto antes rompe el orden que el módulo promete.** El README garantiza que
+  "el upsert va antes que el delete": si el embed falla, el archivo conserva sus puntos. Si el
+  manifiesto se escribiera primero y el upsert fallara, el manifiesto declararía chunks que
+  nunca llegaron al store — y el prune los borraría en la corrida siguiente como si fueran
+  basura, dejando el archivo sin nada. El fallo pasa de "queda de más" a "queda de menos".
+- **Revertir es local y no cambia el contrato.** `man.Put` sigue siendo la última operación del
+  archivo y el manifiesto sigue siendo la memoria del indexador entre corridas.
+
+Lo que cambia: un `Put` fallido ahora cuesta un `DeleteByIDs` extra y el archivo **no** queda
+indexado sin estado — la próxima corrida lo indexa desde cero, como si nunca hubiera pasado.
+
+Efecto colateral aceptado: si el rollback también falla (Qdrant caído mientras se guarda el
+manifiesto), el error se reporta con los dos: `put: ... (rollback: ...)`. El archivo puede
+quedar indexado sin estado, que es la situación que este bug arregla — pero ahora **se dice** en
+el error.
+
 ---
 
 ## BUG-11 — La corrida no es transaccional: el prune no sabe qué falló
 
 **Severidad:** LOW
+**Estado:** ✅ **arreglado** — commit `d0428b5` `fix(ingest): una corrida fallida no deja puntos
+sin rastrear (BUG-11)`.
 **Dónde:** `internal/ingest/ingest.go:116-120` y `ingest.go:322-343`
 
 ### Qué se rompe
@@ -374,21 +475,55 @@ es un cambio en la interfaz interna de `prune`, no un parche de una línea.
 
 ### Cómo se verifica
 
-No hay test aislado: es la lectura conjunta de `ingest.go:117-120` (se acumula el error y se
-sigue) y `ingest.go:322-343` (el prune no recibe esa lista).
+`TestAFailedStaleDeleteLeavesNoUntrackedPoints` (`ingest_prune_test.go`): el borrado de los
+chunks stale falla **después** de que el upsert ya escribió los puntos nuevos. Esos ids no
+están en ninguna entrada del manifiesto, así que el prune no los puede borrar nunca.
+
+El test verifica que **el store quedó como estaba**: ningún punto con el texto nuevo quedó
+suelto, el número de puntos de `a.md` es el de antes de la corrida y el manifiesto sigue con
+el hash anterior (la próxima corrida lo reindexa).
 
 ### Qué se espera
 
 `prune` debería recibir el conjunto de archivos que fallaron y saltárselos, o `Run` debería
 dejar el manifiesto de esos archivos marcado para reindexar.
 
+### El arreglo (aplicado)
+
+Ninguna de las dos alternativas: **el prune no necesita saber qué falló** si el store nunca
+queda con puntos que el manifiesto no conoce. La garantía se aplica en el punto donde se
+decide, no en el prune.
+
+`indexFile` tiene tres momentos en los que puede fallar **después** de haber escrito algo:
+
+| momento | qué queda en el store | arreglo |
+|---|---|---|
+| el upsert falla a mitad | los lotes que entraron | `rollbackUntracked` (BUG-8) |
+| el `manifest.Put` falla | los puntos nuevos, sin entrada que los conozca | `rollbackUntracked` (BUG-10) |
+| el borrado de chunks stale falla | los puntos nuevos, sin entrada que los conozca | **`rollbackUntracked` (este)** |
+
+El tercero era el que faltaba: el upsert ya había escrito los puntos nuevos y el borrado de
+los stale falla después. El archivo queda con contenido nuevo en el índice y con el manifiesto
+sin su entrada — y como el prune borra por los ids del manifiesto, esos puntos son
+inborables. El contenido del archivo sobrevive al archivo.
+
+Ahora las tres ramas llaman al mismo `rollbackUntracked`, que borra los ids que ninguna entrada
+del manifiesto conoce y deja los que sí (los de la versión anterior del archivo, que el
+manifiesto todavía describe).
+
+Lo que **no** cambia: `Run` sigue acumulando los errores por archivo y sigue con los demás.
+Una corrida con 500 archivos buenos y 1 malo es un buen día. Lo que se arregla es que el
+archivo malo no deja basura.
+
+Efecto colateral: un borrado fallido cuesta un `DeleteByIDs` extra.
+
 ---
 
 ## BUG-12 — El prune borra los archivos que no están en la lista que recibió `Run`
 
 **Severidad:** HIGH
-**Estado:** ✅ **arreglado** — commit `fix(ingest): no podar cuando la lista de entrada es
-parcial` (el hash exacto va en el mensaje del commit). `Options.Partial` + prune salteado
+**Estado:** ✅ **arreglado** — commit `d0bb481` `fix(ingest): no podar cuando la lista de
+entrada es parcial`. `Options.Partial` + prune salteado
 cuando la lista no es el corpus entero.
 **Dónde:** `internal/ingest/ingest.go:110-112` (`present`) y `internal/ingest/ingest.go:343-346`
 (`prune`)
@@ -508,7 +643,9 @@ se movieron al archivo nuevo.
 ## BUG-13 — Un chunk reusado conserva el payload viejo: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados
 
 **Severidad:** MEDIUM
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
+**Estado:** 📝 **PROPUESTO** — commit `d15087c` `docs(ingest): BUG-13 queda propuesto, no
+arreglado`. Las tres opciones de arreglo exigen tocar otro paquete (`internal/store/qdrant` o
+`internal/chunk`), fuera del alcance de este encargo. La opción recomendada está escrita abajo.
 **Dónde:** `internal/ingest/ingest.go:229-235` (el reuso) y `internal/ingest/ingest.go:249-271`
 (el payload)
 
@@ -597,13 +734,68 @@ mismo texto, el mismo modelo), pero los metadatos sí. Opciones:
 - **Sacar del payload lo que depende del archivo** y dejarlo en otro lado (un punto por archivo
   con los metadatos), para que el payload del chunk sea sólo lo intrínseco al chunk.
 
+### La propuesta (escrita)
+
+**Opción A (recomendada) — una operación de payload en el store, y re-escribir los chunks
+reusados.** Es la que respeta el diseño actual: el reuso existe para no re-embebar, y el
+vector de un chunk reusado **no cambia** (mismo texto, mismo modelo). Lo único que cambia son
+los metadatos, y los metadatos no viven en el vector.
+
+El arreglo tiene tres pasos, en tres paquetes:
+
+1. **`internal/store/qdrant`** — una operación nueva:
+
+   ```go
+   // SetPayload updates the payload of the given points without touching
+   // their vectors.
+   func (s *Store) SetPayload(ctx context.Context, collection string, ids []string, payload map[string]any) error
+   ```
+
+   El cliente de Qdrant ya la trae: `client.SetPayload(ctx, &qdrant.SetPayloadPoints{...})`
+   (`go-client@v1.20.1/qdrant/points.go:140`). Sin ella no hay forma de reescribir el payload
+   de un punto sin re-embebar.
+
+2. **`internal/ingest`** — exponerla en la interfaz `Store` (`ingest.go:33-42`) y, en el
+   reuso, reescribir el payload del chunk reusado. Ojo: el payload del chunk tiene dos mitades
+   — la **intrínseca** (`heading`, `chunk_index`, `content_hash`, `tokens`, `text`) y la **del
+   archivo** (`path`, `dirs`, `file_hash`, `mtime`, `tags`, `lang`). La del archivo es la que
+   cambia; la intrínseca no. Un `SetPayload` por chunk reusado con los campos del archivo
+   basta, y **no** re-embeba.
+
+3. **`internal/ingest`** — el `chunk_index` es el único campo intrínseco que puede quedar
+   viejo: si se inserta una sección antes, la posición de las siguientes cambia aunque su
+   texto no. Va en el mismo `SetPayload`.
+
+**Opción B — cambiar la granularidad del id** (`internal/chunk`): que el id dependa también de
+`tags` y `lang`. Es la más simple de escribir, pero **re-embebe el archivo entero cuando
+cambian los tags** — exactamente lo que el reuso por chunk evita. Y un cambio de tags genera
+ids nuevos para *todos* los chunks del archivo: el manifiesto queda con ids que no existen y
+la próxima corrida reindexa todo. **No recomendada.**
+
+**Opción C — sacar los metadatos del archivo del payload del chunk** y ponerlos en un punto
+por archivo. Es la más limpia a futuro (el payload del chunk queda sólo con lo intrínseco),
+pero es un **cambio de contrato**: `internal/service` lee `chunk_index` del payload
+(`engine.go:856`) y los filtros por `tags` (`--filter tags=nuevo`) dejarían de funcionar
+contra los chunks. Toca `internal/service` y el índice de payload de Qdrant.
+
+**Qué se pierde mientras tanto:** el índice miente sobre los metadatos de los archivos cuyo
+contenido no cambió de texto pero sí de metadatos — sobre todo los **tags**, que es la edit
+más común del vault. Un filtro por `tags=nuevo` no encuentra el archivo y
+`--filter tags=viejo` sí lo encuentra. El `chunk_index` de los resultados puede estar
+desfasado en uno. El `file_hash` y el `mtime` del payload quedan viejo, pero **el manifiesto
+manda** en esos dos: el prune borra por id de chunk, así que no hay daño en la poda.
+
+**Por qué no se arregla acá:** las tres opciones tocan `internal/store/qdrant`,
+`internal/chunk` o `internal/service`, que están fuera del alcance de este encargo. No se
+cambia el contrato de `Run` ni de `Options` para cerrar un MEDIUM a medias.
+
 ---
 
 ## BUG-14 — La ruta de "archivo vacío" se come el error del `manifest.Put`
 
 **Severidad:** MEDIUM
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
-**Dónde:** `internal/ingest/ingest.go:203`
+**Estado:** ✅ **arreglado** — commit `6d45c75` `fix(ingest): la ruta de archivo vacío reporta el error del manifiesto`
+**Dónde:** `internal/ingest/ingest.go:215` (la ruta de "documento sin chunks")
 
 ### Qué se rompe
 
@@ -644,14 +836,14 @@ inconsistente sin que nadie lo note.
 
 ### Cómo se verifica
 
-`TestEmptyFileIgnoresTheManifestPutError` (`ingest_regresion_test.go`):
+`TestEmptyFileReportsTheManifestPutError` (`ingest_regresion_test.go`):
 
 1. `a.md` con contenido → indexado → 5 puntos y una entrada con 5 chunks en el manifiesto.
 2. Se vacía el archivo.
 3. El store cierra el manifiesto en el momento del `DeleteByIDs` (`stubStore.onDeleteByIDs`), así
    que el `Put` que viene después falla.
-4. El test verifica que `stats.Errors` está **vacío** (el error se tragó) y que la entrada del
-   manifiesto **sigue con los 5 chunks viejos**, mientras los puntos ya no están en el store.
+4. El test verifica que `stats.Errors` **lista `a.md`** (el error ya no se traga) y que la entrada
+   del manifiesto **sigue con los 5 chunks viejos**, mientras los puntos ya no están en el store.
 
 ### Qué se espera
 
@@ -669,13 +861,24 @@ El arreglo mínimo (propagar el error) deja el store y el manifiesto desincroniz
 al menos **lo dice**. El arreglo completo es escribir el estado del manifiesto **antes** de
 borrar los puntos y revertirlo si el borrado falla.
 
+### El arreglo (aplicado)
+
+El `_ =` desapareció: la ruta de "documento sin chunks" propaga el error del `Put` como error por
+archivo, igual que la ruta normal. `Run` lo mete en `stats.Errors` y sigue con el archivo
+siguiente, así que la corrida ya no se reporta exitosa con el manifiesto roto.
+
+Lo que queda (es BUG-10, no este bug): el `DeleteByIDs` ya corrió, así que el store y el
+manifiesto pueden quedar desincronizados. La próxima corrida lo arregla sola: el archivo se
+reprocesa, `prev.Chunks` sigue listando los ids que ya no existen, el `DeleteByIDs` vuelve a
+correr (no-op) y el `Put` reescribe la entrada vacía.
+
 ---
 
 ## BUG-15 — Vaciar un archivo se reporta como "sin cambios"
 
 **Severidad:** LOW
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
-**Dónde:** `internal/ingest/ingest.go:205`
+**Estado:** ✅ **arreglado** — commit `3b48d88` `fix(ingest): vaciar un archivo se reporta como updated (BUG-15)`
+**Dónde:** `internal/ingest/ingest.go:201-227` (la ruta de "documento sin chunks")
 
 ### Qué se rompe
 
@@ -705,9 +908,13 @@ mirar.
 
 ### Cómo se verifica
 
-`TestEmptiedFileIsReportedAsSkipped` (`ingest_regresion_test.go`): se indexa `a.md`, se vacía, se
-reindexa. La corrida da `Skipped: 1, Updated: 0` y el store queda sin puntos. El test afirma
-ese comportamiento actual.
+`TestEmptiedFileIsReportedAsUpdated` (`ingest_regresion_test.go`): se indexa `a.md`, se vacía, se
+reindexa. La corrida da `Updated: 1, Skipped: 0` y el store queda sin puntos. El test afirma que
+el archivo vaciado **no** se reporta como "sin cambios".
+
+`TestEmptyingAFileDeletesItsPoints` (`ingest_pipeline_test.go`) afirmaba lo contrario
+(`Skipped: 2`): su aserción se **invirtió** a `Updated: 1, Skipped: 1` — el fixture tiene dos
+archivos y el que no cambió sigue siendo `skipped`.
 
 ### Qué se espera
 
@@ -720,13 +927,33 @@ return "updated", 0, 0, 0, nil
 Y en `Run`, separar el conteo: `stats.Skipped` para los que no cambiaron, `stats.Updated` (o un
 `stats.Emptied`) para los que quedaron vacíos.
 
+### El arreglo (aplicado)
+
+La ruta de "documento sin chunks" calcula la acción **antes** de devolver:
+
+```go
+action := "skipped"
+if len(prev.Chunks) > 0 {
+    action = "updated"
+}
+```
+
+`prev.Chunks` es el discriminante correcto: si el archivo tenía chunks, sus puntos acaban de
+borrarse y el índice cambió → `"updated"`. Si nunca tuvo chunks (un `.docx` vacío, un frontmatter
+sin cuerpo), no se borró nada y el archivo sigue igual → `"skipped"`.
+
+Se reutiliza la acción `"updated"`, que ya existe en el contrato de `Event.Action` y en el
+conteo de `Stats`: no hace falta una acción nueva ni un `Stats.Emptied`, así que **la API
+pública no cambia**. Un archivo vaciado ahora cuenta en `stats.Updated`, que es lo que el
+usuario lee para saber si el índice está al día.
+
 ---
 
 ## BUG-16 — La puerta rápida se come un cambio de contenido si el mtime y el tamaño no cambian
 
 **Severidad:** MEDIUM
-**Estado:** ❌ **sin corregir** (hallazgo de la revisión de regresión 2026-11-19)
-**Dónde:** `internal/ingest/ingest.go:162-165`
+**Estado:** ✅ **arreglado** — commit `cbada73` `fix(ingest): el hash del contenido es el único criterio de skip (BUG-16)`
+**Dónde:** `internal/ingest/ingest.go:167-180` (el chequeo de skip de `indexFile`)
 
 ### Qué se rompe
 
@@ -770,13 +997,14 @@ algo que no sabe.
 
 ### Cómo se verifica
 
-`TestFastPathSkipsAFileWhoseContentChanged` (`ingest_regresion_test.go`):
+`TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` (`ingest_regresion_test.go`):
 
 1. `a.md` con un cuerpo de 266 bytes → indexado.
 2. Se reescribe el contenido con **otro** texto del **mismo** tamaño y se le devuelve el mtime
    exacto que tenía al indexarse (`os.Chtimes`).
-3. La corrida da `Skipped: 1, Embed: 0`: el archivo se saltó.
-4. El test verifica que los puntos del store siguen con el texto **viejo**.
+3. La corrida da `Updated: 1, Embed > 0`: el archivo se reindexa.
+4. El test verifica que **ningún** punto del store lleva el texto **viejo** y que todos llevan el
+   **nuevo**.
 
 ### Qué se espera
 
@@ -789,6 +1017,27 @@ La puerta rápida tiene que usar una señal que sí cambie con el contenido. Opc
 - **Dejar de usar la puerta rápida** y hashear siempre: es lo más simple y lo más caro (un
   `sha256` por archivo por corrida). Para 6737 archivos es el precio de correctness.
 
+### El arreglo (aplicado)
+
+Se eligió la tercera: **el hash del contenido es el único criterio de skip**. La puerta rápida
+por `mtime+size` desapareció de `indexFile`.
+
+El costo está medido sobre el vault real (16 237 archivos; 65 MB de Markdown y 1 GB de PDF):
+leer y hashear todo el corpusindexable son **~1,8 s** por corrida. Contra eso, el índice ya no
+puede mentir sobre el contenido del vault: un cambio con el mismo `mtime` y el mismo tamaño se
+detecta siempre.
+
+Lo que **no** cambió: `mtime` y `size` siguen en el manifiesto (`manifest.FileState`) y en el
+payload. Ya no deciden el skip, pero son datos que el resto del sistema usa y que los tests
+miran. El campo `MTime` del manifiesto quedó con la semántica que tenía (`internal/vault` lo
+produce en segundos y `internal/ingest` lo copia tal cual): cambiarlo a nanosegundos sería un
+arreglo **parcial** — mata el caso del mismo segundo pero no el de `rsync -a`/`cp -p`, que
+restituyen el `mtime` completo. Como la regla dura era no tocar `internal/manifest` ni
+`internal/vault`, la opción que arregla el bug entero sin tocar otros paquetes es la elegida.
+
+Efecto colateral aceptado: un archivo **tocado** pero con el mismo contenido ahora se hashea
+antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el costo.
+
 ---
 
 ## Resumen
@@ -798,15 +1047,15 @@ La puerta rápida tiene que usar una señal que sí cambie con el contenido. Opc
 | BUG-5 | HIGH | `ingest.go:333` | ✅ arreglado: el prune borra por `file_hash`: dos archivos con contenido idéntico se pisan y uno desaparece del índice |
 | BUG-6 | HIGH | `ingest.go:215` | ✅ arreglado: cambiar de modelo re-embebe los chunks (antes: el manifiesto declaraba el modelo nuevo, los vectores eran del viejo) |
 | BUG-7 | MEDIUM | `ingest.go:189-195` | ✅ arreglado: vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
-| BUG-8 | MEDIUM | `ingest.go:322-343` | el prune borra archivos cuyo upsert falló: una corrida fallida deja el índice peor |
-| BUG-9 | LOW | `ingest.go:89-91` | `resources.batch` no controla el lote de upsert: `argosctl index` manda un `64` hardcodeado |
-| BUG-10 | LOW | `ingest.go:284-286` | un `manifest.Put` fallido deja el archivo indexado sin estado (se recupera en la corrida siguiente) |
-| BUG-11 | LOW | `ingest.go:116-120` | la corrida no es transaccional: el prune no sabe qué archivos fallaron |
-| **BUG-12** | **HIGH** | `ingest.go:110-112`, `ingest.go:343-346` | **el prune borra del store y del manifiesto todo archivo que no vino en la lista**: `--path`, `--limit` o un filtro vacío dejan el índice a medias o lo borran entero |
-| **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | **un chunk reusado conserva el payload viejo**: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice |
-| **BUG-14** | **MEDIUM** | `ingest.go:203` | **la ruta de archivo vacío descarta el error del `manifest.Put`**: el store y el manifiesto quedan desincronizados y la corrida se reporta exitosa |
-| **BUG-15** | **LOW** | `ingest.go:205` | **vaciar un archivo se reporta como "skipped"**: el usuario ve "sin cambios" cuando perdió contenido del índice |
-| **BUG-16** | **MEDIUM** | `ingest.go:162-165` | **la puerta rápida se come un cambio de contenido** si el mtime y el tamaño no cambian (`rsync -a`, `cp -p`, resolución de un segundo) |
+| BUG-8 | MEDIUM | `ingest.go:322-343` | ✅ arreglado: la corrida fallida dejaba puntos sin rastrear (el upsert a medias no se revertía) y el prune de una entrada vieja borraba por hash de contenido, llevándose los puntos del hermano con el mismo contenido |
+| BUG-9 | LOW | `ingest.go:89-91` | 📝 **PROPUESTO**: `resources.batch` no controla el lote de upsert — `argosctl index` manda un `64` hardcodeado; el cableado cae en `cmd/argosctl` + `internal/config` (fuera de alcance) |
+| BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
+| BUG-11 | LOW | `ingest.go:116-120` | ✅ arreglado: la corrida no era transaccional — el borrado de chunks stale que fallaba dejaba los puntos nuevos sin entrada en el manifiesto (inborables por el prune) |
+| BUG-12 | HIGH | `ingest.go:110-112`, `ingest.go:343-346` | ✅ arreglado (`d0bb481`): el prune borraba del store y del manifiesto todo archivo que no vino en la lista — `--path`, `--limit` o un filtro vacío dejaban el índice a medias o lo borraban entero |
+| **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | 📝 **PROPUESTO**: **un chunk reusado conserva el payload viejo** — `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice. El arreglo necesita una operación de payload en `internal/store/qdrant` (fuera de alcance) |
+| BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |
+| BUG-15 | LOW | `ingest.go:201-227` | ✅ arreglado: vaciar un archivo se reportaba como "skipped" — el usuario veía "sin cambios" cuando había perdido contenido del índice |
+| **BUG-16** | **MEDIUM** | `ingest.go:167-180` | ✅ arreglado: la puerta rápida se comía un cambio de contenido si el mtime y el tamaño no cambiaban (`rsync -a`, `cp -p`, resolución de un segundo) — ahora decide sólo el hash |
 
 ### Nota sobre el alcance
 
@@ -826,4 +1075,30 @@ comportamiento **actual**; el mensaje de fallo de cada uno dice qué invertir cu
 **Excepción:** BUG-6 ya está **arreglado** (commit `fix(ingest): re-embeder cuando cambia el
 modelo`, HEAD de `mod/ingest-fixes`): su test documentaba el bug y ahora afirma lo contrario.
 BUG-5 y BUG-7 también están arreglados (`f602c2a` y `0a5cbfb`).
-BUG-8, BUG-9, BUG-10, BUG-11, BUG-12, BUG-13, BUG-14, BUG-15 y BUG-16 siguen **sin corregir**.
+
+### La tanda MED/LOW de `mod/ingest-med2` (2026-11-24)
+
+Ocho entradas (BUG-8 a BUG-16), cada una cerrada con un commit propio. **Ninguna quedó sin
+estado.**
+
+| entrada | estado | commit |
+|---|---|---|
+| BUG-8 | ✅ arreglado | `1db5017` — la corrida fallida no deja puntos sin rastrear |
+| BUG-9 | 📝 propuesto | `7491589` — el cableado del lote de upsert cae en otro paquete |
+| BUG-10 | ✅ arreglado | `44cc074` — un error del manifiesto no deja puntos sin estado |
+| BUG-11 | ✅ arreglado | `d0428b5` — la corrida fallida no deja puntos sin rastrear |
+| BUG-13 | 📝 propuesto | `d15087c` — el payload del chunk reusado necesita una operación en el store |
+| BUG-14 | ✅ arreglado | `6d45c75` — la ruta de archivo vacío reporta el error del manifiesto |
+| BUG-15 | ✅ arreglado | `3b48d88` — vaciar un archivo se reporta como updated |
+| BUG-16 | ✅ arreglado | `cbada73` — el hash del contenido es el único criterio de skip |
+
+**Seis arregladas con test, dos propuestas.** BUG-12 ya estaba cerrado en `d0bb481` y no se
+reabrió.
+
+Los tests que documentaban un bug **no se borraron**: se invirtieron. `TestEmptiedFileIsReportedAsUpdated`
+afirmaba el "sin cambios" viejo; `TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` afirmaba
+que el cambio con el mismo `mtime` se perdía. Los de BUG-13 (`TestReusedChunksKeepTheOldPayload`,
+`TestReusedChunksKeepTheOldChunkIndex`) **siguen documentando el bug**: es lo que prueba que
+sigue abierto.
+
+Cobertura del paquete: **100.0%** (60 tests), sin bajar de la línea de base.
