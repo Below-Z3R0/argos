@@ -71,10 +71,32 @@ func applyDefaults(opts Options) Options {
 	return opts
 }
 
+// tokenizer is the part of the Rust tokenizer that the module uses.
+//
+// It is an interface so the tests can substitute one that records what
+// happens to it: the tokenizer is native memory and the module has to
+// release it exactly once.
+type tokenizer interface {
+	EncodeWithOptionsErr(text string, addSpecialTokens bool,
+		opts ...tokenizers.EncodeOption) (tokenizers.Encoding, error)
+	Close() error
+}
+
+// openTokenizer opens the tokenizer file.
+//
+// It is a variable so the tests can put a fake in its place.
+var openTokenizer = func(path string) (tokenizer, error) {
+	tok, err := tokenizers.FromFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return tok, nil
+}
+
 // Reranker is a cross-encoder session.
 type Reranker struct {
 	session   *ort.DynamicAdvancedSession
-	tok       *tokenizers.Tokenizer
+	tok       tokenizer
 	cls, sep  int64
 	maxTokens int
 	pairLimit int
@@ -96,10 +118,19 @@ func New(opts Options) (*Reranker, error) {
 			return nil, err
 		}
 	}
-	tok, err := tokenizers.FromFile(opts.TokenizerPath)
+	tok, err := openTokenizer(opts.TokenizerPath)
 	if err != nil {
 		return nil, fmt.Errorf("rerank: tokenizer: %w", err)
 	}
+	// From here on the tokenizer belongs to this function: every failure
+	// has to release it, because its memory is native and a failed load
+	// would leave it alive until the process ends.
+	opened := false
+	defer func() {
+		if !opened {
+			_ = tok.Close()
+		}
+	}()
 
 	// One environment per process, shared with embed. The library is
 	// resolved with the same discovery as the rest of the app: the copy
@@ -133,6 +164,7 @@ func New(opts Options) (*Reranker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rerank: open session: %w", err)
 	}
+	opened = true
 	return &Reranker{
 		session: session, tok: tok, cls: ids[0], sep: ids[1],
 		maxTokens: opts.MaxTokens, pairLimit: opts.PairTokens, batch: opts.BatchSize,

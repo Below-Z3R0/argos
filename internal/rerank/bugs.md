@@ -406,6 +406,14 @@ así que el escaneo del JSON es la vía.
 
 ## BUG-7 — `New` no libera el tokenizer si la sesión falla
 
+**Estado:** ✅ **arreglado** — `fix(rerank): el tokenizer se libera cuando el modelo no
+abre`. `New` marca el tokenizer como suyo desde el momento en que lo carga y
+lo libera en el camino de error (`defer` con el flag `opened`). El campo
+`tok` pasó a ser una interfaz mínima (`tokenizer`) para que el test pueda
+poner un fake que cuenta las liberaciones. Cubierto por
+`TestNewReleasesTheTokenizerWhenTheSessionFails` y
+`TestNewKeepsTheTokenizerOfAWorkingModel`.
+
 **Severidad:** LOW
 **Archivo:** `internal/rerank/rerank.go:73-112`
 
@@ -432,8 +440,14 @@ limpian a medias.
 instrumentar el allocator de Rust). **No verificado en ejecución**: queda
 como lectura de código.
 
-**Arreglo:** `defer tok.Close()` apenas se carga, con un flag para no
-cerrarlo dos veces en el camino feliz.
+**Arreglo:** un `defer` con un flag `opened` apenas se carga el tokenizer:
+en el camino feliz el flag queda en `true` y el `defer` no hace nada; en
+cualquier error el tokenizer se libera.
+
+El campo `tok` pasó de `*tokenizers.Tokenizer` a una interfaz con los dos
+métodos que el módulo usa (`EncodeWithOptionsErr` y `Close`). La firma
+pública de `New` no cambia: es un cambio interno que además permite
+verificar la liberación con un fake.
 
 ---
 
@@ -461,8 +475,15 @@ que las dos librerías tengan guards para no hacer doble free. No es un bug
 verificado: **no verificado en ejecución**, queda como lectura de código, y
 las guardas de ambas librerías existen.
 
-**Arreglo:** poner `r.session = nil` y `r.tok = nil` después de liberar, para
-que el estado refleje que el objeto ya no sirve.
+**Arreglo:** `Close` libera la sesión y el tokenizer y deja los dos en
+`nil`. El segundo llamado ve que no hay nada que liberar y devuelve `nil`.
+El estado del objeto dice que ya no sirve, y `runBatch` y `encode` lo
+comprueban: un `Score` posterior al `Close` devuelve un error en vez de
+usar una sesión liberada.
+
+El `defer so.Destroy()` y el `defer` del tokenizer liberan cosas de
+distinto: el primero las opciones de la sesión (que son de ORT) y el segundo
+el tokenizer (que es de Rust).
 
 ---
 
