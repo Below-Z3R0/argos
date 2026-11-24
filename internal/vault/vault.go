@@ -102,9 +102,6 @@ func dirSet(values []string) (names, paths map[string]bool) {
 // followed to enter it), but the path that leaves the package is the one the
 // caller knows: `~/Vault/a.md`, not `/mnt/datos/a.md`.
 func underRoot(root, rel string) string {
-	if rel == "." {
-		return root
-	}
 	return filepath.Join(root, filepath.FromSlash(rel))
 }
 

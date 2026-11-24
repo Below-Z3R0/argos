@@ -790,6 +790,11 @@ parcial. `Walk` sigue existiendo con su firma de siempre.
 | MEDIUM | 3 | No, pero cada uno cambia qué se indexa |
 | LOW | 3 | No |
 
+**El HIGH de la raíz symlinkada fue el que había que mirar antes de indexar el vault completo**: es
+el único que puede borrar lo ya indexado sin error visible. Ya está arreglado (`9447283`), y ahora
+el caso hermano —un recorrido parcial— también lo está (`36b96ac`).
+
+
 ---
 
 ## Tanda MED/LOW — 2026-11-24 (rama `mod/vault-med2`)
@@ -801,21 +806,21 @@ pierde) o **propuesta** (con la opción escrita).
 | # | Severidad | Entrada | Estado | Commit |
 |---|---|---|---|---|
 | 1 | MEDIUM | `ExcludeDirs` saltea por nombre base, en cualquier profundidad | ✅ arreglado | `fc54311` |
-| 2 | MEDIUM | Un directorio oculto no está excluido salvo que esté en la lista | 📌 propuesta | `1e0d0e6` |
-| 3 | MEDIUM | `.gitignore` no se sigue, y no hay forma de pedirlo | ⛔ aceptado | `d2a3f4c` |
+| 2 | MEDIUM | Un directorio oculto no está excluido salvo que esté en la lista | 📌 propuesta | `2c3191b` |
+| 3 | MEDIUM | `.gitignore` no se sigue, y no hay forma de pedirlo | ⛔ aceptado | `9d71c2e` |
 | 4 | MEDIUM | `Hash` lee el archivo entero sin verificar nada antes | ✅ arreglado (+ propuesta) | `08870f2` |
-| 5 | MEDIUM | `File.MTime` tiene granularidad de un segundo | 📌 propuesta | `3f2b8a1` |
+| 5 | MEDIUM | `File.MTime` tiene granularidad de un segundo | 📌 propuesta | `72561cc` |
 | 6 | MEDIUM | Con la raíz symlink, `File.Path` queda bajo la raíz resuelta | ✅ arreglado | `db29bef` |
 | 7 | MEDIUM | `File.Path` no es absoluto cuando la raíz es relativa | ✅ arreglado | `5d803f4` |
 | 8 | LOW | El error de la raíz y el error del recorrido no se envuelven igual | ✅ arreglado | `b13f6dd` |
-| 9 | LOW | `Walk` no distingue "no hay archivos" de "el filtro no matchea nada" | 📌 propuesta | `6c4e9d7` |
+| 9 | LOW | `Walk` no distingue "no hay archivos" de "el filtro no matchea nada" | 📌 propuesta | `1bfd282` |
 | 10 | LOW | `Summarize` no distingue "extensión vacía" de "sin extensión" | ✅ arreglado | `62d9aa0` |
 | 11 | LOW | `ExcludeDirs` matchea por nombre base con mayúsculas/minúsculas exactas | ✅ arreglado | `4ebb169` |
 
 Los hashes de las propuestas y del aceptado son los de los commits de documentación: cada
 entrada tiene su commit.
 
-**Los siete arreglos** (6 MEDIUM/LOW + la sospecha del `EvalSymlinks`) no cambian ninguna
+**Ocho arreglos** (siete de las once entradas + la sospecha del `EvalSymlinks`) no cambian ninguna
 firma pública: `Walk`, `WalkChecked`, `Hash` y `Summarize` mantienen su firma. Lo que sí cambió
 es el **comportamiento**, en cuatro puntos que los callers tienen que conocer:
 
@@ -828,11 +833,10 @@ es el **comportamiento**, en cuatro puntos que los callers tienen que conocer:
    (`"build"`), y el match de nombres ignora mayúsculas.
 
 **Las cuatro propuestas** (#2, #4 parcial, #5, #9) quedan escritas con su opción y su motivo en
-las secciones de arriba.
+las secciones de arriba. **El aceptación** (#3) queda con su motivo técnico y con qué se pierde.
 
-**El HIGH de la raíz symlinkada fue el que había que mirar antes de indexar el vault completo**: es
-el único que puede borrar lo ya indexado sin error visible. Ya está arreglado (`9447283`), y ahora
-el caso hermano —un recorrido parcial— también lo está (`36b96ac`).
+Los ocho arreglos son: `4ebb169`, `5d803f4`, `db29bef`, `b13f6dd`, `62d9aa0`, `fc54311`,
+`08870f2` y `8689009`.
 
 *(Los dos HIGH de arriba están arreglados — `9447283` y `e0cee16`, más `36b96ac` y `c51e014` para
 los de la revisión del 2026-11-19.)*
