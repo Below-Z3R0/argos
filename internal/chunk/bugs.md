@@ -61,9 +61,15 @@ tocó.
 
 ## B-11 — El overlap se suma al presupuesto ya gastado: el chunk excede `MaxTokens`
 
+**Estado:** ✅ **ARREGLADO** (2026-11-23) · **Test (invertido):**
+`TestOverlapNeverPushesTheChunkOverMaxTokens`,
+`TestOverlapNeverPushesTheChunkOverMaxTokensWithProdDefaults` ·
+**Arreglo:** el overlap reinyectado se recorta contra el espacio que queda en
+el presupuesto del chunk que lo recibe (`room = budget - tokens(pieza)`), así
+que nunca empuja el total por encima de `MaxTokens`. ·
 **Severidad:** alta · **Archivo:** `chunk.go:152-164` (`pack`) ·
 **Consecuencia de:** `1c10505` (arregló `splitWords` pero no esta vía) ·
-**Reproducir:** `TestCharacterization_OverlapPushesChunkOverMaxTokens`,
+**Reproducir (antes):** `TestCharacterization_OverlapPushesChunkOverMaxTokens`,
 `TestCharacterization_OverlapPushesChunkOverMaxTokensWithProdDefaults`
 
 `pack` arma los chunks de a una pieza. Cuando una pieza no entra, hace flush

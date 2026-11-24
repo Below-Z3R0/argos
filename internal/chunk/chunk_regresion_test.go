@@ -16,7 +16,10 @@ import (
 // corrija el bug, estos tests tienen que fallar a proposito. Por eso llevan
 // el prefijo TestCharacterization_.
 //
-// No se toco ningun test existente.
+// Cuando un bug se corrige su test NO se borra: se invierte la asercion y
+// pierde el prefijo TestCharacterization_.
+//
+// B-11 ya esta corregido (2026-11-23): sus dos tests quedaron invertidos.
 
 func repWords(n int) string {
 	b := &strings.Builder{}
@@ -28,7 +31,8 @@ func repWords(n int) string {
 
 // B-11: el overlap se reinyecta al chunk siguiente SIN volver a contrastarlo
 // con el presupuesto. El chunk resultante excede MaxTokens.
-func TestCharacterization_OverlapPushesChunkOverMaxTokens(t *testing.T) {
+func TestOverlapNeverPushesTheChunkOverMaxTokens(t *testing.T) {
+	// El caso que empujaba el chunk a 121 tokens con MaxTokens = 100.
 	body := repWords(20) + "\n\n" + repWords(20) + "\n\n" + repWords(80)
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
 		{Level: 1, Heading: "A", Path: "A", Lines: []string{body}},
@@ -38,17 +42,16 @@ func TestCharacterization_OverlapPushesChunkOverMaxTokens(t *testing.T) {
 	if len(chunks) != 2 {
 		t.Fatalf("expected 2 chunks, got %d", len(chunks))
 	}
-	if chunks[1].Tokens <= 100 {
-		t.Fatalf("expected the overlap to push the chunk over MaxTokens, got %d tokens",
-			chunks[1].Tokens)
-	}
-	if chunks[1].Tokens != 121 {
-		t.Fatalf("tokens = %d, want 121", chunks[1].Tokens)
+	for i, c := range chunks {
+		if c.Tokens > 100 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 100", i, c.Tokens)
+		}
 	}
 }
 
-// B-11: lo mismo con los defaults de produccion (chunking 800/500/120).
-func TestCharacterization_OverlapPushesChunkOverMaxTokensWithProdDefaults(t *testing.T) {
+// B-11: lo mismo con los defaults de produccion (chunking 800/500/120): el
+// chunk que recibia el overlap medía 821 tokens con MaxTokens = 800.
+func TestOverlapNeverPushesTheChunkOverMaxTokensWithProdDefaults(t *testing.T) {
 	body := repWords(60) + "\n\n" + repWords(60) + "\n\n" + repWords(700)
 	doc := parse.Document{Rel: "d.md", Title: "A", Sections: []parse.Section{
 		{Level: 1, Heading: "A", Path: "A", Lines: []string{body}},
@@ -59,12 +62,10 @@ func TestCharacterization_OverlapPushesChunkOverMaxTokensWithProdDefaults(t *tes
 	if len(chunks) < 2 {
 		t.Fatalf("expected at least 2 chunks, got %d", len(chunks))
 	}
-	if chunks[1].Tokens <= 800 {
-		t.Fatalf("expected the overlap to push the chunk over MaxTokens, got %d tokens",
-			chunks[1].Tokens)
-	}
-	if chunks[1].Tokens != 821 {
-		t.Fatalf("tokens = %d, want 821", chunks[1].Tokens)
+	for i, c := range chunks {
+		if c.Tokens > 800 {
+			t.Fatalf("chunk %d has %d tokens, MaxTokens is 800", i, c.Tokens)
+		}
 	}
 }
 
