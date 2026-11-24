@@ -13,9 +13,53 @@ que la medición sirva de poco.
 
 ---
 
+# Tanda MED/LOW — 2026-11-24 (`mod/resources-med2`)
+
+Las 13 entradas MED/LOW abiertas de este módulo quedaron con estado final. Ninguna quedó
+sin estado: cada una tiene commit, motivo o propuesta, y **qué se pierde** si no se hace.
+
+| Entrada | Severidad | Estado | Commit | Qué quedó |
+|---|---|---|---|---|
+| BUG-16 | HIGH | ✅ arreglado | `f23b1e5` | Las aserciones miden las **dos** ramas (host y cgroup); la suite queda verde dentro de un contenedor con `--memory` |
+| BUG-12 | MEDIUM | ✅ arreglado | `3c7e7fe` | Las dos jerarquías de cgroup se leen y gana la **más estricta** |
+| BUG-14 | MEDIUM | ✅ arreglado | `64482c8` | La cache reclamable del cgroup se cuenta como **disponible**, igual que en la rama del host |
+| BUG-05 | LOW | ✅ arreglado | `624f219` | `Dedicated()` sigue el **hardware** (`mem_info_vram`), no el vendor |
+| BUG-09 | LOW | ✅ arreglado | `0e1d51e` | `DetectWithError()` separa "no hay GPU" de "no pude mirar"; `Detect()` no cambia |
+| BUG-17 | LOW | ✅ arreglado | `fc405b4` | El nombre sale de la mejor fuente: `product_name`, el `Model:` de NVIDIA, o el `PCI_ID` |
+| BUG-01 | MEDIUM | ✅ ACEPTADO | `45df477` | El reparto "mide acá, decide el service" es intencional; el síntoma real es de `internal/mcp` |
+| BUG-03 | MEDIUM | 📌 PROPUESTA | `42a98af` | Medir el swap como dato aparte (`SwapFreeMB`, `SwapLimitMB`); la política la decide el service |
+| BUG-04 | MEDIUM | 📌 PROPUESTA | `3c2bacc` | El guardián de RSS en este módulo, o `config` borra el campo hasta que exista |
+| BUG-06 | MEDIUM | 📌 PROPUESTA | `a59564d` | `ARGOS_SKIP_RAM_CHECK=1` en `internal/service`, con aviso en el log |
+| BUG-15 | MEDIUM | 📌 PROPUESTA | `ad7aff2` | Un lock de admisión global en el service, o una reserva que exponga el módulo |
+| BUG-18 | MEDIUM | 📌 PROPUESTA | `d65edc5` | Que los consumidores dejen de pasar `device_id` a ORT |
+| BUG-07 | LOW | 📌 PROPUESTA | `1ea5e8e` | El margen vive con el catálogo y es proporcional: `RAMMB + max(256, RAMMB/8)` |
+
+**Verificación del cierre.** Cada entrada ARREGLADA tiene **RED real**: el test falla con el
+código viejo y pasa con el nuevo.
+
+| Entrada | RED (código viejo) | GREEN (código nuevo) |
+|---|---|---|
+| BUG-16 | `docker run --memory=256m` → 3 tests FAIL (`outside the window`, `below MemFree`) | los 8 tests PASS en el mismo contenedor |
+| BUG-12 | `availableRAMMB = 3012 MB, want 512` | `ok` |
+| BUG-14 | `availableRAMMB = 466 MB, want 1143` | `ok` |
+| BUG-05 | `card0 (APU de AMD, 0 bytes de VRAM) = dedicada` | `ok` |
+| BUG-17 | `Name = "", want "NVIDIA GeForce RTX 3060"` | `ok` |
+| BUG-09 | el error se perdía: `detectIn` devolvía `nil` | `ok` (y `Detect()` no cambió) |
+
+Las entradas PROPUESTA y ACEPTADA **no** se arreglaron a la fuerza: cada una dice qué paquete
+o contrato hace falta y qué se pierde mientras tanto. La regla del encargo —"no toques
+`internal/service` salvo que el encargo lo pida"— es la razón de fondo de seis de las siete.
+
+---
+
+---
+
 ## BUG-01 — El módulo mide y el service decide: el error "RAM insuficiente" no sale de aquí
 
 **Estado:** ✅ **ACEPTADO** — el reparto "este módulo mide, `internal/service` decide" es intencional y está documentado en el README. El síntoma real (el daemon de `internal/mcp` descarta su error) es de otro paquete.
+
+**Commit:** `45df477`
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/resources/detect.go:105-124` (la medición),
 `internal/service/engine.go:797-810` (la decisión)
@@ -138,6 +182,9 @@ func availableMB() int {
 ## BUG-03 — `MemAvailable` no ve el swap ni el RSS de nadie
 
 **Estado:** 📌 **PROPUESTA** — la mitad "RSS de nadie" no es exacta (el `MemAvailable` del host ya descuenta la memoria que otros procesos tienen tomada) y la mitad del swap necesita una decisión de política que no es de este módulo.
+
+**Commit:** `42a98af`
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/resources/detect.go:107-124`
 
@@ -208,6 +255,9 @@ lleno", así que el guard no tiene con qué trabajar.
 ## BUG-04 — `pause_at_pct` se parsea, se valida y nadie lo lee
 
 **Estado:** 📌 **PROPUESTA** — el campo es de `internal/config` y su consumidor natural (el guardián de RSS) sería de otro paquete: cerrarlo acá exige tocar `config` y el camino de admisión.
+
+**Commit:** `3c2bacc`
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/config/config.go:109` (declaración),
 `internal/config/config.go:141` (default 90),
@@ -275,6 +325,9 @@ campo inexistente: el primero promete un control de memoria que no está.
 propia si el driver publica un tamaño mayor que cero (`cardN/device/mem_info_vram`); una APU
 integrada en la CPU publica 0. Cuando el driver no publica nada, **no hay evidencia** y la regla
 del vendor queda como respaldo (una GPU que nadie escaneó se comporta como antes).
+
+**Commit:** `624f219`
+
 **Severidad:** LOW
 **Archivo:** `internal/resources/detect.go:39`
 
@@ -328,6 +381,9 @@ externo, o el `lspci`), que es material para otro encargo.
 ## BUG-06 — El guard no tiene override: no hay forma de forzar la carga
 
 **Estado:** 📌 **PROPUESTA** — el guard se evalúa en `internal/service` (`engine.go:797-810`), así que el override tiene que estar donde el guard vive: este módulo solo entrega el número.
+
+**Commit:** `a59564d`
+
 **Severidad:** MEDIUM
 **Archivo:** `internal/resources/detect.go:105-124` (la fuente),
 `internal/service/engine.go:797-810` (el guard)
@@ -381,6 +437,9 @@ no el escurrimiento.
 ## BUG-07 — El margen `RAMMB + 256` está hardcodeado en otro módulo y no escala
 
 **Estado:** 📌 **PROPUESTA** — el margen pertenece al catálogo, no a este módulo: el cambio es de contrato (`ram_mb` pasa a ser "necesario + margen") y de paquete (`internal/registry` + `internal/service`).
+
+**Commit:** `1ea5e8e`
+
 **Severidad:** LOW
 **Archivo:** `internal/service/engine.go:34`,
 `internal/service/engine.go:805`
@@ -488,6 +547,9 @@ sería peor. Pero ahora los dos casos son **números distintos** y el consumidor
 **Estado:** ✅ **arreglado** — `DetectWithError()` dice qué pasó: lista vacía **sin** error = "no hay
 GPU"; error = "no pude mirar". `Detect()` sigue igual (devuelve `nil`, sin error) para no cambiar a
 sus tres callers.
+
+**Commit:** `0e1d51e`
+
 **Severidad:** LOW
 **Archivo:** `internal/resources/detect.go:42-48`
 
@@ -740,6 +802,9 @@ Cubierto por `TestRegresionCgroupExhaustedReturnsZero` (en el módulo) y por `Te
 **Estado:** ✅ **arreglado** — las dos jerarquías se leen y gana la **más estricta**. El
 `readLimit` nuevo filtra el centinela de "sin límite" (`max` en v2, `>= 1<<60` en v1) en **las
 dos** ramas: la asimetría (solo v1 lo filtraba) era una bomba de tiempo.
+
+**Commit:** `3c7e7fe`
+
 **Archivo:** `internal/resources/detect.go:155-171`
 
 ```go
@@ -838,6 +903,9 @@ puedo medir el uso".
 que vive al lado del archivo de límite), así que las dos ramas contestan la misma pregunta: cuánta
 memoria se puede entregar sin ir a swap. El tmpfs (`shmem`) se resta: es cache por nombre pero el
 kernel no puede tirarla sin swapearla.
+
+**Commit:** `64482c8` (formato: `a0fca65`)
+
 **Archivo:** `internal/resources/detect.go:120-129`
 
 `memory.current` **incluye** la page cache file-backed, que el kernel puede
@@ -900,6 +968,9 @@ como usada— es la que ya existía y produce el "RAM insuficiente" falso.
 ## BUG-15 — MEDIUM — El snapshot no reserva: dos cargas concurrentes se aprueban contra la misma cifra
 
 **Estado:** 📌 **PROPUESTA** — el arreglo es un lock de admisión global, y los locks viven en `internal/service` (`engine.go:665` y `engine.go:729`): este módulo no puede decidir el orden de las cargas.
+
+**Commit:** `ad7aff2`
+
 **Archivo:** `internal/resources/detect.go:110` (la medición),
 `internal/service/engine.go:691` y `engine.go:753` (las dos decisiones),
 `engine.go:665` y `engine.go:729` (las dos claves de lock)
@@ -953,6 +1024,9 @@ MemAvailable del host") ahora miden **las dos ramas** que el módulo puede tomar
 del cgroup. El valor tiene que caer dentro de **alguna** de las ventanas medidas alrededor de la
 llamada. Verificado con RED real: el binario viejo falla 3 tests en un contenedor de 256 MB y el
 nuevo pasa los 8.
+
+**Commit:** `f23b1e5` (robustez de la ventana: `7c87101`)
+
 **Archivo:** `internal/resources/detect_ram_test.go:93-99` y `:142-144`
 (las aserciones), `internal/resources/tests.md:106` y
 `internal/resources/README.md:161` (la documentación que quedó vieja)
@@ -1030,6 +1104,9 @@ el módulo lea una u otra.
 `Model:` que publica el driver NVIDIA en `/proc/driver/nvidia/gpus/<slot>/information` después, y
 como último recurso el **PCI id** del `uevent`. Una tarjeta sin ninguna fuente de nombre conserva el
 nombre vacío: el módulo no inventa strings.
+
+**Commit:** `fc405b4`
+
 **Archivo:** `internal/resources/detect.go:67`
 
 ```go
@@ -1090,6 +1167,9 @@ o sea una dependencia que este módulo no tiene y no debería tener.
 ## BUG-18 — MEDIUM — `GPU.Index` es el número de tarjeta DRM y se consume como `device_id` de CUDA: dos espacios de índices distintos
 
 **Estado:** 📌 **PROPUESTA** — el índice de CUDA no se puede derivar de sysfs, y los dos consumidores que pasan `device_id` (`internal/embed`, `internal/rerank`) están fuera del alcance de este encargo.
+
+**Commit:** `d65edc5`
+
 **Archivo:** `internal/resources/detect.go:55-57` (de dónde sale el índice),
 `internal/embed/ort.go:229` y `internal/rerank/rerank.go:388` (dónde se usa)
 
@@ -1115,6 +1195,8 @@ el número de tarjeta.
 **Estado:** el desajuste está verificado leyendo los dos lados y la doc de
 ordenamiento de CUDA; **no se reprodujo en runtime** porque esta máquina no
 tiene GPU NVIDIA.
+
+**Commit:** `d65edc5`
 
 **Por qué importa:** en el caso típico de un portátil (Intel iGPU + NVIDIA
 dGPU), `Best()` elige la NVIDIA con `Index: 1` y se le pide el device CUDA
