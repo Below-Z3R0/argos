@@ -390,19 +390,40 @@ decisión de cuánto es "mucho" es del que despliega, no del módulo.
 ## BUG-009 — `Content-Type` de las respuestas de error no es JSON
 
 **Severidad:** LIMITACIÓN
-**Archivo:** `server.go:82`, `server.go:106`, `server.go:132`, `server.go:149`, `server.go:158`
+**Archivo:** `server.go` — los cinco `http.Error` del módulo
+**Estado:** ✅ **aceptado** — es la convención de `net/http` y el contrato ya está
+escrito. Sin cambios de código.
 
-**Qué se rompe.** Las respuestas de **éxito** JSON usan `application/json`
-(`writeJSON`, `server.go:92-95` — verificado). Las de **error** usan `http.Error`, que
-pone `text/plain; charset=utf-8` con el texto del error como cuerpo.
+**Qué se rompía.** Las respuestas de **éxito** JSON usan `application/json`
+(`writeJSON` — verificado). Las de **error** usan `http.Error`, que pone
+`text/plain; charset=utf-8` con el texto del error como cuerpo.
 
-**Por qué importa.** Un cliente tiene que parsear dos formatos distintos según el
-status. Es la convención de `net/http` y los clientes actuales (`argosctl:2156`,
-`mcp/daemon/client.go:88-90`) la manejan bien: leen el cuerpo crudo y lo meten en el
-mensaje de error.
+**Por qué importaba.** Un cliente tiene que parsear dos formatos distintos según el
+status. Es la convención de `net/http` y los clientes actuales (`argosctl`,
+`internal/mcp/daemon/client.go:88-90`) la manejan bien: leen el cuerpo crudo y lo
+meten en el mensaje de error.
 
-**Nota.** `/metrics` es `text/plain; version=0.0.4` a propósito (Prometheus), y
-`/readyz` y `/healthz` son texto plano a propósito. Todo correcto.
+**Por qué se acepta (y qué se pierde).** `http.Error` **es** la manera canónica de
+`net/http` de responder un error: no inventó un formato, usa el que la biblioteca
+reserva para eso. Los dos clientes del repo leen el cuerpo crudo y lo muestran como
+mensaje, así que un JSON los obligaría a deserializar para mostrar la misma frase.
+El README ya dice que "el código HTTP es lo que los clientes usan; no parsear el
+cuerpo": con `text/plain` esa instrucción es literal.
+
+**Qué se pierde.** Un cliente genérico que quiera el error **estructurado** (un
+`code` de máquina, no una frase) tiene que parsear texto en castellano o inferir el
+código desde el status. Con JSON sería `{"error": "..."}` y listo. Hoy el status ya
+le da esa información: 400 es del cliente, 503 es reintentable, 504 es timeout.
+
+**Nota (sigue valiendo).** `/metrics` es `text/plain; version=0.0.4` a propósito
+(Prometheus), y `/readyz` y `/healthz` son texto plano a propósito. Todo correcto.
+
+**Lo que NO se va a hacer.** Cambiar el `Content-Type` de las respuestas de error a
+`application/json` **cambia el contrato**: el cuerpo de todos los errores cambia de
+`texto plano` a `{"error": "..."}`, y los clientes que lo muestran crudo empiezan a
+mostrar JSON con comillas y llaves. Es un cambio de contrato, no un fix: si algún
+día se quiere, va con su tabla antes/después y el cambio simultáneo de los dos
+clientes. Queda anotado acá, no aplicado.
 
 ---
 
