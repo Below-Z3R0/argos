@@ -20,7 +20,7 @@ Qué prueba cada test, cuáles skipean y por qué, y qué sigue sin cubrir.
 
 | Paquete | Antes | Ahora |
 |---|---|---|
-| `internal/mcp/daemon` | 0.0% | **82.9%** |
+| `internal/mcp/daemon` | 0.0% | **83.3%** |
 | `internal/mcp/jobs` | 70.1% | **91.8%** |
 | `internal/mcp/runner` | 90.2% | 90.2% |
 | `internal/mcp/tools` | 33.5% | **96.6%** |
@@ -58,7 +58,7 @@ Qué prueba cada test, cuáles skipean y por qué, y qué sigue sin cubrir.
 - **Un job que falla** (exit code ≠ 0 o binario que no existe): hoy `Start`
   solo se prueba con jobs que terminan en 0.
 
-## `daemon/client_test.go` — 82.9% (nuevo, estaba en 0.0%)
+## `daemon/client_test.go` — 83.3% (nuevo, estaba en 0.0%)
 
 | Test | Qué prueba |
 |---|---|
@@ -68,6 +68,8 @@ Qué prueba cada test, cuáles skipean y por qué, y qué sigue sin cubrir.
 | `TestStatusGetsStatus` | `Status` hace `GET /v1/status` |
 | `TestNonOKStatusBecomesError` | Un status distinto de 200 se convierte en error que **lleva el status y el cuerpo** de `argosd` |
 | `TestUnreachableDaemonBecomesError` | Un daemon muerto produce un error etiquetado `argosd:` en vez de un panic |
+| `TestNonOKStatusIsAStatusError` | Un status distinto de 200 devuelve un `*daemon.StatusError` con `Status` y `Body`: el daemon **respondió**, y su error es la respuesta (BUG-01) |
+| `TestTransportErrorIsNotAStatusError` | Un daemon que no responde **no** devuelve un `*StatusError`: es el único caso en que el fallback al CLI es legítimo |
 
 **Lo que falta:** el límite de 8 MiB de `io.LimitReader` (`client.go:84`) no se
 prueba; haría falta un daemon que devuelva más de 8 MiB.
@@ -117,7 +119,8 @@ cada tool pasa al runner: `search` (con todos los flags y sin opcionales),
 | `TestModelsUnloadUsesDaemonNotRunner` | Ídem para `models_unload` |
 | `TestServiceStatusUsesDaemon` | `service_status` hace `GET /v1/status` |
 | `TestDaemonErrorIsReportedForStatus` | Un 502 del daemon llega al cliente como error con el status de `argosd` |
-| `TestSearchFallsBackToCLIWhenDaemonFails` | **Caracteriza BUG-01**: un error del daemon se descarta y la tool cae al CLI local. Cuando el bug se arregle, este test debe invertir su aserción |
+| `TestSearchPropagatesDaemonErrorWhenDaemonAnswers` | **Cierra BUG-01**: un 502 del daemon llega al cliente como error (con el status y el cuerpo de `argosd`) y **el CLI no se ejecuta** |
+| `TestSearchFallsBackToCLIWhenDaemonIsUnreachable` | Con el daemon caído (error de transporte) la búsqueda **sí** cae al CLI local y funciona |
 | `TestMissingDaemonIsReported` | Sin daemon configurado, `service_status`, `models_load` y `models_unload` devuelven error explícito |
 
 ### Mapeo de errores
@@ -151,6 +154,7 @@ cada tool pasa al runner: `search` (con todos los flags y sin opcionales),
 |---|---|
 | `TestMetricsCountCalls` | Se cuenta `argos_mcp_calls_total{outcome="ok"}` y `{outcome="error"}` |
 | `TestMetricsCountDaemonSearch` | Una búsqueda que va por el daemon cuenta `argos_mcp_search_total{source="daemon"}` |
+| `TestMetricsCountCLISearch` | Una búsqueda que cae al CLI local cuenta `argos_mcp_search_total{source="cli"}` y **no** cuenta `source="daemon"` |
 
 ### Helpers puros
 
@@ -164,7 +168,7 @@ cada tool pasa al runner: `search` (con todos los flags y sin opcionales),
 | Falta | Por qué |
 |---|---|
 | **El JSON real que devuelve `argosctl`** | Los tests usan un script falso. El contrato de salida del CLI se prueba en el módulo del CLI, no acá |
-| **La caída del daemon en producción** | `TestSearchFallsBackToCLIWhenDaemonFails` cubre el mecanismo con un daemon falso que devuelve 502. El resto (proceso muerto, timeout) lo cubre `daemon/client_test.go` |
+| **La caída del daemon en producción** | `TestSearchPropagatesDaemonErrorWhenDaemonAnswers` y `TestSearchFallsBackToCLIWhenDaemonIsUnreachable` cubren los dos caminos con un daemon falso. El resto (proceso muerto, timeout) lo cubre `daemon/client_test.go` |
 | **`models_install` descargando 600 MB** | Requiere red y ~600 MB de disco. El bug (que la descarga es síncrona) está documentado en `bugs.md`; el test que hace falta es de **timeout**, no de descarga, y va con un binario falso que duerme |
 | **La collection de Qdrant** | No es de este módulo: es del store |
 | **La carga real del modelo (1,66 GB, 14,66 s)** | Verificada contra el stack vivo en `bugs.md`; no es reproducible en CI |

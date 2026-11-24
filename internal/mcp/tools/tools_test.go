@@ -623,11 +623,11 @@ func TestDaemonErrorIsReportedForStatus(t *testing.T) {
 	}
 }
 
-// TestSearchFallsBackToCLIWhenDaemonFails documents BUG-01 (bugs.md): any
-// daemon error is discarded and the tool silently falls back to the local CLI,
-// which reloads the model. When the bug is fixed this test must flip: the
-// daemon error must reach the client and the CLI must not be called.
-func TestSearchFallsBackToCLIWhenDaemonFails(t *testing.T) {
+// TestSearchPropagatesDaemonErrorWhenDaemonAnswers closes BUG-01 (bugs.md):
+// when argosd answers with an error, its answer IS the response. Falling back
+// to the local CLI there replaced the real cause ("la colección no existe")
+// with a model load, and the client got the wrong error.
+func TestSearchPropagatesDaemonErrorWhenDaemonAnswers(t *testing.T) {
 	dsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		w.Write([]byte("Collection `argos_knowledge` doesn't exist!"))
@@ -639,14 +639,42 @@ func TestSearchFallsBackToCLIWhenDaemonFails(t *testing.T) {
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Daemon: daemon.New(dsrv.URL)})
 
 	res := callTool(t, cs, "search", map[string]any{"query": "hola"})
-	if res.IsError {
-		t.Fatalf("tool error: %s", contentText(res))
+	if !res.IsError {
+		t.Fatalf("expected the daemon error to reach the client, got %q", contentText(res))
 	}
-	if got := calls(t, argvFile); len(got) != 1 {
+	if !strings.Contains(contentText(res), "doesn't exist") {
+		t.Fatalf("error %q does not carry the daemon body", contentText(res))
+	}
+	if !strings.Contains(contentText(res), "502") {
+		t.Fatalf("error %q does not carry the status", contentText(res))
+	}
+	if got := calls(t, argvFile); len(got) != 0 {
+		t.Fatalf("the CLI must not run when the daemon answered: %v", got)
+	}
+}
+
+// TestSearchFallsBackToCLIWhenDaemonIsUnreachable keeps the fallback for the
+// only case where it is legitimate: argosd does not answer at all (transport).
+// Then the CLI is the only path left, and it must work.
+func TestSearchFallsBackToCLIWhenDaemonIsUnreachable(t *testing.T) {
+	dsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := dsrv.URL
+	dsrv.Close() // nobody is listening anymore
+
+	bin, argvFile := recordingArgosctl(t)
+	r := runner.New(bin, 5*time.Second, 1<<20)
+	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Daemon: daemon.New(url)})
+
+	res := callTool(t, cs, "search", map[string]any{"query": "hola"})
+	if res.IsError {
+		t.Fatalf("the CLI fallback should have worked: %s", contentText(res))
+	}
+	got := calls(t, argvFile)
+	if len(got) != 1 {
 		t.Fatalf("expected the CLI fallback, got %v", got)
 	}
-	if strings.Contains(contentText(res), "doesn't exist") {
-		t.Fatalf("the daemon error should have been discarded, got %q", contentText(res))
+	if got[0][0] != "search" {
+		t.Fatalf("argv %v", got[0])
 	}
 }
 
@@ -884,6 +912,34 @@ func TestMetricsCountDaemonSearch(t *testing.T) {
 	out := reg.Render()
 	if !strings.Contains(out, `argos_mcp_search_total{source="daemon"} 1`) {
 		t.Fatalf("no daemon search counter in:\n%s", out)
+	}
+}
+
+// TestMetricsCountCLISearch covers the other half of the search counter: a
+// search that ends up on the local CLI must be visible as source="cli", so
+// the expensive path is observable instead of invisible (BUG-01).
+func TestMetricsCountCLISearch(t *testing.T) {
+	reg := runtime.New()
+	dsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := dsrv.URL
+	dsrv.Close() // the daemon does not answer: the search goes to the CLI
+
+	bin, _ := recordingArgosctl(t)
+	r := runner.New(bin, 5*time.Second, 1<<20)
+	cs := newToolSession(t, Deps{
+		Runner:  r,
+		Jobs:    jobs.New(r, 5),
+		Daemon:  daemon.New(url),
+		Metrics: reg,
+	})
+
+	callTool(t, cs, "search", map[string]any{"query": "hola"})
+	out := reg.Render()
+	if !strings.Contains(out, `argos_mcp_search_total{source="cli"} 1`) {
+		t.Fatalf("no cli search counter in:\n%s", out)
+	}
+	if strings.Contains(out, `source="daemon"`) {
+		t.Fatalf("a search that went to the CLI must not count as daemon:\n%s", out)
 	}
 }
 
