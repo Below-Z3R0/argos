@@ -352,3 +352,69 @@ func TestAFailedStaleDeleteLeavesNoUntrackedPoints(t *testing.T) {
 		t.Fatalf("the failed run rewrote the manifest: %q, want %q", st.Hash, prev.Hash)
 	}
 }
+
+// El rollback también puede fallar: si el store no acepta el borrado de los
+// puntos que se escribieron, el error tiene que decir las dos cosas. El
+// original —el que pasó— y el del rollback.
+func TestARollbackFailureIsReportedWithTheUpsertError(t *testing.T) {
+	_, files, man := fixture(t)
+	store := newFakeStore()
+	// El primer lote entra, el segundo falla; y el borrado del rollback
+	// falla también.
+	stub := &stubStore{fakeStore: store, failUpsertAfter: 1, deleteByIDsErr: errors.New("qdrant: delete failed")}
+	stats, err := Run(context.Background(), files, parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, stub, man, Options{Collection: "c", Model: "m", BatchSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.Errors) == 0 {
+		t.Fatal("expected the failed upsert to be recorded")
+	}
+	if !strings.Contains(stats.Errors[0], "rollback:") {
+		t.Fatalf("the rollback failure is missing from the error: %q", stats.Errors[0])
+	}
+}
+
+// Lo mismo con el manifiesto: si el `Put` falla y el rollback también, el
+// error nombra los dos.
+func TestARollbackFailureIsReportedWithTheManifestError(t *testing.T) {
+	root := t.TempDir()
+	writeTempFile(t, filepath.Join(root, "a.md"), "# A\n\n"+strings.Repeat("Texto de la nota. ", 30)+"\n")
+	man := manFor(t)
+	store := &stubStore{fakeStore: newFakeStore(), deleteByIDsErr: errors.New("qdrant: delete failed")}
+	// El manifiesto se cae justo después del upsert: el `Put` que viene
+	// después falla, y el rollback que lo acompaña también.
+	store.onUpsertWithWait = func() { _ = man.Close() }
+	stats, _ := Run(context.Background(), walkOne(t, root, ".md"), parse.DefaultRegistry(), splitter(), &fakeEmbedder{dim: 4}, store, man, Options{Collection: "c", Model: "m"})
+	if len(stats.Errors) == 0 {
+		t.Fatal("expected the failed put to be recorded")
+	}
+	if !strings.Contains(stats.Errors[0], "rollback:") {
+		t.Fatalf("the rollback failure is missing from the error: %q", stats.Errors[0])
+	}
+}
+
+// Un rollback sin puntos que borrar no toca el store.
+func TestARollbackWithoutPointsDoesNothing(t *testing.T) {
+	store := newFakeStore()
+	if err := rollbackUntracked(context.Background(), store, "c", nil, manifest.FileState{}); err != nil {
+		t.Fatal(err)
+	}
+	if store.deletes != 0 {
+		t.Fatalf("the rollback deleted %d points with nothing to roll back", store.deletes)
+	}
+}
+
+// Un rollback cuyos ids ya conoce el manifiesto no borra nada: esos puntos
+// son de la versión anterior del archivo y el manifiesto todavía los
+// describe.
+func TestARollbackWithOnlyKnownIDsDoesNothing(t *testing.T) {
+	store := newFakeStore()
+	prev := manifest.FileState{Rel: "a.md", Chunks: []manifest.ChunkRef{{ID: "known"}}}
+	points := []runtime.Point{{ID: "known"}}
+	if err := rollbackUntracked(context.Background(), store, "c", points, prev); err != nil {
+		t.Fatal(err)
+	}
+	if store.deletes != 0 {
+		t.Fatalf("the rollback deleted %d points the manifest already knows", store.deletes)
+	}
+}
