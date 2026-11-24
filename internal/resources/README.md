@@ -27,7 +27,8 @@ type GPU struct {
 func (g GPU) Provider() string   // "CUDA" | "ROCM" | "OpenVINO" | "CPU"
 func (g GPU) Dedicated() bool    // hardware: VRAM propia; si no hay evidencia, vendor
 
-func Detect() []GPU                        // escanea /sys/class/drm
+func Detect() []GPU                        // escanea /sys/class/drm (traga el error)
+func DetectWithError() ([]GPU, error)      // escanea y dice si pudo mirar
 func Best(gpus []GPU) (GPU, bool)          // dGPU > iGPU > nada
 ```
 

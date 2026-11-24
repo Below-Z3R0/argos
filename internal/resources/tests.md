@@ -104,6 +104,8 @@ equivocado se desvía 1024x, un campo equivocado, gigabytes.
 | `TestDetectInFilters` | Cada entrada que el escaneo debe descartar: conector (`card1-DP-1`), no-card (`renderD128`), índice no numérico (`cardfoo`), vendor desconocido (`0x1234`), y card sin archivo `vendor` |
 | `TestDetectInSortsByNumericIndex` | `card9` va **antes** que `card10`. El orden del directorio es lexicográfico (`card10` < `card9`); el orden del resultado es numérico. Un `sort.Slice` por string sería un bug |
 | `TestDetectInMissingRoot` | Un root inexistente devuelve `nil`, no un error |
+| `TestDetectWithErrorDistinguishesNoGPUFromCannotLook` | **BUG-09:** `DetectWithError()` separa "no hay GPU" (lista vacía, sin error) de "no pude mirar" (error). Un root inexistente o que no es un directorio da error; un directorio vacío no |
+| `TestDetectKeepsSwallowingTheError` | El camino viejo (`Detect`/`detectIn`) no cambió: sigue devolviendo la lista vacía sin error |
 | `TestDetectOnThisMachine` | `Detect()` contra el `/sys/class/drm` real. Solo **invariantes**: el vendor tiene que ser conocido, el índice no negativo, el resultado ordenado. La máquina puede tener la GPU que quiera —o ninguna— y el test pasa igual |
 
 ### `detect_ram_test.go` (nuevo)

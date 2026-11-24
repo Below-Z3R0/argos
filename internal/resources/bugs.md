@@ -383,6 +383,9 @@ sería peor. Pero ahora los dos casos son **números distintos** y el consumidor
 
 ## BUG-09 — `Detect()` no distingue "no hay GPU" de "no puedo mirar"
 
+**Estado:** ✅ **arreglado** — `DetectWithError()` dice qué pasó: lista vacía **sin** error = "no hay
+GPU"; error = "no pude mirar". `Detect()` sigue igual (devuelve `nil`, sin error) para no cambiar a
+sus tres callers.
 **Severidad:** LOW
 **Archivo:** `internal/resources/detect.go:42-48`
 
@@ -408,9 +411,26 @@ nunca verificó. Y el módulo **no es multi-plataforma**: en macOS o Windows
 el service interpreta como "no bloquear"). Un binario de Argos en macOS
 arranca, dice "no hay GPU", y funciona en CPU sin que nadie diga nada.
 
-**Arreglo:** que `Detect()` devuelva `([]GPU, error)`, o al menos exponer
-una función `DetectWithError()`. El cambio ripple es chico (tres callers:
-`internal/embed`, `internal/rerank`, `cmd/argosctl`).
+**Arreglo (apreglado):** `DetectWithError() ([]GPU, error)` es el camino
+nuevo, y `detectInWithError` es el core testeable. `Detect()` y `detectIn()`
+**no cambian de comportamiento**: siguen devolviendo la lista vacía y
+tragándose el error, así que los tres callers (`internal/embed`,
+`internal/rerank`, `cmd/argosctl`) no se tocan.
+
+La firma pública de `Detect()` **no se cambió** (el encargo lo prohíbe): se
+**agregó** una función al lado. Cuando un caller quiera distinguir los dos
+casos, adopta `DetectWithError()`.
+
+**Tests:** `TestDetectWithErrorDistinguishesNoGPUFromCannotLook` (root
+inexistente → error; root que no es un directorio → error; directorio vacío →
+sin error y sin tarjetas; directorio con tarjetas → sin error) y
+`TestDetectKeepsSwallowingTheError` (el camino viejo no cambió).
+
+**Lo que se pierde:** nada del módulo. Los tres callers **siguen** sin poder
+distinguir, porque no los toqué: `argosctl resources` sigue diciendo
+"ninguna detectada (CPU)" en un contenedor sin `/sys`. ElRipple de tres
+callers es material para otro encargo: es un cambio de API en `internal/embed`
+y `internal/rerank`.
 
 ---
 
