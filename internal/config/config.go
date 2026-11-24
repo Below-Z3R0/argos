@@ -5,14 +5,23 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+// maxCatalogDims is the biggest vector size any model of the catalogue can
+// produce (internal/registry/catalog.yaml). The catalogue is not importable
+// from here: internal/registry imports internal/config, so the check would
+// be an import cycle. The constant is kept in sync by the external test
+// (catalog_bounds_test.go), which reads the real catalogue.
+const maxCatalogDims = 1024
 
 // Config is the on-disk configuration.
 type Config struct {
@@ -88,9 +97,13 @@ type Filters struct {
 // Paths are the host directories Argos uses. State never lives inside the
 // corpus: Home is a reserved directory, Vault is the read-only source.
 type Paths struct {
-	Home    string `yaml:"home"`
-	Vault   string `yaml:"vault"`
-	Compose string `yaml:"compose"`
+	Home  string `yaml:"home"`
+	Vault string `yaml:"vault"`
+	// Compose is the checkout where `argosctl init` writes the stack's
+	// .env. It is left out of the file when empty: an empty value would
+	// shadow the detected default forever, because the file wins over the
+	// default.
+	Compose string `yaml:"compose,omitempty"`
 }
 
 // Defaults pins one model per task.
@@ -153,6 +166,9 @@ func FilePath() (string, error) {
 	if home == "" {
 		return "", errors.New("cannot resolve the home directory")
 	}
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("the home directory must be absolute, got %q", home)
+	}
 	return filepath.Join(home, "config.yaml"), nil
 }
 
@@ -161,18 +177,60 @@ func Load(path string) (Config, error) {
 	cfg := Default()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// The defaults are a config too: they have to pass the same
+		// validation as one read from the disk.
+		if err := cfg.Validate(); err != nil {
+			return Config{}, err
+		}
 		return cfg, nil
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := decodeStrict(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	// The paths written in the file can use "~": they are resolved here,
+	// before the validation that demands absolute paths.
+	cfg.Paths.Home = expandTilde(cfg.Paths.Home)
+	cfg.Paths.Vault = expandTilde(cfg.Paths.Vault)
+	cfg.Paths.Compose = expandTilde(cfg.Paths.Compose)
+	// An empty compose in the file means "not set": the default detects the
+	// checkout. The file wins over the default everywhere else, so without
+	// this a stale empty value would freeze the compose at "no checkout".
+	if cfg.Paths.Compose == "" {
+		cfg.Paths.Compose = defaultCompose()
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// decodeStrict unmarshals the document rejecting the keys it does not know.
+// A typo ("chuncking:" instead of "chunking:") has to fail: silently
+// keeping the default makes the user believe they configured something they
+// did not.
+func decodeStrict(data []byte, cfg *Config) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(cfg); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil // an empty file: the defaults stand
+		}
+		return err
+	}
+	// A second document in the same file is a mistake, not a merge.
+	var extra yaml.Node
+	err := dec.Decode(&extra)
+	switch {
+	case err == nil:
+		return errors.New("the config file must contain a single document")
+	case errors.Is(err, io.EOF):
+		return nil
+	default:
+		return err
+	}
 }
 
 // Save writes the config atomically, creating its directory.
@@ -210,6 +268,20 @@ func (c Config) Validate() error {
 	if !filepath.IsAbs(c.Paths.Home) {
 		return fmt.Errorf("paths.home must be absolute, got %q", c.Paths.Home)
 	}
+	// The vault is the corpus root: it is read the same way the home is
+	// and a relative path would be resolved against whatever directory the
+	// binary happens to run in.
+	if c.Paths.Vault == "" {
+		return errors.New("paths.vault is required")
+	}
+	if !filepath.IsAbs(c.Paths.Vault) {
+		return fmt.Errorf("paths.vault must be absolute, got %q", c.Paths.Vault)
+	}
+	// An empty compose is legal: it means "no checkout found" and `argosctl
+	// init` skips the compose step. A relative one is not.
+	if c.Paths.Compose != "" && !filepath.IsAbs(c.Paths.Compose) {
+		return fmt.Errorf("paths.compose must be absolute, got %q", c.Paths.Compose)
+	}
 	switch c.Resources.Mode {
 	case "", "auto", "cpu", "gpu", "mixed":
 	default:
@@ -234,8 +306,8 @@ func (c Config) Validate() error {
 	if c.Index.Dims < 0 {
 		return fmt.Errorf("index.dims must be >= 0, got %d", c.Index.Dims)
 	}
-	if c.Index.Dims > 8192 {
-		return fmt.Errorf("index.dims is larger than any catalog model (%d)", c.Index.Dims)
+	if c.Index.Dims > maxCatalogDims {
+		return fmt.Errorf("index.dims is larger than any catalog model (%d), got %d", maxCatalogDims, c.Index.Dims)
 	}
 	for name, dev := range map[string]string{"embed": c.Resources.Devices.Embed, "rerank": c.Resources.Devices.Rerank} {
 		switch dev {
@@ -261,18 +333,44 @@ func (c Config) Validate() error {
 // Home is the state root: models, runtime, bases and the config file all live
 // under it, so one directory holds everything the service needs and a backup
 // is a single copy.
+//
+// It returns "" when the root cannot be resolved, including when ARGOS_HOME
+// is relative: a relative root would make every path derived from it depend
+// on the working directory.
 func Home() string {
-	return defaultHome()
+	home := defaultHome()
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	return home
 }
 
 func defaultHome() string {
 	if dir := os.Getenv("ARGOS_HOME"); dir != "" {
-		return dir
+		return expandTilde(dir)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(home, "Services", "argos")
 	}
 	return ""
+}
+
+// expandTilde expands a leading "~" to the user's home directory: "~/x" is
+// the natural way to write a path in a config file. A path that does not
+// start with "~", or a home that cannot be resolved, is returned unchanged
+// (the validator rejects it later with a clear message).
+func expandTilde(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
 }
 
 // envOr reads an env override, stripping an http:// scheme where the config
@@ -286,7 +384,7 @@ func envOr(key string) string {
 
 func defaultVault() string {
 	if v := os.Getenv("ARGOS_VAULT"); v != "" {
-		return v
+		return expandTilde(v)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -304,15 +402,40 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// composeCandidates are the checkout roots where the stack may live. The
+// first one that really holds a compose.yaml wins.
+var composeCandidates = []string{
+	filepath.Join("Documents", "Github", "Argos", "argos"),
+	filepath.Join("Documents", "Github", "argos"),
+}
+
 // defaultCompose is where `argosctl init` writes the stack's .env: the
 // repository checkout, not a copy under Documents/Docker.
+//
+// The default is resolved by looking for a checkout that exists instead of
+// by pinning a path that may be gone: a default that points nowhere makes
+// `init` write nothing and report nothing. When no checkout is found the
+// result is empty, and `argosctl init` skips the compose step.
 func defaultCompose() string {
 	if dir := os.Getenv("ARGOS_COMPOSE_DIR"); dir != "" {
-		return dir
+		return expandTilde(dir)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, "Documents", "Github", "argos")
+	for _, rel := range composeCandidates {
+		dir := filepath.Join(home, rel)
+		if isComposeCheckout(dir) {
+			return dir
+		}
+	}
+	return ""
+}
+
+// isComposeCheckout reports whether dir holds the compose file the stack is
+// started with. The .env has to live next to the compose.yaml that reads it.
+func isComposeCheckout(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "compose.yaml"))
+	return err == nil && !info.IsDir()
 }

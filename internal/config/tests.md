@@ -1,12 +1,18 @@
 # Tests — `internal/config`
 
-Dos archivos de test, 318 líneas de módulo bajo prueba y **95,6 % de cobertura**
-(partía de 63,3 %). 34 tests nuevos (39 funciones, 76 casos con subtests) + los 5 heredados.
+Tres archivos de test, 441 líneas de módulo bajo prueba y **96,3 % de cobertura**
+(partía de 63,3 %).
 
 ```bash
 go test ./internal/config/... -cover -count=1
-# ok  github.com/Below-Z3R0/argos/internal/config  0.014s  coverage: 95.6% of statements
+# ok  github.com/Below-Z3R0/argos/internal/config  0.016s  coverage: 96.3% of statements
 ```
+
+**Dos paquetes de test.** `config_paths_test.go` y `config_test.go` son el paquete interno
+(`package config`) y tocan lo que no se exporta. `catalog_bounds_test.go` es el paquete
+**externo** (`package config_test`): hace falta porque `internal/registry` importa
+`internal/config`, así que un test interno que importara el catálogo sería un ciclo de
+imports. Ahí viven las dos comprobaciones contra el catálogo real.
 
 **Todos los tests son deterministas**: sin red, sin Qdrant, sin modelo ONNX, sinleep. Usan
 `t.TempDir()` para el disco y `t.Setenv()` para el entorno.
@@ -60,11 +66,17 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 | `TestFilePathPrefersArgosConfig` | `ARGOS_CONFIG` pisa a `ARGOS_HOME`: la ruta del config es la explícita. |
 | `TestFilePathLivesInsideArgosHome` | Sin `ARGOS_CONFIG`: el config vive en `$ARGOS_HOME/config.yaml`. |
 | `TestFilePathFailsWithoutHome` | Sin `$HOME` ni `ARGOS_HOME`: `FilePath()` devuelve error (`cannot resolve the home directory`). |
-| `TestDefaultComposePointsAtTheOldRepoPath` | **Pinea BUG-3**: el default es `~/Documents/Github/argos`. Si alguien arregla el default, este test falla y obliga a actualizarlo a propósito. |
+| `TestFilePathRejectsARelativeArgosHome` | **BUG-10**: un `ARGOS_HOME` relativo ⇒ `FilePath()` falla. Antes devolvía una ruta relativa al cwd. |
+| `TestHomeIsEmptyWithARelativeArgosHome` | **BUG-10**: `Home()` devuelve `""` con un `ARGOS_HOME` relativo (una raíz relativa no es una raíz). |
+| `TestDefaultComposePointsAtAnExistingCheckout` | **BUG-3**: el default es el checkout que **existe y tiene `compose.yaml`**; si no hay ninguno, es `""`. El test que pineaba el literal roto se invirtió. |
 | `TestDefaultComposeEnvOverride` | `ARGOS_COMPOSE_DIR` pisa al default. |
 | `TestDefaultVaultEnvOverride` | `ARGOS_VAULT` pisa al default. |
 | `TestDefaultVaultFallsBackToUserHome` | Sin `ARGOS_VAULT`: `~/Documents/Knowledge`. |
 | `TestDefaultVaultAndComposeAreEmptyWithoutUserHome` | Sin `$HOME`: ambos helpers devuelven `""` en vez de una ruta rota. |
+| `TestLoadExpandsTildeInThePathFields` | **BUG-9**: `~/Knowledge` en el archivo se expande al home del usuario en los tres paths. |
+| `TestDefaultHomeExpandsATilde` | **BUG-9**: `ARGOS_HOME=~/x` también se expande. |
+| `TestExpandTildeLeavesTheOtherPathsAlone` | `~user/x`, `a~b` y `""` no se tocan: sólo se expande un `~` inicial. |
+| `TestExpandTildeKeepsThePathWhenTheHomeIsUnknown` | Sin `$HOME` el path vuelve intacto y `Validate()` lo rechaza como antes. |
 
 ### Defaults y env
 
@@ -85,13 +97,18 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 | `TestLoadRejectsInvalidYaml` | YAML roto ⇒ error con el prefijo `parse config`. |
 | `TestLoadRejectsSemanticallyInvalidConfig` | YAML válido pero con `resources.mode: turbo` ⇒ error de `Validate()`. |
 | `TestLoadFailsOnUnreadablePath` | Un directorio en lugar de un archivo ⇒ error `read config` (no `not exist`). |
-| `TestLoadMissingFileSkipsValidation` | **Pinea BUG-7**: archivo inexistente ⇒ devuelve los defaults **sin validarlos**. Con `ARGOS_HOME` relativo el `Load` no se queja, pero el config devuelto no valida. |
-| `TestLoadIgnoresUnknownKeys` | **Pinea BUG-8**: `chuncking:` (errata) se ignora en silencio y queda el default. |
+| `TestLoadMissingFileValidatesTheDefaults` | **BUG-7**: archivo inexistente ⇒ devuelve los defaults, **validados**. Con `ARGOS_HOME` relativo el `Load` falla. El test que documentaba el comportamiento viejo se invirtió. |
+| `TestLoadRejectsUnknownKeys` | **BUG-8**: `chuncking:` (errata) ⇒ error de parseo con el nombre de la clave. El test que documentaba el comportamiento viejo se invirtió. |
+| `TestLoadAcceptsAnEmptyFile` | Un archivo vacío no es un error: quedan los defaults. |
+| `TestLoadRejectsTwoDocuments` | Dos documentos YAML en un archivo ⇒ error, no un merge silencioso. |
 
 ### Escritura (`Save`)
 
 | Test | Qué prueba |
 |---|---|
+| `TestSaveDoesNotPersistAnEmptyCompose` | **BUG-3**: un compose vacío **no** se escribe: si se guardara, taparía el default detectado para siempre (el archivo gana sobre el default). |
+| `TestLoadKeepsTheDetectedComposeWhenTheFileHasNone` | Un archivo sin `compose` conserva el default detectado. |
+| `TestLoadFallsBackToTheDetectedComposeWhenTheFileSetsItEmpty` | Un `compose: ""` explícito en el archivo significa "no está puesto": manda el default detectado. |
 | `TestSaveCreatesTheDirectory` | `Save` crea los directorios intermedios (`a/b/`). |
 | `TestSaveRejectsAnInvalidConfig` | `Save` valida **antes** de escribir: config inválido ⇒ error y **nada** en disco. |
 | `TestSaveFailsWhenTheDirectoryCannotBeCreated` | Si el padre es un archivo, `MkdirAll` falla y `Save` lo reporta. |
@@ -103,30 +120,41 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 
 | Test | Qué prueba |
 |---|---|
-| `TestValidateRejectsEveryBadValue` | 17 casos, uno por rama de rechazo: home vacía, home relativa, `mode` desconocido, `qdrant.url` vacía, `collection` vacía, `layout.mode` desconocido, `quantization` desconocida, `dims` negativa, `dims` > 8192, device de embed inválido, device de rerank inválido, `min_tokens` > `max_tokens`, `min_tokens` negativa, `overlap` ≥ `max_tokens`, `overlap` negativa, `pause_at_pct` > 100, `pause_at_pct` negativa. |
+| `TestValidateRejectsEveryBadValue` | 20 casos, uno por rama de rechazo: home vacía, home relativa, **vault vacía**, **vault relativa**, **compose relativa**, `mode` desconocido, `qdrant.url` vacía, `collection` vacía, `layout.mode` desconocido, `quantization` desconocida, `dims` negativa, `dims` > 1024, device de embed inválido, device de rerank inválido, `min_tokens` > `max_tokens`, `min_tokens` negativa, `overlap` ≥ `max_tokens`, `overlap` negativa, `pause_at_pct` > 100, `pause_at_pct` negativa. |
 | `TestValidateAcceptsTheAllowedValues` | Tabla de los valores permitidos por campo: `mode` ∈ {`""`, `auto`, `cpu`, `gpu`, `mixed`}; `layout.mode` ∈ {`""`, `auto`, `always`, `never`}; `quantization` ∈ {`""`, `none`, `int8`}; devices ∈ {`""`, `auto`, `cpu`, `gpu`}. Un test que sólo prueba el rechazo no dice si el conjunto permitido es el correcto. Cada valor es un subtest con nombre (`resources.mode=mixed`). |
 | `TestValidateIgnoresChunkingWhenMaxTokensIsZero` | Con `max_tokens: 0` los checks de `chunking` no corren (rama `config.go:247`). |
-| `TestValidateAcceptsTheBoundaries` | `dims: 8192`, `pause_at_pct: 0` y `100`, `min_tokens == max_tokens`, `overlap == max_tokens - 1` — los bordes válidos. |
-| `TestValidateAcceptsATildePathOnlyAsNonAbsolute` | **Pinea BUG-9**: no hay expansión de `~`; `~/Services/argos` es rechazada como no absoluta y el mensaje dice `must be absolute`. |
+| `TestValidateAcceptsTheBoundaries` | `dims: 1024` (el máximo del catálogo), `pause_at_pct: 0` y `100`, `min_tokens == max_tokens`, `overlap == max_tokens - 1` — los bordes válidos. `dims: 1025` se rechaza. |
+| `TestValidateAcceptsAnAbsoluteVaultAndAnEmptyCompose` | **BUG-6**: un vault absoluto y un compose vacío son válidos (compose vacío = "no hay checkout"). |
+| `TestValidateAcceptsATildePathOnlyAsNonAbsolute` | `Validate()` **no** expande (recibe un `Config` ya construido): `~/Services/argos` sigue siendo rechazada como no absoluta. La expansión es de `Load()`. |
 
 ---
 
 ## Cobertura por función
 
 ```
-config.go:120  Default              100.0%
-config.go:148  FilePath             100.0%
-config.go:160  Load                 100.0%
-config.go:179  Save                  76.5%   ← las 3 ramas de error de I/O del temporal
-config.go:206  Validate             100.0%
-config.go:264  Home                 100.0%
-config.go:268  defaultHome          100.0%
-config.go:280  envOr                100.0%
-config.go:287  defaultVault         100.0%
-config.go:298  firstNonEmpty        100.0%
-config.go:309  defaultCompose       100.0%
-total                              95.6%
+config.go:133  Default              100.0%
+config.go:161  FilePath             100.0%
+config.go:176  Load                 100.0%
+config.go:214  decodeStrict          91.7%   ← el error de yaml del 2º documento
+config.go:237  Save                  76.5%   ← las 3 ramas de error de I/O del temporal
+config.go:264  Validate             100.0%
+config.go:340  Home                 100.0%
+config.go:348  defaultHome          100.0%
+config.go:362  expandTilde          100.0%
+config.go:378  envOr                100.0%
+config.go:385  defaultVault         100.0%
+config.go:396  firstNonEmpty        100.0%
+config.go:419  defaultCompose       100.0%
+config.go:438  isComposeCheckout    100.0%
+total                              96.3%
 ```
+
+### `catalog_bounds_test.go` (paquete externo `config_test`)
+
+| Test | Qué prueba |
+|---|---|
+| `TestDefaultEmbeddingIsCoherentWithTheCatalog` | **BUG-12**: `index.dims` del default sigue siendo 0, `defaults.embedding` existe en el catálogo y es un embedding, y sus dims efectivas caen dentro del techo del validador. |
+| `TestValidateRejectsDimsAboveTheCatalogMax` | **BUG-11**: `dims` = el máximo real del catálogo se acepta; `dims` = máximo + 1 se rechaza. El techo de `Validate()` queda atado al catálogo de verdad. |
 
 ### Lo que falta cubrir y por qué no se cubre
 
@@ -148,9 +176,10 @@ intocable).
 
 | Qué | Dónde |
 |---|---|
-| Que `argosctl`/`argosd` **consuman** `config.Index.Collection` con el nombre derivado (`argos_<base>`), no con el default `argos_vault` — es BUG-2 y se verifica en `internal/service` o `internal/db`, no en `config`. |
-| Que `resources.pause_at_pct` tenga efecto — BUG-4, se verifica en `internal/ingest` o en el indexer. |
-| Que el compose pase a respetar el env sobre el archivo — BUG-5, se verifica en `cmd/argosctl` y `cmd/argosd`. |
+| Que `argosctl`/`argosd` **consuman** `config.Index.Collection` con el nombre derivado (`argos_<base>`), no con el default `argos_vault` — es BUG-2 (propuesto) y se verifica en `internal/service` o `internal/db`, no en `config`. |
+| Que `resources.pause_at_pct` tenga efecto — BUG-4 (propuesto), se verifica en `internal/ingest` o en el indexer. |
+| Que el compose pase a respetar el env sobre el archivo — BUG-5 (propuesto), se verifica en `cmd/argosctl` y `cmd/argosd`. |
+| Que `argosctl init` distinga "el usuario pidió `--no-compose`" de "el directorio no existe" — es la parte de BUG-3 que quedó en `cmd/argosctl`. |
 
 Este módulo es código puro: sin I/O de red, sin modelo, sin Qdrant. Todo lo que se puede
 testear acá, se testea.
