@@ -267,3 +267,29 @@ func TestSearchHybridFiltersEveryLegAndTheFusion(t *testing.T) {
 		t.Error("the fusion query carries no filter")
 	}
 }
+
+// BUG-L9 (LOW): the in-process fake implements the RPCs the Store uses and
+// leaves the rest Unimplemented on purpose. QueryBatch is one of those: the
+// Store does not call it, and if it ever starts, the test has to fail in
+// voice high instead of passing against a double that answers whatever.
+//
+// Fix: the guard is pinned by a test, so it cannot be closed by accident.
+func TestTheFakeLeavesQueryBatchUnimplementedOnPurpose(t *testing.T) {
+	s, _ := startFake(t)
+	ctx := context.Background()
+
+	// The fake speaks gRPC, so the call goes through the real client and
+	// lands on the unimplemented RPC.
+	_, err := s.client.GetPointsClient().QueryBatch(ctx, &qdrant.QueryBatchPoints{
+		CollectionName: "argos_test",
+		QueryPoints: []*qdrant.QueryPoints{
+			{Query: qdrant.NewQueryDense([]float32{0.1})},
+		},
+	})
+	if err == nil {
+		t.Fatal("the fake answered a QueryBatch, want Unimplemented")
+	}
+	if status.Code(err) != codes.Unimplemented {
+		t.Errorf("the error is not Unimplemented: %v", err)
+	}
+}
