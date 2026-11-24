@@ -538,6 +538,34 @@ cambió".
 validando el hash cuando el mtime no pasó de largo. Los dos son cambios en otro módulo; la
 decisión de la granularidad es de acá.
 
+**Estado:** 📌 **propuesta** — el arreglo completo toca **otro módulo** (`internal/ingest`), que
+esta tanda no puede tocar. La parte que sí es de `vault` se puede dejar lista.
+
+**Lo que ya se sabe del otro lado:** el fast-path de `ingest`
+(`internal/ingest/ingest.go:175`) compara `prev.MTime == file.MTime && prev.Size == file.Size`.
+Con el mtime truncado a segundos, dos cambios dentro del mismo segundo son indistinguibles y el
+archivo se saltea. El bug **no está en `vault`**: `vault` entrega un mtime de un segundo y
+`ingest` lo compara con uno de un segundo. Arreglar solo un lado no arregla nada.
+
+**La opción, escrita** (dos alternativas, ambas fuera del alcance de esta tanda):
+
+1. **`File.MTime` en nanosegundos** (`info.ModTime().UnixNano()`). Es el arreglo de una línea en
+   `vault.go:198`, pero cambia el **significado de un campo público** (`File.MTime` está
+   documentado como "unix seconds" en `vault.go:46` y en el README) y el formato del manifest
+   (`manifest.FileState.MTime`, `internal/manifest/manifest.go:36`), que hoy guarda segundos. Un
+   manifest viejo con segundos y uno nuevo con nanosegundos no son comparables: hay que migrar
+   o versionar. **Rompe el contrato público de `File`**: es una propuesta, no un parche.
+2. **El mtime se queda en segundos y `ingest` valida el hash** cuando el mtime es demasiado
+   reciente (los últimos N segundos) o cuando el tamaño no cambió pero el mtime sí. Es la opción
+   más chica y la que menos contrato toca, pero vive entera en `internal/ingest`.
+
+**Lo que se pierde mientras tanto:** el índice puede servir el texto viejo de un documento
+editado en el sitio, con el mismo tamaño, dentro del mismo segundo de la corrida. Es la
+respuesta incorrecta, no un crash: el run reporta `skipped=1` y ningún error.
+
+**Por qué no se hace acá:** las dos opciones tocan `internal/manifest` o `internal/ingest`, y el
+encargo dice que si un arreglo obliga a tocar otro paquete, es PROPUESTA.
+
 ---
 
 ## MEDIUM — Con la raíz symlink, `File.Path` queda bajo la raíz **resuelta**, no la configurada: el filtro por path deja de matchear
