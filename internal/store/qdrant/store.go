@@ -123,6 +123,13 @@ func (s *Store) Health(ctx context.Context) error {
 // from a transport error: the store is fine, the collection is not there.
 var ErrCollectionNotFound = errors.New("collection not found")
 
+// ErrCollectionSchema marks a collection that EXISTS but does not have the
+// schema Argos indexes with: its vector is not named "dense", or it uses the
+// old unnamed schema. It is deliberately not ErrCollectionNotFound: the
+// collection is there, and a caller that wants to tell "not indexed yet" from
+// "indexed with another schema" has to be able to.
+var ErrCollectionSchema = errors.New("collection schema mismatch")
+
 // CollectionDim returns the size of the dense vector. A collection that does not
 // exist, uses the old unnamed schema, or reports size 0 is an error: returning 0
 // would let the caller treat it as a usable dimension.
@@ -136,11 +143,11 @@ func (s *Store) CollectionDim(ctx context.Context, name string) (int, error) {
 	}
 	cfg := info.GetResult().GetConfig().GetParams().GetVectorsConfig()
 	if cfg.GetParams() != nil {
-		return 0, fmt.Errorf("collection %s uses the unnamed vector schema; reindex it with the named one", name)
+		return 0, fmt.Errorf("%w: collection %s uses the unnamed vector schema; reindex it with the named one", ErrCollectionSchema, name)
 	}
 	dense := cfg.GetParamsMap().GetMap()["dense"]
 	if dense == nil {
-		return 0, fmt.Errorf("%w: %s has no dense vector", ErrCollectionNotFound, name)
+		return 0, fmt.Errorf("%w: %s has no dense vector", ErrCollectionSchema, name)
 	}
 	if dense.GetSize() == 0 {
 		return 0, fmt.Errorf("collection %s reports dimension 0", name)
