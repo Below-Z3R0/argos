@@ -129,9 +129,14 @@ func (s *Store) EnsureCollection(ctx context.Context, name string, dim int, quan
 }
 
 // Health reports whether the server answers, regardless of collections.
+// It asks for the list of collections: the answer is not used, but the call
+// proves the server can serve the collections API, which a probe of a
+// collection that does not exist did not.
 func (s *Store) Health(ctx context.Context) error {
-	_, err := s.client.CollectionExists(ctx, "__argos_health")
-	return err
+	if _, err := s.client.ListCollections(ctx); err != nil {
+		return fmt.Errorf("qdrant: health: %w", err)
+	}
+	return nil
 }
 
 // CollectionDim returns the vector size of an existing collection.
