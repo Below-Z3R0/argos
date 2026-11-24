@@ -361,9 +361,22 @@ encabezado, no a 20 absoluto.
 
 ## B-16 — La rama `budget > MaxTokens` no es rama muerta
 
+**Estado:** 🟠 **ACEPTADA** (2026-11-24) — **decidida, no arreglada.** El
+camino con **contador normal** que llega a esta rama (el piso de 20 con
+`MaxTokens < 20`) **desapareció** al arreglar B-15: con el encabezado siempre
+descontado, el presupuesto del cuerpo nunca pasa el tope con un contador que
+devuelva un número ≥ 0. La guarda queda alcanzable **solo** con un `Counter`
+patológico (negativo), que ningún tokenizer real produce. ·
+**Decisión:** se conserva la guarda. Son una línea y una comparación por chunk
+y defienden contra un `Counter` inyectado que se comporte mal;
+`TestPackClampsBudgetAboveMaxTokens` la sigue cubriendo con un contador de
+−100. ·
+**Test (invertido):** `TestBudgetClampIsUnreachableWithANormalCounter` (era
+`TestCharacterization_BudgetClampIsReachableWithANormalCounter`). ·
+**Qué se pierde:** una comparación por chunk. Nada más. ·
 **Severidad:** baja · **Archivo:** `chunk.go:137-139` ·
 **Corrige a:** B-5 (que la daba por muerta) ·
-**Reproducir:** `TestCharacterization_BudgetClampIsReachableWithANormalCounter`
+**Reproducir (antes):** `TestCharacterization_BudgetClampIsReachableWithANormalCounter`
 
 B-5 afirma:
 
