@@ -485,10 +485,11 @@ func TestNameCannotEscapeTheRoot(t *testing.T) {
 	}
 }
 
-// El solapamiento se compara contra el Source guardado: si el corpus se
-// movió, la base vieja sigue apuntando al path viejo y el corpus nuevo
-// entra sin quejarse. Ver bugs.md → "La superposición se compara contra un path que envejece".
-// Si este test falla, el bug se arregló.
+// El path guardado envejece: si el corpus se movió, la base vieja sigue
+// apuntando al path viejo, que ya no existe. La regla de superposición no
+// puede descartar que el corpus nuevo sea el mismo contenido, así que Create
+// falla cerrado y dice qué base hay que quitar.
+// Ver bugs.md → "LOW — El path guardado envejece si el corpus se mueve".
 func TestOverlapAgainstAStalePath(t *testing.T) {
 	m := manager(t)
 	old := source(t, "vault")
@@ -503,8 +504,19 @@ func TestOverlapAgainstAStalePath(t *testing.T) {
 	if err := os.MkdirAll(moved, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	_, err := m.Create(Meta{Name: "v2", Source: moved})
+	if err == nil {
+		t.Fatal("Create aceptó un corpus mientras una base apunta a un origen que ya no existe")
+	}
+	if !strings.Contains(err.Error(), "v1") {
+		t.Fatalf("el error no nombra la base con el path viejo: %v", err)
+	}
+	// Quitada la base con el origen muerto, el corpus nuevo entra.
+	if err := m.Remove("v1"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := m.Create(Meta{Name: "v2", Source: moved}); err != nil {
-		t.Fatalf("expected the moved corpus to be accepted: %v", err)
+		t.Fatalf("Create rechazado sin la base que apuntaba al path viejo: %v", err)
 	}
 }
 
