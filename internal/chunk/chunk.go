@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -351,21 +352,105 @@ func splitWords(text string, budget int, count Counter) []string {
 }
 
 // cutRunes splits s into pieces of at most budget tokens according to count,
-// cutting on rune boundaries. It is the last resort for a single unstoppable
-// token: the alternative is a chunk the model will truncate in silence.
+// cutting on grapheme cluster boundaries. It is the last resort for a single
+// unstoppable token: the alternative is a chunk the model will truncate in
+// silence.
+//
+// The cut is on clusters, not on runes: an emoji with ZWJ is five runes and
+// one emoji, and a flag is two runes and one flag. Cutting inside a cluster
+// leaves text in the index that the reader never wrote (bugs.md B-14).
 func cutRunes(s string, budget int, count Counter) []string {
-	runes := []rune(s)
+	clusters := graphemeClusters(s)
 	var out []string
-	for len(runes) > 0 {
-		n := len(runes)
+	for len(clusters) > 0 {
+		n := len(clusters)
 		if budget < n {
 			n = budget
 		}
-		for n > 1 && count(string(runes[:n])) > budget {
+		if n < 1 {
+			n = 1
+		}
+		for n > 1 && count(strings.Join(clusters[:n], "")) > budget {
 			n--
 		}
-		out = append(out, string(runes[:n]))
-		runes = runes[n:]
+		out = append(out, strings.Join(clusters[:n], ""))
+		clusters = clusters[n:]
 	}
 	return out
 }
+
+// Marcas y rangos que UAX #29 agrupa con la runa anterior.
+const (
+	zwj         = '\u200d'     // zero width joiner
+	vs15        = '\ufe0e'     // selector de presentacion 15
+	vs16        = '\ufe0f'     // selector de presentacion 16
+	regionalMin = '\U0001F1E6' // indicador regional A
+	regionalMax = '\U0001F1FF' // indicador regional Z
+	modifierMin = '\U0001F3FB' // modificador de tono de piel
+	modifierMax = '\U0001F3FF'
+)
+
+// graphemeClusters splits s into the clusters a reader sees: a base with its
+// combining marks, an emoji joined with ZWJ, a flag made of two regional
+// indicators. It is an approximation of UAX #29 with no dependencies: it
+// covers the cases that a cut can break visibly.
+func graphemeClusters(s string) []string {
+	var out []string
+	var cur []rune
+	regional := 0 // regional indicators carried by the current cluster
+
+	flush := func() {
+		if len(cur) > 0 {
+			out = append(out, string(cur))
+			cur = nil
+		}
+	}
+
+	for _, r := range s {
+		if len(cur) == 0 {
+			cur = append(cur, r)
+			if isRegional(r) {
+				regional = 1
+			}
+			continue
+		}
+		join := false
+		switch {
+		case r == zwj:
+			// El ZWJ se pega a su base: la secuencia sigue siendo un emoji.
+			join = true
+		case cur[len(cur)-1] == zwj:
+			// Lo que sigue a un ZWJ pertenece al mismo cluster.
+			join = true
+		case unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Mc, r):
+			// Marcas combinantes: se pegan a la base.
+			join = true
+		case r == vs15 || r == vs16:
+			join = true
+		case r >= modifierMin && r <= modifierMax:
+			// Modificador de tono de piel.
+			join = true
+		case isRegional(r) && regional == 1:
+			// Los indicadores regionales van de a dos: eso es una bandera.
+			join = true
+		}
+		if join {
+			cur = append(cur, r)
+			if isRegional(r) {
+				regional = 0
+			}
+			continue
+		}
+		flush()
+		cur = append(cur, r)
+		regional = 0
+		if isRegional(r) {
+			regional = 1
+		}
+	}
+	flush()
+	return out
+}
+
+// isRegional reports whether r is a regional indicator (the half of a flag).
+func isRegional(r rune) bool { return r >= regionalMin && r <= regionalMax }

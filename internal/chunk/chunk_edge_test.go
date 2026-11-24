@@ -335,6 +335,30 @@ func TestSingleHugeTokenIsCutToFit(t *testing.T) {
 	}
 }
 
+// Un par de indicadores regionales es una bandera: el corte no la parte por la
+// mitad, porque un cluster partido no es una bandera para nadie (bugs.md B-14).
+func TestCutRunesKeepsTheFlagIntact(t *testing.T) {
+	runes := func(t string) int { return len([]rune(t)) }
+	flag := "\U0001F1E6\U0001F1F7" // AR
+	d := parse.Document{Rel: "d.md", Title: "", Sections: []parse.Section{
+		{Level: 0, Path: "", Lines: []string{flag + strings.Repeat("x", 40)}},
+	}}
+	s := Splitter{Counter: runes, MaxTokens: 3, Namespace: uuid.NameSpaceURL}
+	chunks := s.Split(d)
+	if len(chunks) == 0 {
+		t.Fatal("expected chunks")
+	}
+	found := false
+	for _, c := range chunks {
+		if strings.Contains(c.Text, flag) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the flag was split across chunks: %q", chunks[0].Text)
+	}
+}
+
 func TestCharacterization_AbbreviationsSplitTheSentence(t *testing.T) {
 	// splitSentences (chunk.go:222) corta en cualquier terminador seguido de
 	// espacio: una abreviatura parte la frase en dos (bugs.md B-1).
