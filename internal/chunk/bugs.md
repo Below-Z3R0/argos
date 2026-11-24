@@ -449,6 +449,20 @@ mitad es peor, no que se pierda texto.
 
 ## B-2 — El presupuesto de tokens se estima por palabras
 
+**Estado:** 🟠 **ACEPTADA** (2026-11-24) — **decidida, no arreglada acá.**
+`chunk` no tokeniza: cuenta lo que le pasa `Counter`. El error es de un solo
+lado (el contador de palabras nunca sobreestima) y el culpable del camino
+silencioso es `cmd/argosctl/main.go:1451-1456`, que cae a palabras **sin
+avisar** cuando el tokenizer falla. Arreglarlo en este módulo es imposible
+(no tiene tokenizer) y tocar `argosctl` está fuera del alcance del encargo.
+**Decisión:** se acepta el comportamiento y queda escrito: (1) el fallback de
+palabras debe **avisar** en `argosctl` (es bug de `argosctl`, no de `chunk`);
+(2) mientras `Counter` no sea un tokenizer real, `Chunk.Tokens` es una **cota
+inferior** del consumo del modelo, no el consumo.
+**Qué se pierde:** con CJK (texto sin espacios) el presupuesto es una cota
+muy baja: 50 runas de CJK cuentan como 1 token. El riesgo es que el embedding
+trunque en silencio, no que el chunk pase el tope.
+
 **Severidad:** media · **Archivo:** `chunk.go:47` (fallback), `chunk.go:131`
 (presupuesto) · **Consumidor:** `cmd/argosctl/main.go:1451-1456`,
 `internal/embed/ort.go:313-321`
