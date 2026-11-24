@@ -66,6 +66,11 @@ Snapshot de lo que está cargado: `collection`, `model`, `embedders_loaded[]`,
 es una struct, no `(v, error)`. Si el motor está caído, el status sale igual — con lo que
 haya podido leer.
 
+**El status es siempre 200**, incluso con el store caído: el readiness viaja en el
+cuerpo (`ready`). Para "¿puedo consultar?" usar **`/readyz`**, que sí contesta 503.
+Cambiar `/v1/status` a 503 rompería `argosctl status` y el tool MCP: es un
+**PROPUESTO** en `bugs.md` (BUG-004), no aplicado.
+
 ### `GET /metrics`
 
 `engine.Metrics()` crudo, con `Content-Type: text/plain; version=0.0.4`. Formato
