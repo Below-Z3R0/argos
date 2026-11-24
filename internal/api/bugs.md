@@ -200,19 +200,36 @@ JSON. Está escrito en el README y ahora también en un test.
 ## BUG-005 — `healthz` no valida nada; un orquestador puede marcar healthy con el store caído
 
 **Severidad:** LOW (documentado como intentional)
-**Archivo:** `server.go:45-47`
-**Estado:** verificado — `TestHealthzNeverTouchesEngine`
+**Archivo:** `server.go` — handler `healthz`
+**Estado:** ✅ **aceptado** — es la convención **liveness ≠ readiness**, no un bug.
+Sin cambios de código. Fijado por `TestHealthzNeverTouchesEngine` (el motor con
+todos sus métodos en error y `/healthz` igual responde 200 `ok`, con **cero** llamadas
+registradas).
 
-**Qué se rompe.** `/healthz` es una constante. Responde `ok` sin tocar el motor, y
+**Qué se rompía.** `/healthz` es una constante. Responde `ok` sin tocar el motor, y
 `/readyz` es el que consulta. Es la convención correcta (liveness ≠ readiness) y está
 documentada en el README.
 
-**Por qué importa.** Solo importa si alguien apunta el readiness probe a `/healthz`
+**Por qué importaba.** Solo importa si alguien apunta el readiness probe a `/healthz`
 en vez de a `/readyz`. Es un error de configuración del despliegue, no del código.
 
-**Nota.** Con Qdrant caído, `readyz` da 503 (correcto). Con el motor entero caído
-(panic en el handler), `healthz` **también** da 200 — porque nunca lo consultó. Ver
-BUG-001.
+**Por qué se acepta (y qué se pierde).** Liveness y readiness son preguntas
+distintas: `/healthz` pregunta *"¿el proceso está vivo?"* y `/readyz` pregunta *"¿el
+motor puede atender una búsqueda?"*. Si `/healthz` consultara el store, un Qdrant
+caído haría que Docker **matara y reiniciara** el daemon (`compose.yaml:69-72`), y
+un store caído no es un proceso muerto: reiniciar no lo arregla y cada reinicio
+cuesta el tiempo de carga del modelo.
+
+**Qué se pierde.** Un orquestador que use `/healthz` como readiness marca el servicio
+healthy con el store caído. La mitigación es de despliegue: apuntar el probe a
+`/readyz`. Y ya está: el `healthcheck` del daemon en `compose.yaml:70` usa
+`/readyz`, no `/healthz`. (El `/healthz` de `compose.yaml:104` es el del servidor
+MCP, `cmd/argos-mcp/main.go:70`, que es otro módulo.)
+
+**Nota (actualizada tras BUG-001).** Con Qdrant caído, `readyz` da 503 (correcto). Con
+un panic en un handler, el módulo ahora responde **500** en vez de cortar la
+conexión (BUG-001), y `/healthz` sigue dando 200 porque nunca consultó el motor: por
+eso es liveness y no readiness.
 
 ---
 
