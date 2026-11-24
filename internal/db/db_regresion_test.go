@@ -185,10 +185,18 @@ func TestEmptySourceInAMetaBlocksNothing(t *testing.T) {
 
 // within(child, "/") ya no es false para "/a": una base con source "/" se
 // superpone con una base "/a", porque "/" la contiene.
+//
+// La base con source "/" se escribe a mano en disco: crear una base sobre "/"
+// ya no es posible (el corpus "/" contiene la raíz de bases).
 func TestRootSourceOverlapsWithSubdir(t *testing.T) {
 	tmp := t.TempDir()
 	m := New(filepath.Join(tmp, "dbs"))
-	if _, err := m.Create(Meta{Name: "root", Source: "/"}); err != nil {
+	dir := m.Dir("root")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"),
+		[]byte(`{"name":"root","source":"/"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	corpus := filepath.Join(tmp, "corpus")
@@ -293,13 +301,17 @@ func TestCLISequenceStillFailsOnACorruptBase(t *testing.T) {
 
 // --- El corpus puede contener la raíz de bases ------------------------------
 
-// No hay ninguna regla que impida que el corpus sea un ancestro de la raíz:
-// la base se indexa a sí misma (meta.json y manifest.db adentro).
-func TestCorpusContainingTheRootIsAccepted(t *testing.T) {
+// El corpus no puede contener la raíz de bases: la base se indexaría a sí
+// misma (su meta.json y su manifest.db adentro).
+func TestCorpusContainingTheRootIsRejected(t *testing.T) {
 	tmp := t.TempDir()
 	m := New(filepath.Join(tmp, "dbs"))
-	if _, err := m.Create(Meta{Name: "self", Source: tmp}); err != nil {
-		t.Fatalf("Create should not fail: %v", err)
+	_, err := m.Create(Meta{Name: "self", Source: tmp})
+	if err == nil {
+		t.Fatal("Create aceptó un corpus que contiene la raíz de bases")
+	}
+	if !strings.Contains(err.Error(), "raíz") {
+		t.Fatalf("el error no explica el motivo: %v", err)
 	}
 }
 
