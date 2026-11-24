@@ -1089,6 +1089,7 @@ o sea una dependencia que este módulo no tiene y no debería tener.
 
 ## BUG-18 — MEDIUM — `GPU.Index` es el número de tarjeta DRM y se consume como `device_id` de CUDA: dos espacios de índices distintos
 
+**Estado:** 📌 **PROPUESTA** — el índice de CUDA no se puede derivar de sysfs, y los dos consumidores que pasan `device_id` (`internal/embed`, `internal/rerank`) están fuera del alcance de este encargo.
 **Archivo:** `internal/resources/detect.go:55-57` (de dónde sale el índice),
 `internal/embed/ort.go:229` y `internal/rerank/rerank.go:388` (dónde se usa)
 
@@ -1120,9 +1121,26 @@ dGPU), `Best()` elige la NVIDIA con `Index: 1` y se le pide el device CUDA
 **1**, que no existe (solo hay un device CUDA visible) → el EP no
 inicializa → cae a CPU en silencio, o falla con `device=gpu`.
 
-**Arreglo:** `GPU.Index` debería exponer el índice **de CUDA** (o ninguno:
-dejar que ORT elija), no el número de tarjeta DRM. Alternativamente, los
-consumidores deberían dejar de pasar `device_id`.
+**Propuesta (escrita):** la segunda alternativa es la de menos superficie y la
+que este módulo puede sostener sin cambiar nada:
+
+1. **Que los consumidores dejen de pasar `device_id`.** Hoy lo pasan en
+   `internal/embed/ort.go:268` y `internal/rerank/rerank.go:388`. Si no se pasa,
+   ORT elige la GPU por su cuenta (`CUDA_VISIBLE_DEVICES` y el orden por
+   defecto). Es el arreglo de menos superficie: **no** requiere que el módulo
+   sepa enumerar CUDA, que es justamente lo que no sabe.
+2. **Que el módulo exponga el índice CUDA real** — que requiere enumerar CUDA
+   desde este módulo, duplicando lo que ya hace ORT. No lo conviene: si (1)
+   funciona, nadie lo necesita.
+
+**Nota (mismo flujo, dos espacios de índices):** `internal/embed/ort.go:255`
+trata `opts.GPUIndex` como **posición en el slice**, mientras `GPU.Index` es el
+**número de tarjeta**. Son dos espacios de índices en el mismo flujo.
+
+**Qué se pierde si no se hace:** en el caso típico de un portátil (Intel iGPU +
+NVIDIA dGPU), `Best()` elige la NVIDIA con `Index: 1` y se le pide el device
+CUDA **1**, que no existe (solo hay un device CUDA visible) → el EP no
+inicializa → cae a CPU en silencio, o falla con `device=gpu`.
 
 ---
 
