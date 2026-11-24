@@ -116,28 +116,29 @@ func TestEnsureCollectionWithOtherVectorNameNamesTheRealVector(t *testing.T) {
 //
 // When the bug is fixed this test must fail: Upsert will return an error
 // instead of panicking.
-func TestUpsertPanicsOnUnsupportedPayloadType(t *testing.T) {
+func TestUpsertReturnsErrorOnUnsupportedPayloadType(t *testing.T) {
 	s, f := startFake(t)
 	f.seed("argos_test", 512, true)
 
-	panicked := false
+	var err error
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				panicked = true
-				t.Logf("Upsert panicked instead of returning an error: %v", r)
+				t.Fatalf("Upsert panicked instead of returning an error: %v", r)
 			}
 		}()
-		err := s.Upsert(context.Background(), "argos_test", []Point{{
-			ID:      "id-1",
+		err = s.Upsert(context.Background(), "argos_test", []Point{{
+			ID:      "11111111-1111-1111-1111-111111111111",
 			Vector:  []float32{0.1},
 			Payload: map[string]any{"when": struct{ Y int }{2026}},
 		}})
-		t.Logf("Upsert returned: %v", err)
 	}()
 
-	if !panicked {
-		t.Fatal("the bug is gone: Upsert returned an error instead of panicking")
+	if err == nil {
+		t.Fatal("Upsert accepted a payload type Qdrant cannot encode, want an error")
+	}
+	if !strings.Contains(err.Error(), "payload") {
+		t.Errorf("error does not say what failed: %v", err)
 	}
 }
 

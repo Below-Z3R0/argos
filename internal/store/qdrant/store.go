@@ -208,10 +208,17 @@ func (s *Store) UpsertWithWait(ctx context.Context, collection string, points []
 				Indices: p.SparseIndices, Values: p.SparseValues,
 			}}}
 		}
+		// TryValueMap, not NewValueMap: the latter panics when the payload
+		// holds a type Qdrant cannot encode, and a panic in the indexer or
+		// in the daemon takes the whole process down.
+		payload, err := qdrant.TryValueMap(p.Payload)
+		if err != nil {
+			return fmt.Errorf("qdrant: upsert into %s: payload of point %d: %w", collection, i, err)
+		}
 		batch[i] = &qdrant.PointStruct{
 			Id:      qdrant.NewID(p.ID),
 			Vectors: qdrant.NewVectorsMap(vectors),
-			Payload: qdrant.NewValueMap(p.Payload),
+			Payload: payload,
 		}
 	}
 	_, err := s.client.Upsert(ctx, &qdrant.UpsertPoints{
