@@ -87,6 +87,11 @@ mensaje al usuario es `pins escritos en <ruta>`.
 
 ## BUG-3 — Un `id` repetido se colapsa en silencio: gana el primero (media)
 
+**Estado:** ✅ **arreglado** — la primera entrada gana **completa** (metadata y pines) y el
+id repetido se reporta como aviso, con el archivo y el id en el mensaje. Cubierto por
+`TestLoadFileDuplicateNewIDKeepsTheFirstEntry` y
+`TestLoadFileDuplicateExistingIDKeepsTheFirstEntry`.
+
 **`internal/registry/catalog.go:160-188`** (`Merge`) + **`internal/registry/catalog.go:197-199`**
 (`Validate`)
 
@@ -95,7 +100,7 @@ mensaje al usuario es `pins escritos en <ruta>`.
 (`catalog.go:169-171`) y la segunda vuelta la **encuentra** —porque ya está ahí— y entra por
 la rama de los pines.
 
-**Qué se rompe:** un `models.yaml` con el mismo `id` dos veces **no da error**. Verificado:
+**Qué se rompía:** un `models.yaml` con el mismo `id` dos veces **no daba error**. Verificado:
 
 | Campo | Resultado |
 |---|---|
@@ -103,8 +108,8 @@ la rama de los pines.
 | `files` (URL, `dest`) | **Gana la primera entrada** |
 | `sha256` / `size_bytes` del `dest` coincidente | **Gana la última entrada** |
 
-Es decir, el resultado es una mezcla: metadata de la primera, pines de la última. Y el
-catálogo queda con **una sola** entrada de ese `id`, no con dos.
+Es decir, el resultado era una mezcla: metadata de la primera, pines de la última. Y el
+catálogo quedaba con **una sola** entrada de ese `id`, no con dos.
 
 **Por qué importa:** el usuario copia-pega una entrada para cambiarle un parámetro, se le
 olvida borrar la original, y el archivo se carga sin ningún aviso. El resultado es un
@@ -113,14 +118,30 @@ silencioso. Si el `id` duplicado fuera de un modelo embebido, el mismo colapso a
 (`Merge` encuentra la entrada base y sólo toma los pines).
 
 **Consecuencia sobre `Validate`:** el chequeo `duplicate model id` de `catalog.go:197-199`
-**es inalcanzable a través de `LoadFile`** — `Merge` colapsa los duplicados antes de que
-`Validate` los vea. Sólo se dispara sobre el catálogo embebido (ver
-`catalog_test.go:65`), donde un duplicado sí es un bug de build. La validación existe,
-pero la ruta que la usa el usuario está cubierta por otra validación más laxa.
+**era inalcanzable a través de `LoadFile`** — `Merge` colapsaba los duplicados antes de que
+`Validate` los viera. Sólo se dispara sobre el catálogo embebido (ver
+`catalog_test.go:65`), donde un duplicado sí es un bug de build.
 
-**Detalle fino:** como la rama de los pines sólo pinea `Dest` coincidentes, si la segunda
-entrada del par tiene un `dest` distinto, su pin se descarta y el resultado es
-exactamente la primera entrada.
+**Qué se hizo (sin romper los catálogos que ya cargan):**
+
+1. `parseUserFile` (`internal/registry/user.go`) deduplica la lista `models:` del archivo del
+   usuario: **gana la primera entrada completa** y cada repetición se reporta como aviso
+   (`id duplicado %q: se conserva la primera entrada`), con la ruta del archivo delante.
+   El archivo **sigue cargando**: no hay error y no se pierde el resto del catálogo.
+2. `Merge` (`internal/registry/catalog.go`) saltea la segunda entrada de un `id` repetido en
+   lugar de aplicarle los pines encima de la primera. Así el módulo es determinista aunque
+   se llame `Merge` directamente, sin pasar por el parser del archivo.
+
+**Por qué no es un error:** un `models.yaml` con un `id` repetido **carga hoy** y hay al
+menos un catálogo escrito por `argosctl models sync` que puede llegar a esa forma. Turning
+it into an error would leave the user without their pins and without a catalogue; the
+warning names the file and the id, so the fix is one line in the user's YAML. La decisión
+de **conservar la primera entrada** y no la última mantiene el criterio que el bug ya
+describía ("gana el primero") y elimina la mezcla.
+
+**Detalle fino (resuelto):** como la rama de los pines sólo pinea `Dest` coincidentes, si la
+segunda entrada del par tenía un `dest` distinto, su pin se descartaba y el resultado era
+exactamente la primera entrada. Ahora la segunda entrada se ignora entera.
 
 ---
 

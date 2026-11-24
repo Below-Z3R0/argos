@@ -26,6 +26,9 @@ func loadUserFile(path string) (*Catalog, []string, error) {
 	if err != nil {
 		return nil, warns, fmt.Errorf("parse %s: %w", path, err)
 	}
+	for i, w := range warns {
+		warns[i] = fmt.Sprintf("%s: %s", path, w)
+	}
 	base, err := Load()
 	if err != nil {
 		return nil, warns, err
@@ -58,6 +61,7 @@ func parseUserFile(data []byte) (*Catalog, []string, error) {
 		return nil, nil, fmt.Errorf("the catalogue must be a mapping")
 	}
 	cat := &Catalog{}
+	var warns []string
 	for i := 0; i+1 < len(doc.Content); i += 2 {
 		key, val := doc.Content[i], doc.Content[i+1]
 		switch key.Value {
@@ -74,8 +78,29 @@ func parseUserFile(data []byte) (*Catalog, []string, error) {
 			if err := val.Decode(&models); err != nil {
 				return nil, nil, err
 			}
-			cat.Models = models
+			cat.Models, warns = dedupeIDs(models, warns)
 		}
 	}
-	return cat, nil, nil
+	return cat, warns, nil
+}
+
+// dedupeIDs keeps the first entry of every id and reports the repeats.
+//
+// A repeated id used to collapse in silence: Merge found the first entry on
+// the second pass and applied only the pins of the second one, so the
+// catalogue ended up with the metadata of one entry and the hashes of
+// another. Now the first entry wins whole and the repeat is named, so the
+// user knows the file has to be fixed.
+func dedupeIDs(models []Model, warns []string) ([]Model, []string) {
+	seen := make(map[string]bool, len(models))
+	out := make([]Model, 0, len(models))
+	for _, m := range models {
+		if m.ID != "" && seen[m.ID] {
+			warns = append(warns, fmt.Sprintf("id duplicado %q: se conserva la primera entrada", m.ID))
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	return out, warns
 }
