@@ -521,8 +521,13 @@ func TestSummarizeGroupsByExt(t *testing.T) {
 	if s.ByExt[".pdf"].Files != 1 || s.ByExt[".pdf"].Bytes != 2 {
 		t.Fatalf("pdf %+v", s.ByExt[".pdf"])
 	}
-	if s.ByExt[""].Files != 1 || s.ByExt[""].Bytes != 4 {
-		t.Fatalf("extensionless %+v", s.ByExt[""])
+	// The extensionless files have an explicit label: the empty key used to
+	// show up as a row with a blank type.
+	if s.ByExt[ExtNone].Files != 1 || s.ByExt[ExtNone].Bytes != 4 {
+		t.Fatalf("extensionless %+v", s.ByExt[ExtNone])
+	}
+	if _, ok := s.ByExt[""]; ok {
+		t.Fatalf("the empty key must not be used: %+v", s.ByExt)
 	}
 }
 

@@ -20,6 +20,7 @@ el indexador, el dry-run no podría decir qué se indexaría sin indexarlo.
 | `File` | Un candidato: path absoluto (siempre), rel, ext, tamaño, mtime |
 | `NormalizeExt(ext) string` | `"md"`, `".MD"`, `" .Pdf "` → `".md"`, `".pdf"`, `""` |
 | `Summarize(files) Summary` | Agrupa por extensión: cantidad y bytes |
+| `ExtNone` | La clave de `Summary.ByExt` para los archivos sin extensión: `"(sin extensión)"` |
 | `Hash(path) (string, error)` | sha256 del contenido, hex |
 
 `Options`:

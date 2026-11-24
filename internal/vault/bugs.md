@@ -212,6 +212,18 @@ En el resumen de `argosctl` eso aparece como una fila con tipo vacío.
 
 **Qué falta:** una etiqueta explícita para "sin extensión".
 
+**Estado:** ✅ **arreglado** — `Summarize` agrupa los archivos sin extensión bajo la constante
+exportada `ExtNone` (`"(sin extensión)"`), así que el resumen del CLI muestra una fila con tipo
+explícito en vez de una celda vacía. La clave `""` ya no se usa. El test de contrato que fijaba
+el comportamiento defectuoso (`TestSummarizeGroupsByExt`) teve su aserción **invertida**: ahora
+exige la etiqueta y que la clave vacía no exista. Cubierto por
+`TestSummarizeLabelsTheFilesWithoutExtension`.
+
+**Nota de contrato:** la firma de `Summarize` no cambió, pero **la clave de `ByExt` para los
+archivos sin extensión sí** (de `""` a `ExtNone`). Los callers que leían `ByExt[""]` tienen que
+usar `ByExt[vault.ExtNone]`. Hoy el único caller es `cmd/argosctl`, que itera el mapa entero: no
+toca la clave `""`.
+
 ---
 
 ## Revisión 2026-11-19 — regresión con contexto cero
