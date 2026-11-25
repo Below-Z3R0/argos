@@ -150,3 +150,17 @@ Por eso el nombre duplicado se resolvió así:
 
 Mismo comportamiento, dos ángulos: uno verifica que Qdrant acepta, el otro que Argos manda lo
 correcto.
+
+## Los RPC que implementa el falso
+
+El falso en proceso implementa sólo los RPC que el Store usa: `Get`, `Create`,
+`List`, `Delete`, `CollectionExists`, `Upsert`, `Count`, `Query` y
+`CreateFieldIndex`. El resto queda `Unimplemented` a propósito: si el código de
+producción empieza a llamar un RPC nuevo, el test falla en voz alta en vez de
+pasar en silencio contra un stub.
+
+```bash
+go test ./internal/store/qdrant/ -v   # 48 pasan, 6 skipean
+QDRANT_HOST=127.0.0.1 go test ./internal/store/qdrant/ -v   # los 6 también
+```
+
