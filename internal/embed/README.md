@@ -12,6 +12,20 @@ silencio y nadie se entera hasta que un resultado desaparece del ranking.
 La implementación de hoy corre un export ONNX de un encoder/decoder de
 transformers sobre ONNX Runtime, a través del binding `onnxruntime_go`.
 
+Instalación: no hay nada que instalar — el módulo abre el modelo que ya está en
+`$ARGOS_HOME/models` y usa el runtime de `$ARGOS_HOME/runtime`, o el del sistema
+si no hay ninguno; quien instala los modelos es `argosctl install` y quien
+descarga el runtime es el compose o el paquete.
+
+### Estado
+
+- Cobertura: 36.3 % de las sentencias del paquete sin cargar el modelo, y 75.4 %
+  con el modelo instalado (los tests que lo necesitan skipean sin
+  `ARGOS_TEST_MODEL_DIR`).
+- Tests: `go test ./internal/embed/ -cover -count=1`.
+- Bugs abiertos: ver `bugs.md`.
+- Tests y huecos: ver `tests.md`.
+
 ## Qué NO hace
 
 - No decide qué modelo se usa: eso es de `internal/registry` y del catálogo.
@@ -250,19 +264,3 @@ Los que lo usan hoy: `cmd/argosd`, `cmd/argosctl` y `cmd/embedspike`.
 - **Costo:** la duplicación queda explícita y documentada: 46 tokens
   idénticos en el bloque de opciones de sesión e hilos, y el bloque de
   tensores repetido en los dos archivos.
-
-## Instalación y actualización
-
-No hay nada que instalar: el módulo abre el modelo que ya está en
-`$ARGOS_HOME/models` y usa el runtime de `$ARGOS_HOME/runtime`, o el del
-sistema si no hay ninguno. Quien instala los modelos es `argosctl install`;
-quien descarga el runtime es el compose o el paquete.
-
-## Estado
-
-- Cobertura: 36.3 % de las sentencias del paquete sin cargar el modelo, y
-  75.4 % con el modelo instalado (los tests que lo necesitan skipean sin
-  `ARGOS_TEST_MODEL_DIR`).
-- Tests: `go test ./internal/embed/ -cover -count=1`.
-- Bugs abiertos: ver `bugs.md`.
-- Tests y huecos: ver `tests.md`.
