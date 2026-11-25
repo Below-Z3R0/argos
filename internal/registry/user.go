@@ -40,9 +40,15 @@ func loadUserFile(path string) (*Catalog, []string, error) {
 	if err != nil {
 		return nil, warns, err
 	}
-	base.Merge(*user)
-	if err := base.mergeOverrides(ovs); err != nil {
+	claims := newDefaultClaims()
+	base.merge(*user, claims)
+	mergeWarns, err := base.mergeOverrides(ovs, claims)
+	warns = append(warns, mergeWarns...)
+	if err != nil {
 		return nil, warns, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, w := range base.applyDefaultClaims(claims) {
+		warns = append(warns, fmt.Sprintf("%s: %s", path, w))
 	}
 	for _, w := range ignoredMetadata(snapshot, base, user) {
 		warns = append(warns, fmt.Sprintf("%s: %s", path, w))
