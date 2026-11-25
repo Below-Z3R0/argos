@@ -19,6 +19,10 @@ func Encode(text string) Vector
 
 Sin error, sin opciones, sin estado. **El mismo texto produce siempre el mismo vector.**
 
+Instalación: no hay nada que instalar (código puro del repo, sin dependencias
+externas ni estado); cambiar el hash, la lista de stopwords o el criterio de
+tokenización rompe el índice en silencio y exige reindexar todo.
+
 ## Qué NO hace
 
 - No decide qué modelo ni qué dimensión se indexa: eso es del catálogo y de
@@ -282,23 +286,3 @@ término que está en un chunk y en la query cae en el mismo índice y el punto 
   más que puede desincronizarse del índice.
 - **Costo:** las stopwords de otros idiomas no se filtran, y las palabras acentuadas del español
   no están en la lista (la lista está escrita sin tildes).
-
-## Instalación y actualización
-
-No hay nada que instalar: es código puro del repo, sin dependencias externas ni estado.
-
-**Cambiar el hash, la lista de stopwords o el criterio de tokenización rompe el índice en
-silencio**: los vectores ya guardados quedan con la taxonomía vieja. Ese tipo de cambio exige
-reindexar todo.
-
-## Tests
-
-`sparse_test.go` tiene 4 tests y cubren el 100 % de las líneas. Cubren el determinismo, el
-filtro de stopwords y tokens cortos, la saturación del TF y el orden de los índices.
-
-```bash
-go test ./internal/sparse/ -cover -count=1
-```
-
-`tests.md` tiene el detalle test por test y la lista de huecos reales (la más importante: ningún
-test fija los **valores** de los hashes, así que cambiar el hash no rompe la suite).
