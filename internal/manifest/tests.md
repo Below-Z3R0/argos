@@ -10,11 +10,11 @@ go test ./internal/manifest/ -cover -count=1
 | | |
 |---|---|
 | Cobertura | **100.0%** |
-| Tests | 2 preexistentes + 25 de contrato + **6 de regresión** |
-| Pasan | los 33 |
+| Tests | 2 preexistentes + 25 de contrato + **10 de regresión** |
+| Pasan | los 37 |
 | Skipean | 0 (`TestSecondOpenOfTheSameFileTimesOut` se skipea solo con `-short`, porque espera 5 s) |
 
-Última verificación: 2026-11-19 (revisión de regresión con contexto cero).
+Última verificación: 2026-11-24 (tanda MED/LOW: BUG-11, BUG-12 y BUG-13).
 
 Todo corre con `t.TempDir()`. **No hay test que dependa de Qdrant, de un modelo ni de un
 archivo fuera del temp dir.** El módulo no habla con nada externo: es un archivo bbolt en
@@ -84,15 +84,20 @@ assertan lo que el módulo *debería* hacer: assertan lo que *hace*, para que un
 arreglo futuro los haga fallar y no pase inadvertido. Cada uno dice a qué bug
 pertenece.
 
-**Los de BUG-7 y BUG-9 están invertidos**: esos bugs están arreglados, así que
-el test asserta el comportamiento nuevo y el nombre dice lo que verifica.
+**Los de BUG-7, BUG-8, BUG-9, BUG-10 y BUG-11 están invertidos**: esos bugs
+están arreglados, así que el test asserta el comportamiento nuevo y el nombre
+dice lo que verifica. El de BUG-11 pasó de "el mensaje culpa a otro proceso
+siempre" a "el mensaje culpa a otro proceso solo cuando es el lock".
 
 | Test | Qué prueba |
 |---|---|
 | `TestGetDoesNotMarkDatabaseErrorsAsCorruptValue` | **BUG-8 (arreglado).** Sobre una base **cerrada**, `Get` devuelve un error que **no** es `ErrCorruptValue` y **sí** es `ErrDatabase`: un fallo de la base no vuelve dañado al dato. `All` marca el mismo error de base con la misma marca, así que los dos verbos del módulo dan el mismo veredicto sobre la misma taxonomía. La aserción original (que `Get` marcara el error de base como `ErrCorruptValue`) quedó invertida. |
 | `TestCorruptRecordIsTreatedAsAbsentByGetAndRepairedByPut` | **BUG-7 (arreglado).** Un valor ilegible es invisible para `All()` (el prune no lo ve), pero `Get()` lo trata como **ausente** (`found == false`, sin error) y el `Put` siguiente **repara** el registro: la entrada vuelve a `All()` y la lista de corruptos queda vacía. |
 | `TestDeleteRepairsACorruptRecord` | **BUG-7.** `Delete(rel)` **sí** borra un registro corrupto, porque borra por clave y no mira el valor. Es el primitivo de reparación que existe en la API pero que ningún comando del producto usa. |
-| `TestEmptyJSONValueIsReportedAsAHealthyRecord` | **BUG-10.** Un valor `null` (JSON válido) decodifica sin error a un `FileState` vacío y se reporta como **registro sano** con `rel` vacío, no como corrupto. Y `Delete("")` no lo borra: bbolt hace `seek` de la clave vacía y el `bytes.Equal` falla, así que sale `nil` sin borrar nada. |
+| `TestEmptyJSONValueIsReportedAsACorruptRecord` | **BUG-10 (arreglado).** Un valor `null` (JSON válido) decodifica sin error a un `FileState` vacío y **no** se reporta como registro sano: no describe ningún archivo, así que va a la lista de corruptos **con su clave** (que sí se conoce y sí se puede borrar con `Delete`). `Get` lo trata como ausente, igual que un valor ilegible. La aserción original (que fuera un registro sano con `rel` vacío) quedó invertida. |
+| `TestRecordWithoutHashNorChunksIsReportedAsACorruptRecord` | **BUG-10 (arreglado).** Un valor que decodifica pero no trae ni `hash` ni ids de chunks tampoco describe un archivo indexado: no se puede comparar con el hash nuevo para saber si el archivo cambió, ni borrar por id. Va a la lista de corruptos y `Get` lo da como ausente. |
+| `TestRecordWithHashAndNoChunksIsHealthy` | **BUG-10 (arreglado).** Un archivo que produjo **cero chunks** sí es un archivo: tiene su `hash` y solo le falta la lista de ids. El arreglo de BUG-10 no puede confundirlo con un registro fantasma. |
+| `TestPutRejectsAStateThatDescribesNoFile` | **BUG-10 (arreglado).** Defensa de fondo: `Put` no puede dejar un registro que el módulo no va a poder leer después (ni hash ni ids). El que escribe y el que leen tienen que hablar del mismo registro. |
 | `TestAllReturnsTheRelOfTheKeyNotTheValue` | **BUG-9 (arreglado).** `All()` devuelve el `rel` de la **clave** del bucket, no el que dice el valor. Con la clave `clave.md` y el valor diciendo `otro.md`, `All` devuelve `clave.md`, la lista de chunks sobrevive, `Delete(st.Rel)` borra la entrada real, y el log nombra la divergencia. La aserción original (que `All` devolviera el `rel` del valor) quedó invertida. |
 | `TestGetReturnsTheRelOfTheKeyNotTheValue` | **BUG-9 (arreglado).** `Get("clave.md")` devuelve `Rel == "clave.md"` aunque el valor JSON diga `otro.md`: la clave es la identidad en los dos verbos del módulo, no solo en `All`. |
 | `TestOpenDoesNotBlameAnotherProcessWhenTheFileIsNotADatabase` | **BUG-11 (arreglado).** `Open` sobre un archivo que no es una base bbolt devuelve `invalid database` **sin** el sufijo "(otro proceso puede tenerlo abierto)". Ese sufijo sale solo con `bolt.ErrTimeout`, que es el error del lock: culpar a otro proceso cuando el archivo está dañado mandaba al operador a buscar un proceso fantasma. La aserción original (que el sufijo apareciera siempre) quedó invertida. El caso del lock sigue cubierto por `TestOpenSaysWhenAnotherProcessHoldsTheManifest`. |
