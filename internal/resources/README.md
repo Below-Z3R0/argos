@@ -15,11 +15,67 @@ No decide, no carga, no bloquea: **mide y describe**. Las decisiones se toman en
 Sus rutas de lectura son **variables**, no constantes: por eso los tests pueden apuntarlas a un
 árbol falso y no depender de la máquina donde corren.
 
----
+Ver también: `bugs.md` — los defectos verificados de este módulo y su estado final; `tests.md` — qué cubre cada test y qué falta.
 
-## 1. GPU
+## Qué NO hace
 
-### API
+- **No decide.** El umbral y el margen están en `internal/service`; el EP final, en
+  `internal/embed` e `internal/rerank`.
+- **No tiene override.** Nada fuerza una carga.
+- **No mira los otros procesos del mismo cgroup.** El uso que resta es el del cgroup
+  (`memory.current`), que incluye a los hermanos: no sabe cuántos procesos hay ni cuánto consume
+  cada uno.
+- **No mira swap** (ni el swap total ni el libre).
+- **No mira otros procesos** por nombre (Qdrant, otro `argosd`, un `argosctl` con su propio CLI).
+- **No mira el RSS propio** ni el de Argos.
+- **No implementa el guardián de porcentaje de pausa.** La clave está en `internal/config` y el
+  guard que la consuma sería de otro paquete.
+- **No lee `/sys/fs/cgroup`** para los threads: eso lo resuelve otro camino.
+- **No es multi-plataforma**: `Detect()` sólo funciona en Linux (`/sys/class/drm`); en macOS o
+  Windows devuelve `nil` en silencio, sin error. `AvailableRAMMB()` tampoco funciona fuera de
+  Linux (devuelve `-1` = `UnknownRAMMB` = "no bloquear"). `DetectWithError()` sí distingue los dos
+  casos ("no hay GPU" de "no pude mirar"), pero sus tres callers siguen usando `Detect()` y no lo
+  ven (**BUG-09**).
+
+## Features
+
+### Detectar las GPUs
+
+- **Entrada:** nada — la raíz de sysfs es el parámetro del core interno.
+- **Salida:** la lista de `GPU` ordenada por índice. `Detect()` la devuelve siempre; `DetectWithError()`
+  además dice si pudo mirar.
+- **Errores:** `Detect()` no devuelve error: traga el de la lectura del directorio y devuelve lista
+  vacía. `DetectWithError()` devuelve el error tal cual (`no such file or directory` si sysfs no
+  está montado, `permission denied` si no se puede leer).
+
+### Elegir el proveedor de ejecución
+
+- **Entrada:** el vendor de la tarjeta.
+- **Salida:** `"CUDA"`, `"ROCM"`, `"OpenVINO"` o `"CPU"`.
+- **Errores:** ninguno. Un vendor desconocido cae a `"CPU"`.
+
+### Elegir la mejor tarjeta
+
+- **Entrada:** la lista de GPUs detectadas.
+- **Salida:** la GPU elegida y `true`, o la GPU cero y `false` si la lista está vacía.
+- **Errores:** ninguno.
+
+### Medir la RAM disponible
+
+- **Entrada:** nada — las cinco rutas del cgroup y la del `/proc/meminfo` son variables del módulo.
+- **Salida:** los MB disponibles, `0` si están agotados, o `-1` (`UnknownRAMMB`) si no se pudo
+  medir.
+- **Errores:** ninguno: la inability de medir es un valor, no un error.
+
+### Saber si una tarjeta es discreta
+
+- **Entrada:** el `mem_info_vram` que publica el driver.
+- **Salida:** si la tarjeta tiene VRAM propia, y si ese dato es evidencia o un fallback al vendor.
+- **Errores:** ninguno. Un `mem_info_vram` ausente o no numérico es "no hay evidencia".
+
+### GPU
+
+#### API
 
 ```go
 type GPU struct {
@@ -37,7 +93,7 @@ func DetectWithError() ([]GPU, error)      // escanea y dice si pudo mirar
 func Best(gpus []GPU) (GPU, bool)          // dGPU > iGPU > nada
 ```
 
-### De dónde lee
+#### De dónde lee
 
 `Detect()` delega en el core testeable, que recibe la raíz como parámetro. Por cada entrada de
 `/sys/class/drm`:
@@ -59,7 +115,7 @@ Reglas de filtrado:
 
 El resultado viene ordenado por índice.
 
-### Cómo se elige
+#### Cómo se elige
 
 `Best`: primero la **dedicada** (`Dedicated()`), si no hay ninguna la primera de la lista (la
 integrada), y si no hay ninguna devuelve `(GPU{}, false)`.
@@ -69,7 +125,7 @@ driver publica el tamaño (`cardN/device/mem_info_vram`); una APU integrada en l
 Cuando el driver no publica nada (una tarjeta que nadie escaneó, o un driver sin ese atributo)
 **no hay evidencia** y la regla del vendor queda como respaldo. Ver `bugs.md` (BUG-05).
 
-### Quién lo usa
+#### Quién lo usa
 
 | Caller | Qué hace con el resultado |
 |---|---|
@@ -77,11 +133,9 @@ Cuando el driver no publica nada (una tarjeta que nadie escaneó, o un driver si
 | `internal/rerank/rerank.go:819` | idem para el cross-encoder |
 | `cmd/argosctl/main.go:908` | tabla `argosctl resources`: vendor, EP recomendado, devices configurados |
 
----
+### RAM
 
-## 2. RAM
-
-### API
+#### API
 
 ```go
 func AvailableRAMMB() int
@@ -103,7 +157,7 @@ El centinela `-1` existe porque `0` era ambiguo: con el `0` de "no pude leer" y 
 nada" sharing el mismo número, el guard resolvía la ambigüedad siempre en la dirección que dejaba
 pasar la carga (**BUG-08**, **BUG-11**).
 
-### Cómo mide
+#### Cómo mide
 
 El core es una función con cinco rutas como parámetros:
 
@@ -145,7 +199,7 @@ El número tiene un significado contractual: **`-1` = "desconocido"**, **`0` = "
 El service trata el `-1` como *no bloquear* (`internal/service/engine.go:836`) y el `0` como
 *bloquear*: un cgroup agotado ya no deja pasar la carga (**BUG-11**).
 
-### El margen
+#### El margen
 
 El margen **no vive en este módulo**. Vive en el service:
 
@@ -167,7 +221,7 @@ deja nada para Qdrant, la caché de páginas ni una segunda copia del modelo.
 > El mensaje `"RAM insuficiente"` lo produce `internal/service/engine.go:841`, **no** este módulo.
 > Este módulo sólo entrega el número. Ver `bugs.md` (BUG-01).
 
-### El guard y su override
+#### El guard y su override
 
 El guard de RAM (`internal/service/engine.go:828`) corre **sólo en cache miss**: si el modelo ya
 está cargado, el mapa de embedders/rerankers devuelve la sesión y el guard no vuelve a evaluarse.
@@ -178,7 +232,7 @@ carga siguiente.
 dice que no. La única forma de saltárselo hoy es bajar el presupuesto de RAM del modelo en el
 catálogo.
 
-### El porcentaje de pausa
+#### El porcentaje de pausa
 
 `internal/config` declara una clave de porcentaje de pausa (default 90, validado 0-100) y
 **nadie la lee**: un grep del repo sólo la encuentra en el propio módulo de configuración y en su
@@ -188,66 +242,6 @@ El plan (`docs/plan.md`) lo describe como parte de un guardián de RSS que frena
 archivos al superar el porcentaje, **calculado sobre el límite de cgroup si existe**. Ese guardián
 no está implementado. Este módulo es el lugar natural donde viviría: es el que ya sabe leer
 `/proc/meminfo` y el que debería saber leer `memory.max` / `memory.limit_in_bytes`.
-
----
-
-## Qué NO hace
-
-- **No decide.** El umbral y el margen están en `internal/service`; el EP final, en
-  `internal/embed` e `internal/rerank`.
-- **No tiene override.** Nada fuerza una carga.
-- **No mira los otros procesos del mismo cgroup.** El uso que resta es el del cgroup
-  (`memory.current`), que incluye a los hermanos: no sabe cuántos procesos hay ni cuánto consume
-  cada uno.
-- **No mira swap** (ni el swap total ni el libre).
-- **No mira otros procesos** por nombre (Qdrant, otro `argosd`, un `argosctl` con su propio CLI).
-- **No mira el RSS propio** ni el de Argos.
-- **No implementa el guardián de porcentaje de pausa.** La clave está en `internal/config` y el
-  guard que la consuma sería de otro paquete.
-- **No lee `/sys/fs/cgroup`** para los threads: eso lo resuelve otro camino.
-- **No es multi-plataforma**: `Detect()` sólo funciona en Linux (`/sys/class/drm`); en macOS o
-  Windows devuelve `nil` en silencio, sin error. `AvailableRAMMB()` tampoco funciona fuera de
-  Linux (devuelve `-1` = `UnknownRAMMB` = "no bloquear"). `DetectWithError()` sí distingue los dos
-  casos ("no hay GPU" de "no pude mirar"), pero sus tres callers siguen usando `Detect()` y no lo
-  ven (**BUG-09**).
-
----
-
-## Features
-
-### Detectar las GPUs
-
-- **Entrada:** nada — la raíz de sysfs es el parámetro del core interno.
-- **Salida:** la lista de `GPU` ordenada por índice. `Detect()` la devuelve siempre; `DetectWithError()`
-  además dice si pudo mirar.
-- **Errores:** `Detect()` no devuelve error: traga el de la lectura del directorio y devuelve lista
-  vacía. `DetectWithError()` devuelve el error tal cual (`no such file or directory` si sysfs no
-  está montado, `permission denied` si no se puede leer).
-
-### Elegir el proveedor de ejecución
-
-- **Entrada:** el vendor de la tarjeta.
-- **Salida:** `"CUDA"`, `"ROCM"`, `"OpenVINO"` o `"CPU"`.
-- **Errores:** ninguno. Un vendor desconocido cae a `"CPU"`.
-
-### Elegir la mejor tarjeta
-
-- **Entrada:** la lista de GPUs detectadas.
-- **Salida:** la GPU elegida y `true`, o la GPU cero y `false` si la lista está vacía.
-- **Errores:** ninguno.
-
-### Medir la RAM disponible
-
-- **Entrada:** nada — las cinco rutas del cgroup y la del `/proc/meminfo` son variables del módulo.
-- **Salida:** los MB disponibles, `0` si están agotados, o `-1` (`UnknownRAMMB`) si no se pudo
-  medir.
-- **Errores:** ninguno: la inability de medir es un valor, no un error.
-
-### Saber si una tarjeta es discreta
-
-- **Entrada:** el `mem_info_vram` que publica el driver.
-- **Salida:** si la tarjeta tiene VRAM propia, y si ese dato es evidencia o un fallback al vendor.
-- **Errores:** ninguno. Un `mem_info_vram` ausente o no numérico es "no hay evidencia".
 
 ## Cómo lo consume otro módulo
 
@@ -290,18 +284,6 @@ Quién lo consume:
 | `internal/rerank/rerank.go:819` | lo mismo para el cross-encoder |
 | `internal/service/engine.go:160` | `AvailableRAMMB` como la fuente del guard de carga |
 | `cmd/argosctl/main.go:908` | `Detect` y `Best` para la tabla de `argosctl resources` |
-
-## Testabilidad
-
-| Función | ¿Inyectable? | Consecuencia para los tests |
-|---|---|---|
-| el core de detección | **sí**, la raíz es un parámetro | se testea con `t.TempDir()` |
-| `vendorOf`, `driverOf`, `readTrim` | sí, son funciones puras | se testean directo |
-| `GPU.Provider`, `GPU.Dedicated`, `Best` | sí, puras | se testean directo |
-| `Detect()` | **no** (`/sys/class/drm` fijo) | se testea sólo que no rompa y que sus entradas sean coherentes, sin asumir qué GPU tiene la máquina |
-| `AvailableRAMMB()` | **no** (`/proc/meminfo` fijo) | se testea con **invariantes**, nunca con un número de RAM concreto: `0 ≤ valor ≤ MemTotal/1024` y el valor cae dentro de **alguna** de las ventanas medidas alrededor de la llamada — la del `MemAvailable` del host **o** la del cgroup que limita al proceso. Un test que fijara sólo la ventana del host quedaba **rojo dentro de un contenedor con `--memory`**, que es justo donde el módulo existe para servir (**BUG-16**) |
-| el core de RAM (`availableRAMMB`) | **sí**, las cinco rutas son parámetros | es el core testeable del cgroup (`detect_cgroup_test.go`) |
-| `procSelfCgroupPath`, `cgroupRoot`, `meminfoPath` | **sí**, son *seams* | apuntan el módulo a un árbol de cgroup falso (`detect_cgroup_tree_test.go`): es lo que permite fijar el comportamiento del BUG-10 sin depender de la máquina |
 
 ## Archivos
 
@@ -405,7 +387,14 @@ con la lectura de la máquina en cada aserción.
 - **Alternativa descartada:** un único campo "tipo" que decidiera ambas cosas.
 - **Costo:** dos funciones y dos fuentes de verdad.
 
-## Documentos relacionados
+### Testabilidad
 
-- `bugs.md` — los defectos verificados de este módulo y su estado final.
-- `tests.md` — qué cubre cada test y qué falta.
+| Función | ¿Inyectable? | Consecuencia para los tests |
+|---|---|---|
+| el core de detección | **sí**, la raíz es un parámetro | se testea con `t.TempDir()` |
+| `vendorOf`, `driverOf`, `readTrim` | sí, son funciones puras | se testean directo |
+| `GPU.Provider`, `GPU.Dedicated`, `Best` | sí, puras | se testean directo |
+| `Detect()` | **no** (`/sys/class/drm` fijo) | se testea sólo que no rompa y que sus entradas sean coherentes, sin asumir qué GPU tiene la máquina |
+| `AvailableRAMMB()` | **no** (`/proc/meminfo` fijo) | se testea con **invariantes**, nunca con un número de RAM concreto: `0 ≤ valor ≤ MemTotal/1024` y el valor cae dentro de **alguna** de las ventanas medidas alrededor de la llamada — la del `MemAvailable` del host **o** la del cgroup que limita al proceso. Un test que fijara sólo la ventana del host quedaba **rojo dentro de un contenedor con `--memory`**, que es justo donde el módulo existe para servir (**BUG-16**) |
+| el core de RAM (`availableRAMMB`) | **sí**, las cinco rutas son parámetros | es el core testeable del cgroup (`detect_cgroup_test.go`) |
+| `procSelfCgroupPath`, `cgroupRoot`, `meminfoPath` | **sí**, son *seams* | apuntan el módulo a un árbol de cgroup falso (`detect_cgroup_tree_test.go`): es lo que permite fijar el comportamiento del BUG-10 sin depender de la máquina |
