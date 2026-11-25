@@ -985,7 +985,13 @@ caso común.
 
 **Severidad:** LOW (documentación, no ejecución)
 **Archivo:** `internal/manifest/README.md`
-**Estado:** ❌ **abierto** — introducido por `7767617`
+**Estado:** ✅ **arreglado** — el README se **reescribió** con el contrato que el
+código tiene hoy. No se le agregó una sección de corrección: el README es la
+documentación del contrato, y un README con dos contratos no es un README.
+
+El README de este módulo ya había sido corregido a medias por `4d9ff33` (el
+punto 3 de los "cuatro detalles") y por el arreglo de BUG-7, pero seguía
+describiendo el contrato anterior a `7767617` en el resto del cuerpo.
 
 El README del módulo es la documentación de su contrato. Después de `7767617`
 ese contrato **cambió** y el README quedó describiendo el anterior. Son tres
@@ -1057,23 +1063,55 @@ bugs distinto, así que "BUG-1" significa dos cosas diferentes según el archivo
 donde se lea.
 
 **Verificado:** por lectura del código y contraste con los números de línea
-reales de `manifest.go` (153 líneas) y con el comportamiento medido en los
+reales de `manifest.go` (245 líneas) y con el comportamiento medido en los
 tests de esta revisión.
 
-**Arreglo:** actualizar el README con el contrato actual. En concreto:
+### Lo que se hizo
 
-- La fila de `All()` en la tabla de la API: "Todos los registros **legibles**,
-  ordenados por clave (byte a byte). Los ilegibles se saltean, se loguean y
-  `AllWithCorrupt()` los devuelve aparte".
-- El punto 3 de los "cuatro detalles": separar `Get` (falla, y con qué error)
-  de `All` (no falla) — y mientras BUG-8 esté abierto, no prometer que la
-  distinción sea posible.
-- El párrafo de la relación con `ingest`: decir qué pasa de verdad con un
-  valor ilegible (un archivo muerto, ver BUG-7), no que el indexado entero no
-  puede arrancar.
-- Las referencias `manifest.go:N` y el conteo de líneas.
-- La lista de "Bugs conocidos", para que use la misma numeración que el
-  `bugs.md`.
+El README se reescribió entero con el contrato que el código tiene hoy. Lo
+que cambió, punto por punto:
+
+1. **La fila de `All()` en la tabla de la API** ahora dice "Todos los
+   registros **legibles**", y la nota al pie aclara que los ilegibles se
+   saltean, se loguean y `AllWithCorrupt()` los devuelve aparte. Se agregó
+   `AllWithCorrupt()` a la tabla, que faltaba.
+2. **El punto 3 de los "cuatro detalles"** ya no promete que `Get` y `All`
+   fallen con un valor ilegible: dice que los dos lo tratan como **ausente**
+   y que lo único que falla es la base, marcada con `ErrDatabase` (BUG-8).
+3. **El punto 2** ahora dice las dos cosas que `Put` rechaza: el `Rel` vacío
+   (`key required` de bbolt) y el estado que no describe ningún archivo
+   (BUG-10), que es la defensa de fondo que `2ef4e55` agregó.
+4. **El párrafo de la relación con `ingest`** ya no dice que un valor
+   ilegible tumba la corrida entera ni que deja al archivo muerto: dice lo
+   que pasa de verdad — `Get` lo trata como ausente, `ingest` lo indexa como
+   nuevo y el `Put` de esa corrida **repara** la entrada (BUG-7, BUG-10).
+   También aclara que lo que sí se acumula en `stats.Errors` es un **fallo de
+   la base**, que es lo único que `Get` sigue rechazando.
+5. **La sección de concurrencia** ya no dice "el error no dice 'ya hay otro
+   proceso'": dice que ese error **sí** lo dice (BUG-6) y que solo lo dice
+   cuando el error es el del lock (BUG-11).
+6. **Las referencias `manifest.go:N`** están corridas: `Open` 59, `Close` 88,
+   `Get` 105, `Put` 166, `Delete` 183, `All` 193, `AllWithCorrupt` 208,
+   `MkdirAll` 61, `bolt.Open` 64. El conteo de líneas del encabezado pasó de
+   153 a **245**.
+7. **Las referencias a otros módulos** también estaban corridas y se
+   corrigieron: `cmd/argosctl/main.go:1476` → `1505`, `internal/db/db.go:40`
+   → `42`, `internal/chunk/chunk.go:103-111` → `142-144`, y las de `ingest.go`
+   (`203-208` → `235-241`, `257-269` → `296`/`312`/`337`).
+8. **La tabla de "Bugs conocidos"** ahora usa la numeración de este archivo
+   (que antes no coincidía) y da el **estado** de cada uno, con su commit.
+   Antes listaba solo cuatro bugs como "relevantes" y dejaba entender que
+   seguían abiertos.
+9. **La tabla de la API** refleja el `DeleteByPayload(collection, "path",
+   rel)` del prune: el README afirmaba que el prune del archivo desaparecido
+   usaba `file_hash`, y desde `f602c2a` (BUG-3) borra por id de chunk.
+10. **El párrafo de "los ids son deterministas"** decía "UUID v5 sobre
+    `rel#hash#occurrence`" con la referencia corrida; ahora apunta a
+    `internal/chunk/chunk.go:142-144`.
+
+**Verificado:** el README se comparó contra el código, línea por línea, con
+los números reales de `manifest.go` (245 líneas) y de los módulos que
+menciona. La cobertura sigue en **100.0%** y la suite en verde.
 
 ---
 

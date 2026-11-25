@@ -4,10 +4,12 @@ Registro por archivo del estado del indexado. Es el **plano de control** del ind
 incremental: no guarda vectores, guarda *qué se indexó y con qué ids*.
 
 ```
-internal/manifest/manifest.go   153 líneas
+internal/manifest/manifest.go   245 líneas
 internal/manifest/manifest_test.go
 internal/manifest/manifest_contract_test.go
 internal/manifest/manifest_regresion_test.go
+internal/manifest/bugs.md
+internal/manifest/tests.md
 ```
 
 ## Lo primero: no es un JSON
@@ -52,22 +54,23 @@ reuso.
 
 | Productor | Ruta |
 |---|---|
-| `argosctl index` | `<home>/data/<coleccion>/manifest.db` (`cmd/argosctl/main.go:1476`, con `safeName()` sobre el nombre de la colección) |
-| Bases administradas | `<dir de la base>/manifest.db` (`internal/db/db.go:40`, `Manager.ManifestPath`) |
+| `argosctl index` | `<home>/data/<coleccion>/manifest.db` (`cmd/argosctl/main.go:1505`, con `safeName()` sobre el nombre de la colección) |
+| Bases administradas | `<dir de la base>/manifest.db` (`internal/db/db.go:42`, `Manager.ManifestPath`) |
 
-`Open` crea el directorio padre si no existe (`os.MkdirAll`, `manifest.go:51`), así que el
+`Open` crea el directorio padre si no existe (`os.MkdirAll`, `manifest.go:61`), así que el
 primer index sobre una colección nueva no necesita que nadie prepare `data/`.
 
 ## Contrato de la API
 
 | Método | Garantía | Detalle |
 |---|---|---|
-| `Open(path)` | Devuelve un manifiesto usable o error. Crea el archivo y el bucket `files` | `manifest.go:49` |
-| `Close()` | Cierra la base | `manifest.go:72` |
-| `Get(rel)` | `(FileState{}, false, nil)` si no existe **o si el valor guardado está corrupto**; `(estado, true, nil)` si existe y es legible | `manifest.go:86` |
-| `Put(st)` | Escribe el registro de `st.Rel` **completo** | `manifest.go:97` |
-| `Delete(rel)` | Borra el registro. **Borrar algo que no existe no es error** | `manifest.go:111` |
-| `All()` | Todos los registros **legibles**, **ordenados por clave** (byte a byte). Los ilegibles se saltean y se loguean | `manifest.go:121` |
+| `Open(path)` | Devuelve un manifiesto usable o error. Crea el archivo y el bucket `files` | `manifest.go:59` |
+| `Close()` | Cierra la base | `manifest.go:88` |
+| `Get(rel)` | `(FileState{}, false, nil)` si no existe, **o si el registro no es usable**; `(estado, true, nil)` si existe y es legible | `manifest.go:105` |
+| `Put(st)` | Escribe el registro de `st.Rel` **completo**, o falla si `st` no describe un archivo | `manifest.go:166` |
+| `Delete(rel)` | Borra el registro. **Borrar algo que no existe no es error** | `manifest.go:183` |
+| `All()` | Todos los registros **legibles**, **ordenados por clave** (byte a byte). Los ilegibles se saltean y se loguean | `manifest.go:193` |
+| `AllWithCorrupt()` | Lo mismo, y además las **claves** que no se pudieron leer | `manifest.go:208` |
 
 Cuatro detalles que no son obvios:
 
@@ -75,14 +78,16 @@ Cuatro detalles que no son obvios:
    `FileState` sin `Chunks`, **borrás la lista de ids del archivo**. Esto no es un detalle:
    ver [El contrato de los ids](#el-contrato-de-los-ids-de-chunks) y BUG-1.
 2. **`Put` con `Rel` vacío falla** con `key required` de bbolt: la clave es el `rel`.
-3. **`Get` y `All` tratan igual un valor ilegible.** `Get` **no falla**: un
-   registro cuyo valor no es JSON válido se devuelve como **ausente**
-   (`(FileState{}, false, nil)`), para que el archivo se reindexe y el `Put` de
-   la corrida siguiente repare la entrada (BUG-7). `All` tampoco falla: saltea
-   el registro ilegible, lo loguea con `slog.Warn` y devuelve el resto, y
-   `AllWithCorrupt` lo nombra aparte. Lo que **sí** falla es la base, y ese
-   error sale marcado con `ErrDatabase` — **nunca** con `ErrCorruptValue`: un
-   fallo de la base no vuelve dañado al dato (BUG-8).
+   Y `Put` con un estado que **no describe ningún archivo** (ni `hash` ni ids de chunks)
+   falla antes de tocar la base, con `manifest: put <rel>: the state describes no file`:
+   ese registro no se podría leer después (BUG-10).
+3. **`Get` y `All` tratan igual un registro dañado.** `Get` **no falla**: un registro
+   ilegible —o uno que decodifica pero no describe un archivo— se devuelve como
+   **ausente** (`(FileState{}, false, nil)`), para que el archivo se reindexe y el `Put` de
+   la corrida siguiente repare la entrada (BUG-7, BUG-10). `All` tampoco falla: saltea el
+   registro, lo loguea con `slog.Warn` y devuelve el resto, y `AllWithCorrupt` lo nombra
+   aparte. Lo que **sí** falla es la base, y ese error sale marcado con `ErrDatabase` —
+   **nunca** con `ErrCorruptValue`: un fallo de la base no vuelve dañado al dato (BUG-8).
 4. **`All` no es un snapshot ordenado por tiempo**: es el orden de clave de bbolt, o sea
    lexicográfico por `rel`. No confíes en el orden de `All` para nada temporal.
 
@@ -116,7 +121,8 @@ Ojo con el alcance: eso garantiza la consistencia **del manifiesto**, no del par
 manifiesto + Qdrant. El `Put` del manifiesto va **después** del upsert a
 Qdrant, así que un corte entre los dos deja puntos en Qdrant que el manifiesto
 todavía no nombra — y sin ese nombre no hay forma de borrarlos. Es un problema
-de **orden**, no de atomicidad. Ver [`bugs.md`](bugs.md), BUG-12.
+de **orden**, no de atomicidad, y su cierre es **PROPUESTO** porque la solución
+correcta es transaccional y vive en `ingest`. Ver [`bugs.md`](bugs.md), BUG-12.
 
 El otro modo de falla real es peor: perder el archivo entero (ver abajo).
 
@@ -126,8 +132,10 @@ El otro modo de falla real es peor: perder el archivo entero (ver abajo).
   paralelo sobre la misma `*Manifest` sin corromper nada.
 - **Un proceso a la vez por archivo.** bbolt toma un `flock` sobre el archivo. Un segundo
   `Open` del mismo path **espera 5 segundos** (`Timeout: 5 * time.Second`,
-  `manifest.go:54`) y después falla con `timeout`. El error no dice "ya hay otro proceso",
-  dice "timeout": ver BUG-4.
+  `manifest.go:64`) y después falla con `timeout`. Ese error dice que **otro proceso puede
+  tener el manifiesto abierto** (BUG-6) — y solo ese error lo dice: un `Open` que falla
+  por otro motivo (el archivo no es una base, no hay permiso) sale con el mensaje pelado,
+  sin culpar a un proceso que no existe (BUG-11).
 
 ## El contrato de los ids de chunks
 
@@ -138,9 +146,9 @@ Este es el punto más importante del módulo.
 | Situación | Qué borra | De dónde salen los ids |
 |---|---|---|
 | El archivo **cambió** | `DeleteByIDs(collection, stale)` | `prev.Chunks[].ID` — la lista de ids del manifiesto |
-| El archivo **desapareció** del disco | `DeleteByPayload(collection, "file_hash", hash)` | `st.Hash` — el hash del archivo en el manifiesto |
+| El archivo **desapareció** del disco | `DeleteByIDs(collection, ids)` (o `DeleteByPayload(collection, "path", rel)` si la entrada no tiene ids) | `st.Chunks[].ID` — la lista de ids del manifiesto |
 
-`ingest.go:203-208` calcula `stale` comparando los ids guardados contra los ids deseados
+`ingest.go:235-241` calcula `stale` comparando los ids guardados contra los ids deseados
 del chunking actual. **No hay otra fuente de esos ids.** Qdrant no sabe qué puntos
 pertenecen a qué archivo más allá del payload, y el payload `file_hash` cambia cuando el
 archivo cambia: por eso los chunks viejos de un archivo *modificado* no se pueden borrar
@@ -153,13 +161,14 @@ Consecuencias, que hay que tratar como contrato:
    `man.All()` y si no hay manifiesto, no hay lista de archivos ausentes que borrar.
 2. **Perder la lista de ids de un archivo deja puntos huérfanos** aunque el manifiesto
    sobreviva: sin `Chunks` no hay `DeleteByIDs` posible.
-3. **Los ids son deterministas** (`internal/chunk/chunk.go:103-111`: UUID v5 sobre
+3. **Los ids son deterministas** (`internal/chunk/chunk.go:142-144`: UUID v5 sobre
    `rel#hash#occurrence`), pero eso solo permite *reconstruir* los ids de un archivo que
    **sigue existiendo y no cambió**. No permite recuperar los ids de un archivo borrado:
    su contenido ya no está y `file_hash` tampoco se puede adivinar.
-4. Por eso `ingest` **nunca borra antes de escribir**: el upsert va primero, el
-   `DeleteByIDs` después (`ingest.go:257-269`). Al revés, un fallo del upsert dejaría el
-   archivo sin contenido.
+4. Por eso `ingest` **nunca borra antes de escribir**: el upsert va primero
+   (`ingest.go:296`), el `DeleteByIDs` después (`ingest.go:312`), y el `Put` del manifiesto
+   al final (`ingest.go:337`). Al revés, un fallo del upsert dejaría el archivo sin
+   contenido.
 
 ### Por qué `Hash` y `Chunks` están juntos
 
@@ -179,14 +188,13 @@ man.All()         → prune: encuentra archivos que ya no están en disco
 man.Delete(rel)   → prune: se desregistra el archivo ya borrado
 ```
 
-Un valor ilegible **no** tumba la corrida entera: `ingest.Run` acumula el error
-de ese archivo en `stats.Errors` y sigue con los demás, y `argosctl index`
-termina con `"%d archivos fallaron"`.
+Un registro ilegible **no** tumba la corrida entera ni mata al archivo. `Get` lo trata
+como **ausente** (sin error), así que `ingest` lo indexa como si fuera nuevo y el `Put` de
+esa corrida **repara** la entrada: el archivo deja de estar muerto y sus puntos vuelven a
+tener handle para el prune (BUG-7, BUG-10). Lo que sí se acumula en `stats.Errors` es un
+**fallo de la base**, y eso termina con `"%d archivos fallaron"` en `argosctl index`.
 
-Pero ese archivo queda **muerto**: `Get` sigue fallando en él, así que no se
-reindexa nunca más, y `All` lo saltea, así que el prune tampoco lo puede
-borrar. Sus puntos quedan en Qdrant sin handle para borrarlos. Ver
-[`bugs.md`](bugs.md), BUG-7.
+Ver [`bugs.md`](bugs.md), BUG-7.
 
 ## Qué NO garantiza este módulo
 
@@ -200,13 +208,27 @@ borrar. Sus puntos quedan en Qdrant sin handle para borrarlos. Ver
 
 ## Bugs conocidos
 
-Ver [`bugs.md`](bugs.md). La numeración es la de ese archivo. Los relevantes:
-BUG-1 (un `Put` sin `Chunks` borra la lista de ids y deja puntos huérfanos),
-BUG-2 (un valor corrupto bloqueaba el prune entero — **parcialmente arreglado**,
-lo que queda es BUG-7), BUG-3 (renombrar un archivo borra su contenido del
-índice), BUG-7 (un registro ilegible deja al archivo muerto para siempre) y
-BUG-9 (un `rel` que no coincide con la clave hace que el prune borre el archivo
-equivocado).
+Ver [`bugs.md`](bugs.md). La numeración es la de ese archivo, y cada entrada dice si está
+**arreglada** (con su commit), **aceptada** (con el motivo) o **propuesta** (con el cambio
+de contrato que haría falta).
+
+Estado actual:
+
+| # | Sev | Qué es | Estado |
+|---|---|---|---|
+| BUG-1 | HIGH | Un `Put` sin `Chunks` borra la lista de ids → puntos huérfanos | contrato del llamador (`ingest` ya borra antes del `Put`) |
+| BUG-2 | HIGH | Un valor ilegible tumbaba `All` → se abortaba el prune | arreglado (`7767617`, `4f7779b`) |
+| BUG-3 | HIGH | Renombrar un archivo borra su contenido del índice | arreglado en `ingest` (`f602c2a`) |
+| BUG-4 | MEDIUM | Las páginas de datos no tienen checksum | limitación aceptada (es de bbolt) |
+| BUG-5 | LOW | `Put`/`Delete` sin el prefijo `manifest:` | arreglado |
+| BUG-6 | LOW | El lock de 5 s no decía que hay otro proceso | arreglado |
+| BUG-7 | HIGH | Un registro ilegible dejaba al archivo muerto | arreglado (`4f7779b`) |
+| BUG-8 | MEDIUM | `Get` marcaba los errores de base como `ErrCorruptValue` | arreglado (`4d9ff33`) |
+| BUG-9 | HIGH | `All` devolvía el `rel` del valor, no el de la clave | arreglado (`ca4e546`) |
+| BUG-10 | MEDIUM | Un valor JSON vacío (`null`, `{}`) pasaba como registro sano | arreglado (`2ef4e55`) |
+| BUG-11 | LOW | El mensaje de `Open` culpaba a "otro proceso" en cualquier error | arreglado |
+| BUG-12 | MEDIUM | Corte entre el upsert y el `Put`: puntos que el manifiesto nunca nombra | **PROPUESTO** (la solución es transaccional y toca `ingest`) |
+| BUG-13 | LOW | Este README describía el contrato anterior a `7767617` | arreglado (este commit) |
 
 ## Tests
 
