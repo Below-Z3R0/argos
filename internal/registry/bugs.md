@@ -452,7 +452,12 @@ medio del camino es más barato que un `0` silencioso.
 
 ## BUG-12 — `Validate` acepta entradas sin `dims` en un modelo de embedding (baja)
 
-**`internal/registry/catalog.go:191-223`**
+**Estado:** ✅ **arreglado** — un modelo de embedding tiene que declarar sus
+dims. `Validate` lo rechaza y el archivo del usuario no se cae entero: la
+entrada que no sirve se avisa y se descarta, y el resto del archivo sigue
+funcionando.
+**`internal/registry/catalog.go`** (`Validate`, `checkModel`, `missingDims`) +
+**`internal/registry/user.go`** (`dropUnusableModels`)
 
 No hay ninguna comprobación de que `Specs.Dims > 0` para `task: embedding`. Una entrada
 nueva del usuario sin `dims` (o con `dims: 0`) pasa la validación con
@@ -460,6 +465,33 @@ nueva del usuario sin `dims` (o con `dims: 0`) pasa la validación con
 
 **Por qué importa:** es la otra mitad de BUG-7. Un modelo de embedding sin dims no
 puede indexar nada, y el módulo no es el lugar que avise.
+
+**Qué se hizo (sin romper los catálogos que ya cargan):**
+
+1. **`Validate` rechaza la entrada sin dims**: `model %q has no dims: an embedding
+   model must declare specs.dims`. El chequeo va **después** del resto, para que un
+   `id` duplicado —que es un error más grave— se reporte primero.
+2. **Un reranker sin dims es una entrada válida**: no produce vectores, así que no
+   tiene dims que declarar. La regla es sólo para `task: embedding`.
+3. **El archivo del usuario no se cae entero.** Una entrada nueva sin dims se
+   **descarta con un aviso** que nombra el modelo y el campo
+   (`el modelo %q no declara specs.dims y no se puede agregar`), y el resto del
+   archivo sigue sirviendo: los pines de los otros modelos no se pierden. Una
+   entrada con **otro** error (sin nombre, task desconocida) sigue invalando el
+   archivo entero, como antes.
+4. **Un `override:` que dejaría al modelo sin dims se descarta con un aviso**
+   (`el override del modelo %q lo dejaría sin dims: se descarta`) y el catálogo
+   conserva sus dims. El override se aplica a una copia: si el resultado no
+   sirve, no se toca el original.
+
+**Verificación:** `TestValidateRejectsAnEmbeddingModelWithoutDims`,
+`TestValidateAcceptsAnEmbeddingModelWithDims`,
+`TestValidateAcceptsARerankerWithoutDims`,
+`TestLoadFileDropsAnEmbeddingEntryWithoutDims`,
+`TestLoadFileKeepsTheGoodEntriesWhenOneHasNoDims`,
+`TestLoadFileRejectsAnOverrideThatRemovesTheDims` y
+`TestLoadFileAcceptsARerankerWithoutDims`
+(`internal/registry/dims_test.go`).
 
 ---
 

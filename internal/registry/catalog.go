@@ -91,6 +91,15 @@ func (m Model) EffectiveDims() int {
 	return m.Specs.Dims
 }
 
+// missingDims reports whether an embedding entry declares no native dims.
+//
+// A model without dims cannot produce vectors: EffectiveDims would be 0 and
+// the indexer would have nothing to index. The catalogue is not the place
+// where that is discovered.
+func missingDims(m Model) bool {
+	return m.Task == TaskEmbedding && m.Specs.Dims <= 0
+}
+
 // File is one downloadable artifact.
 type File struct {
 	URL       string `yaml:"url"`
@@ -227,28 +236,19 @@ func (c *Catalog) Validate() error {
 			return fmt.Errorf("duplicate model id %q", m.ID)
 		}
 		seen[m.ID] = true
-		if m.Task != TaskEmbedding && m.Task != TaskReranker {
-			return fmt.Errorf("model %q has unknown task %q", m.ID, m.Task)
-		}
-		if m.Name == "" {
-			return fmt.Errorf("model %q has no name", m.ID)
-		}
-		if len(m.Files) == 0 {
-			return fmt.Errorf("model %q has no files", m.ID)
-		}
-		if _, ok := tierOrder[m.Tier]; !ok {
-			return fmt.Errorf("model %q has unknown tier %q", m.ID, m.Tier)
-		}
-		for _, f := range m.Files {
-			if !strings.HasPrefix(f.URL, "https://") {
-				return fmt.Errorf("model %q file %q must be https", m.ID, f.Dest)
-			}
-			if f.Dest == "" {
-				return fmt.Errorf("model %q has a file without destination", m.ID)
-			}
+		if err := checkModel(m); err != nil {
+			return err
 		}
 		if m.Default {
 			defaults[m.Task]++
+		}
+	}
+	// The dims are checked after the rest: a duplicate id is a worse
+	// mistake than a missing dims and the user deserves to hear about it
+	// first.
+	for _, m := range c.Models {
+		if missingDims(m) {
+			return fmt.Errorf("model %q has no dims: an embedding model must declare specs.dims", m.ID)
 		}
 	}
 	// One default per task: Default(task) has to have an answer, and it
@@ -260,6 +260,34 @@ func (c *Catalog) Validate() error {
 			return fmt.Errorf("task %q has no default model", task)
 		default:
 			return fmt.Errorf("task %q has %d default models", task, defaults[task])
+		}
+	}
+	return nil
+}
+
+// checkModel checks everything about an entry except its dims.
+//
+// The dims are checked apart because a user file can be repaired: an entry
+// without dims is dropped instead of taking the whole file down.
+func checkModel(m Model) error {
+	if m.Task != TaskEmbedding && m.Task != TaskReranker {
+		return fmt.Errorf("model %q has unknown task %q", m.ID, m.Task)
+	}
+	if m.Name == "" {
+		return fmt.Errorf("model %q has no name", m.ID)
+	}
+	if len(m.Files) == 0 {
+		return fmt.Errorf("model %q has no files", m.ID)
+	}
+	if _, ok := tierOrder[m.Tier]; !ok {
+		return fmt.Errorf("model %q has unknown tier %q", m.ID, m.Tier)
+	}
+	for _, f := range m.Files {
+		if !strings.HasPrefix(f.URL, "https://") {
+			return fmt.Errorf("model %q file %q must be https", m.ID, f.Dest)
+		}
+		if f.Dest == "" {
+			return fmt.Errorf("model %q has a file without destination", m.ID)
 		}
 	}
 	return nil

@@ -81,7 +81,17 @@ func (c *Catalog) mergeOverrides(ovs []override, claims *defaultClaims) ([]strin
 			return warns, fmt.Errorf("el override del modelo %q no existe en el catálogo", o.ID)
 		}
 		base := &c.Models[idx]
-		applyOverride(base, o)
+		// The override is applied to a copy first: one that leaves an
+		// embedding model without dims is refused with a warning instead
+		// of taking the whole file down.
+		trial := *base
+		applyOverride(&trial, o)
+		if missingDims(trial) {
+			warns = append(warns, fmt.Sprintf(
+				"el override del modelo %q lo dejaría sin dims: se descarta", o.ID))
+			continue
+		}
+		*base = trial
 		for _, f := range o.Files {
 			for j := range base.Files {
 				if base.Files[j].Dest != f.Dest {

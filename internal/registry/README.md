@@ -241,7 +241,15 @@ Lo que **no** chequea, y es una limitación conocida:
 
 - Que `default_dims` no supere las dims nativas (BUG-7). El síntoma aparece en el embedder,
   no en la validación.
-- Que un modelo de embedding tenga `dims > 0` (BUG-12).
+
+Un modelo de `task: embedding` **tiene que declarar `specs.dims`**: sin dims no produce
+vectores. `Validate` lo rechaza (`model %q has no dims`). Un reranker no necesita dims:
+no produce vectores.
+
+En el archivo del usuario, una entrada nueva sin dims **no invalida el archivo entero**:
+se descarta con un aviso que nombra el modelo y el campo, y el resto del archivo sigue
+sirviendo (los pines de los otros modelos no se pierden). Un `override:` que dejaría al
+modelo sin dims también se descarta con un aviso, y el catálogo conserva sus dims.
 
 ## El default de una tarea
 
