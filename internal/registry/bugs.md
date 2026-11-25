@@ -306,29 +306,54 @@ código.
 
 ## BUG-8 — `UserCatalogPath()` depende de un env leído en vivo, no del `Config` ya cargado (baja)
 
-**`internal/registry/catalog.go:294-300`** → **`internal/config/config.go:264-276`**
-(`Home()` → `defaultHome()`) vs **`internal/config/config.go:123`**
+**Estado:** ✅ **arreglado** — `UserCatalogPath()` resuelve la raíz del estado desde la
+**configuración cargada** (`paths.home`), no desde un `ARGOS_HOME` leído en cada llamada. Un
+catálogo que quedó en la ubicación anterior sigue encontrándose. `UserCatalogPathIn(root)` es
+la variante pura, sin entorno ni disco.
+**`internal/registry/path.go`** (nuevo) + **`internal/registry/catalog.go`**
 
-`UserCatalogPath()` llama a `config.Home()`, que es una **función viva**: `defaultHome()`
+`UserCatalogPath()` llamaba a `config.Home()`, que es una **función viva**: `defaultHome()`
 lee `ARGOS_HOME` en cada llamada. En cambio, `config.Load()` congela el valor en el struct:
 
 ```go
 Home: defaultHome(),   // config.go:123 — congelado al cargar
 ```
 
-**Qué se rompe:** si el entorno cambia entre `config.Load()` y la llamada a
+**Qué se rompía:** si el entorno cambia entre `config.Load()` y la llamada a
 `UserCatalogPath()`, las dos rutas divergen — la config se lee de un directorio y el
-catálogo del usuario se busca en otro. `config.FilePath()` (`config.go:148-156`) usa
+catálogo del usuario se busca en otro. `config.FilePath()` (`config.go:161-173`) usa
 `defaultHome()` directamente, así que tampoco sigue al `Config`.
 
-Además, `UserCatalogPath()` devuelve error si no puede resolver el home
-(`catalog.go:296-298`): con `ARGOS_HOME` vacío y `HOME` vacío, `os.UserHomeDir()` falla y
-no hay ruta. `openCatalog` (`main.go:145-148`) propaga ese error, con lo que un `HOME` no
-definido deja al `argosctl` sin catálogo por un motivo que no aparece en el mensaje.
+El caso real y frecuente no es un entorno que cambia: es una `config.yaml` con
+`paths.home` propio. `config.Load()` la respeta y **todo** el estado (el store de modelos,
+las bases, el runtime) vive ahí, pero el catálogo del usuario se buscaba en
+`config.Home()/models.yaml` — el home del entorno. Los pines acababan en un directorio y
+los modelos en otro.
 
-**Por qué importa:** la ruta de la única extensión del usuario depende de un env que se
-puede mover entre la carga de la config y el uso. Es una inconsistencia real, aunque
-difícil de alcanzar en la práctica porque el proceso no suele cambiar su propio entorno.
+**Qué se hizo:**
+
+1. `stateRoot()` (`path.go`) resuelve la raíz desde la configuración **cargada**: lee
+   `config.FilePath()` y usa `cfg.Paths.Home`. Si no hay configuración legible, cae al
+   `config.Home()` de siempre — el comportamiento de hoy, sin regresión.
+2. `UserCatalogPathIn(root)` es la forma pura: recibe la raíz resuelta y no lee ni el
+   entorno ni el disco. Un consumidor que ya tiene un `Config` en la mano la usa con
+   `cfg.Paths.Home` y el resultado no depende de cuándo se llama.
+3. **El catálogo que quedó atrás no se pierde.** Si la configuración movió la raíz del
+   estado y el catálogo sigue en la ubicación anterior (la del entorno), `UserCatalogPath()`
+   lo devuelve igual mientras el nuevo sitio no tenga uno. Los pines son hashes de
+   contenido, no rutas: siguen valiendo. Sin esto, un `config.yaml` con `paths.home` nuevo
+   perdería en silencio los overrides del usuario.
+
+**Lo que no se cambió:** `config.FilePath()` sigue usando `defaultHome()`, porque el
+problema no es de dónde se lee la config sino de dónde se busca el catálogo. Y
+`config.Home()` sigue siendo una función viva para los que la usan como "el home del
+entorno": el módulo ya no depende de ella para decidir dónde vive el catálogo.
+
+**Verificación:** `TestUserCatalogPathFollowsTheConfigHome`,
+`TestUserCatalogPathKeepsTheOldLocationWhenTheCatalogueIsThere` y
+`TestUserCatalogPathInIsPure` (`internal/registry/path_test.go`). Los tests previos que
+comprobaban que la ruta sigue a `ARGOS_HOME` siguen verdes: sin configuración, la raíz
+sigue siendo la del entorno.
 
 ---
 
