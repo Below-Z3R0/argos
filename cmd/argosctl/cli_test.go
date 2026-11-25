@@ -34,6 +34,10 @@ func newHome(t *testing.T) string {
 	t.Setenv("ARGOS_HOME", home)
 	t.Setenv("ARGOS_VAULT", vault)
 	t.Setenv("ARGOS_COMPOSE_DIR", compose)
+	// A stray ARGOS_CONFIG in the operator's shell would make the CLI read a
+	// config that has nothing to do with this test: the suite has to be immune
+	// to the ambient environment.
+	t.Setenv("ARGOS_CONFIG", "")
 	t.Setenv("ARGOS_QDRANT_URL", closedQdrant)
 	t.Setenv("ARGOS_SERVICE_URL", "http://127.0.0.1:1")
 	t.Setenv("ARGOS_LAYOUT_URL", "http://127.0.0.1:1")
