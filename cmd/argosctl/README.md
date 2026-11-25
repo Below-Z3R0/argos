@@ -1,0 +1,246 @@
+# cmd/argosctl — el CLI de administración
+
+> Un archivo de producción (`main.go`, 2.881 líneas) y 8 archivos de test.
+> Es la entrada del proyecto: `make build` produce este binario.
+
+## Qué es y por qué existe
+
+`argosctl` es el control del host: crea la raíz de estado, instala y verifica
+modelos, administra bases (corpus + colección + modelo), dispara el indexado y
+consulta el estado del servicio. Vive en la máquina que tiene el corpus y el
+disco, **no** en el contenedor: el servicio (`cmd/argosd`) es otro proceso y
+este binario le habla por HTTP cuando hace falta (búsqueda, estado, carga de
+modelos).
+
+Existe porque el vault se indexa desde la máquina del usuario y el modelo pesa
+gigabytes: las dos cosas no pueden vivir en el mismo proceso. El CLI es la
+pieza que se ejecuta a mano.
+
+## Qué NO hace
+
+- **No indexa por su cuenta.** El recorrido del vault, el corte en chunks y el
+  prune los hacen `internal/vault`, `internal/chunk` e `internal/ingest`; el
+  CLI solo les pasa las opciones.
+- **No mantiene modelos residentes.** Eso es `cmd/argosd`; el CLI carga y suelta
+  el modelo en cada comando (la ruta local de `search` paga esa carga).
+- **No es el servidor HTTP.** Las rutas las expone `cmd/argosd` sobre
+  `internal/api`.
+- **No es la capa MCP.** Las tools están en `cmd/argos-mcp`, que invoca a este
+  binario.
+- **No borra sin que se lo pidan explícitamente.** `db rm` exige `--force` y
+  `models remove` se niega a borrar el modelo por defecto o el que usa una
+  base registrada.
+- **No es una librería.** Nadie lo importa: todo es `package main`.
+
+## Features
+
+### Despacho por tabla
+
+`run` resuelve el primer argumento contra el mapa `commands` y devuelve el
+error del handler. Un alias (`-v`, `--version`) es una entrada más del mapa.
+
+- **Entrada:** `argosctl <comando> [flags]`.
+- **Salida:** texto en stdout; los errores de uso salen por stderr con el
+  prefijo `argosctl:`.
+- **Errores:** sin argumentos o con un comando desconocido, `usage()` y un
+  error de uso (`errUsage`), que se traduce en código de salida 1.
+
+### Families de comandos
+
+| Familia | Qué hace | Flags |
+|---|---|---|
+| `init` | crea la raíz de estado, guarda la config y escribe el `.env` del stack | `--home`, `--vault`, `--no-compose` |
+| `paths` | muestra config, home, models, data, qdrant, vault y compose en uso | — |
+| `models` | `list`, `catalog`, `show`, `install`, `use`, `remove`, `verify`, `sync` | `--task`, `--all`, `--tier`, `--yes`, `--allow-unpinned`, `--from-store` |
+| `config` | `path`, `list`, `get`, `set`, `reset` sobre claves con punto | — |
+| `index` | indexa el vault en una base | `--dry-run`, `--full`, `--chunks`, `--limit`, `--path`, `--include`, `--exclude`, `--exclude-dir`, `--max-tokens`, `--min-tokens`, `--overlap`, `--db` |
+| `db` | `create`, `list`, `info`, `stats`, `docs`, `reindex`, `rm` | `--name`, `--model`, `--json`, `--offset`, `--limit`, `--new-model`, `--force` |
+| `search` | busca en una base o en todas | `--k`, `--db`, `--model`, `--exclude-db`, `--min-score`, `--max-per-file`, `--rerank`, `--rerank-depth`, `--mode`, `--json`, `--explain`, `--local`, `--path-prefix`, `--filter` |
+| `service` | estado y carga/descarga de modelos en `argosd` | — |
+| `snapshot` | `create`, `list`, `delete`, `restore` | `--db` |
+| `eval` | recall@k y MRR contra un set de consultas | `--db`, `--k`, `--file`, `--rerank`, `--mode` |
+| `doctor` | verifica config, home, vault, modelos, Qdrant, runtime, GPU y Docker | — |
+| `completion` | script de autocompletado | `bash`, `zsh`, `fish` |
+| `version` | versión del binario | — |
+
+### Búsqueda con dos caminos
+
+`cmdSearch` pide la consulta antes de los flags (lo que la gente escribe) y
+después intenta `argosd` si hay `service.url`. Si el daemon no responde, cae
+al motor local (`localEngineSearch`), que carga el modelo en el proceso.
+`--local` fuerza ese camino sin tocar la red.
+
+El flag `--filter` se repite (`--filter tag=go --filter year=2026`) y lo
+recoge el tipo `kvFlag`: implementa `flag.Value` con `String` y `Set`, y
+expone el mapa con `Map`.
+
+- **Entrada:** la consulta como argumento posicional, más los flags de la tabla.
+- **Salida:** tabla con score, archivo y sección; con `--json`, el JSON crudo;
+  con `--explain`, también tokens y posición del chunk.
+- **Errores:** consulta vacía o `--mode` inválido → error de uso; Qdrant
+  caído → el error del store; en modo híbrido `--min-score` avisa que el score
+  es RRF y no comparable con coseno.
+
+### Indexado y prune
+
+`cmdIndex` recorre el vault con `vault.WalkChecked`. Si el recorrido fue
+parcial (entradas ilegibles) o la lista se filtró por `--path`, `--limit` o
+filtros distintos de los de la config, la lista **no es el corpus completo** y
+el prune se omite (`ingest.Options.Partial`): sin ese dato, borrar del índice
+todo lo que no aparece en la lista.
+
+- **Entrada:** la config, el catálogo y el modelo de embedding por defecto.
+- **Salida:** el resumen por extensión y, al indexar, los contadores de
+  chunks, vectores nuevos, reusados y errores.
+- **Errores:** modelo no instalado, Qdrant caído o error de parseo → el error
+  correspondiente; con `--chunks` se cuentan los chunks antes de indexar.
+
+### Configuración por clave
+
+`getKey`, `setKey` y `resetKey` trabajan sobre claves con punto
+(`paths.home`, `index.dims`, `chunking.max_tokens`, `resources.batch`,
+`search.hybrid`, `layout.url`…). `setKey` valida el tipo y vuelve a validar la
+config completa; `resetKey` edita el YAML crudo para que **una sola** clave
+vuelva al default del código y no se materialicen los demás.
+
+### Diagnóstico
+
+`cmdDoctor` recorre config, home (escribiendo un temporal), vault, catálogo,
+modelos por defecto, Qdrant (dims de la colección contra la config), layout
+(opcional), providers de ONNX, GPU y Docker. Falla con código 1 si algo
+obligatorio falta; lo opcional se informa pero no rompe.
+
+## De qué depende y con qué flags se corre
+
+Este paquete no es importable: es `package main`. Nadie lo consume, así que
+esta sección dice de qué depende y con qué flags se corre, en vez de la firma
+de una API.
+
+### Depende de
+
+| Dependencia | Para qué |
+|---|---|
+| `internal/config` | `config.FilePath`, `config.Load` y el guardado de la config |
+| `internal/registry` | catálogo de modelos (`openCatalog` prefiere el del usuario) |
+| `internal/models` | instalación y estado de los modelos en disco |
+| `internal/db` | registro de bases (`dbpkg.New`, `Meta`) |
+| `internal/manifest` | manifiesto por base (`manifest.Open`) |
+| `internal/vault` | recorrido del corpus (`vault.WalkChecked`, `vault.WalkResult`) |
+| `internal/chunk` | corte en chunks (`chunk.Splitter`) |
+| `internal/parse` | parsers por tipo de archivo (`parse.DefaultRegistry`) |
+| `internal/ingest` | pipeline de indexado y prune (`ingest.RunWalk`) |
+| `internal/embed` | embedder ONNX (`embed.NewORT`, `embed.ORTOptions`) |
+| `internal/rerank` | reranker (`rerank.New`) |
+| `internal/service` | motor de búsqueda (`service.Factories`, `service.SearchRequest`) |
+| `internal/store/qdrant` | acceso a Qdrant (`qstore.NewWithREST`) |
+| `internal/resources` | detección de GPU (`resources.Detect`) |
+| `internal/runtime` | versión del binario (`runtime.String`) |
+| `tokenizers`, `uuid`, `yaml.v3` | tokenización, UUID de chunk y config |
+
+### Se corre
+
+```bash
+argosctl <comando> [flags]
+```
+
+| Comando | Ejemplo |
+|---|---|
+| Estado inicial | `argosctl init --vault ~/Documents/Knowledge` |
+| Modelos | `argosctl models install qwen3-embed-0.6b` |
+| Bases | `argosctl db create ~/Documents/Knowledge --name knowledge` |
+| Indexar | `argosctl index --db knowledge` |
+| Buscar | `argosctl search "cuál es el plan" --db knowledge` |
+| Servicio | `argosctl service load all` |
+| Diagnóstico | `argosctl doctor` |
+
+Códigos de salida: `1` para error de uso, `2` para el resto (modelo
+inexistente, modelo no instalado, store caído).
+
+## Archivos
+
+| Archivo | Líneas | Qué hace | Expone | Depende de |
+|---|---|---|---|---|
+| `main.go` | 2881 | Todo el CLI: despacho por tabla, las 13 familias de comandos, config, modelos, indexado, bases, búsqueda, snapshots, eval y doctor | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/registry`, `internal/models`, `internal/db`, `internal/manifest`, `internal/vault`, `internal/chunk`, `internal/parse`, `internal/ingest`, `internal/embed`, `internal/rerank`, `internal/service`, `internal/store/qdrant`, `internal/resources`, `internal/runtime`, `tokenizers`, `uuid`, `yaml.v3` |
+
+### Archivos de prueba
+
+No forman parte del mapa de producción (la regla 4 los excluye de la tabla
+principal), pero son los que sostienen el CLI.
+
+| Archivo | Líneas | Qué prueba |
+|---|---|---|
+| `catalog_test.go` | 352 | `models list`, `models catalog`, `models show` y `doctor`: tabla, filtros, default y descargas interrumpidas |
+| `cli_test.go` | 123 | `paths` y los bordes de `doctor` (home no escribible, colección inexistente) |
+| `config_test.go` | 571 | `getKey`, `setKey` y `resetKey`: cada clave documentada, valores inválidos y defaults |
+| `db_docs_bug_test.go` | 116 | `db docs` con `--limit`/`--offset` negativos: error de uso en vez de panic (BUG-1) |
+| `db_remove_test.go` | 34 | `db rm` borra una base con `meta.json` ilegible y Qdrant caído (R-1) |
+| `db_test.go` | 535 | `db create`, `list`, `info`, `stats`, `docs`, `reindex` y `rm` |
+| `init_test.go` | 189 | `init`: raíz de estado, `.env` del stack, y los bordes de doctor y config |
+| `run_test.go` | 286 | El despacho `run`, los alias y `exitCode` |
+
+### Bloques de `main.go`
+
+Las funciones más largas del archivo, con las líneas medidas entre su
+declaración y la siguiente.
+
+| Bloque | Líneas | Qué resuelve |
+|---|---|---|
+| `cmdIndex` | 165 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
+| `cmdDoctor` | 145 | Diagnóstico completo: config, home, vault, catálogo, modelos, Qdrant, layout, runtime, GPU y Docker |
+| `runIndex` | 125 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial |
+| `localEngineSearch` | 117 | Búsqueda multi-base sin daemon, con el mismo motor del servicio para que la fusión no derive |
+| `setKey` | 97 | Escribe una clave de config validando el tipo, y deja `index.dims` en `auto` cuando el valor es `auto` |
+| `cmdSnapshot` | 96 | Los cuatro subcomandos de snapshot contra la colección de la base pedida |
+| `dbDocs` | 85 | Lista los documentos del manifiesto con ventana `--offset`/`--limit`, en tabla o JSON |
+| `dbCreate` | 84 | Crea la base y su colección en Qdrant, con rollback si la colección no se puede dejar lista |
+| `searchViaService` | 83 | Llama a `argosd` por HTTP y formatea la respuesta; `false` significa "caer al motor local" |
+| `modelsInstall` | 83 | Descarga los archivos del modelo con progreso, verificación de pin y aviso de truncado si el default cambió de dims |
+| `dbStats` | 80 | Cuenta archivos y chunks por extensión desde el manifiesto, en tabla o JSON |
+| `modelsSync` | 76 | Calcula el sha256 de los archivos y escribe los pines en el catálogo del usuario |
+
+## Decisiones
+
+### Un solo archivo de producción
+
+- **Por qué:** el CLI grew por subcomando y nadie lo partió; la tabla de
+  despacho (`commands`) dejó el enrutado en un solo lugar.
+- **Alternativa descartada:** un archivo por subcomando, elegido cuando se
+  fragmente el bloque de indexado y el de búsqueda.
+- **Costo:** 2.881 líneas en un archivo. La cobertura está en 43,4 % de las
+  sentencias (`go test ./cmd/argosctl/ -cover -count=1`), concentrada en las
+  familias que tienen red de tests.
+
+### La consulta va antes de los flags
+
+- **Por qué:** `argosctl search "consulta" --db notas` es lo que la gente
+  escribe; el parser de la biblioteca estándar se detiene en el primer
+  argumento posicional.
+- **Alternativa descartada:** exigir los flags primero y documentarlo.
+- **Costo:** el parseo de `search` es manual y mantiene una lista de flags que
+  aceptan valor; si un flag nuevo no está en esa lista, se trata como
+  posicional.
+
+### El prune solo corre sobre el corpus completo
+
+- **Por qué:** una lista parcial (filtrada, recortada o con entradas
+  ilegibles) deja fuera archivos que siguen en disco; podar contra ella
+  borra del índice contenido vivo.
+- **Alternativa descartada:** podar siempre y avisar.
+- **Costo:** un `--path` o un `--limit` deja el índice sin podar hasta la
+  corrida completa; el CLI avisa que se omitió.
+
+### `argosd` primero, motor local de respaldo
+
+- **Por qué:** con el daemon vivo, la respuesta es de milisegundos; el motor
+  local carga el modelo en el proceso y cuesta segundos.
+- **Alternativa descartada:** solo motor local, o solo daemon.
+- **Costo:** una caída del daemon se traduce en una carga de modelo en el
+  cliente; `--local` permite elegir el camino explícitamente.
+
+### `resetKey` edita el YAML crudo
+
+- **Por qué:** guardar la struct cargada materializaría **todos** los defaults
+  en el archivo, y el archivo dejaría de decir qué fue configurado a mano.
+- **Alternativa descartada:** `cfg.Save` con la clave borrada.
+- **Costo:** el borrado tiene que reimplementar el camino de la clave en el
+  documento YAML.
