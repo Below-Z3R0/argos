@@ -1,6 +1,6 @@
 # cmd/argosctl — el CLI de administración
 
-> Un archivo de producción (`main.go`, 2.870 líneas) y 8 archivos de test.
+> Diez archivos de producción (uno por familia) y ocho de test.
 > Es la entrada del proyecto: `make build` produce este binario.
 
 ## Qué es y por qué existe
@@ -160,7 +160,16 @@ inexistente, modelo no instalado, store caído).
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `main.go` | 2870 | Todo el CLI: despacho por tabla, las 13 familias de comandos, config, modelos, indexado, bases, búsqueda, snapshots, eval y doctor | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/registry`, `internal/models`, `internal/db`, `internal/manifest`, `internal/vault`, `internal/chunk`, `internal/parse`, `internal/ingest`, `internal/embed`, `internal/rerank`, `internal/service`, `internal/store/qdrant`, `internal/resources`, `internal/runtime`, `tokenizers`, `uuid`, `yaml.v3` |
+| `main.go` | 187 | El arranque: el despacho por tabla (`commands`), versión, ayuda, carga de config y los helpers genéricos (`truncate`, `orNone`, `splitList`…) | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry`, `internal/runtime` |
+| `cmd_db.go` | 492 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/models`, `internal/registry`, `internal/store/qdrant` |
+| `cmd_models.go` | 344 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry` |
+| `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
+| `cmd_config.go` | 302 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
+| `cmd_index.go` | 387 | La familia `index`: recorrer el vault, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/models`, `internal/parse`, `internal/registry`, `internal/store/qdrant`, `internal/vault` |
+| `cmd_index_probe.go` | 163 | Las sondas del indexado: dims efectivos, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/store/qdrant`, `internal/vault` |
+| `cmd_search.go` | 314 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/embed`, `internal/models`, `internal/registry`, `internal/rerank`, `internal/service`, `internal/store/qdrant` |
+| `cmd_doctor.go` | 189 | El diagnóstico: config, home, vault, catálogo, modelos, Qdrant, runtime, GPU y Docker | El subcomando `doctor`; nada importable (`package main`) | `internal/embed`, `internal/registry`, `internal/resources`, `internal/store/qdrant` |
+| `cmd_misc.go` | 428 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/store/qdrant` |
 
 ### Archivos de prueba
 
@@ -178,37 +187,79 @@ principal), pero son los que sostienen el CLI.
 | `init_test.go` | 189 | `init`: raíz de estado, `.env` del stack, y los bordes de doctor y config |
 | `run_test.go` | 286 | El despacho `run`, los alias y `exitCode` |
 
-### Bloques de `main.go`
+### Bloques de `cmd_config.go`
 
 Las funciones más largas del archivo, con las líneas medidas entre su
 declaración y la siguiente.
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `cmdIndex` | 165 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
-| `cmdDoctor` | 145 | Diagnóstico completo: config, home, vault, catálogo, modelos, Qdrant, layout, runtime, GPU y Docker |
-| `runIndex` | 125 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial |
-| `localEngineSearch` | 117 | Búsqueda multi-base sin daemon, con el mismo motor del servicio para que la fusión no derive |
 | `setKey` | 97 | Escribe una clave de config validando el tipo, y deja `index.dims` en `auto` cuando el valor es `auto` |
-| `cmdSnapshot` | 96 | Los cuatro subcomandos de snapshot contra la colección de la base pedida |
-| `dbDocs` | 85 | Lista los documentos del manifiesto con ventana `--offset`/`--limit`, en tabla o JSON |
+| `cmdConfig` | 63 | Despacha `path`, `list`, `get`, `set` y `reset` de la config |
+| `getKey` | 58 | Lee una clave con punto de la config ya cargada |
+| `resetKey` | 44 | Borra una clave del YAML crudo para que vuelva el default del código |
+
+### Bloques de `cmd_db.go`
+
+| Bloque | Líneas | Qué resuelve |
+|---|---|---|
+| `dbDocs` | 84 | Lista los documentos del manifiesto con ventana `--offset`/`--limit`, en tabla o JSON |
 | `dbCreate` | 84 | Crea la base y su colección en Qdrant, con rollback si la colección no se puede dejar lista |
-| `searchViaService` | 83 | Llama a `argosd` por HTTP y formatea la respuesta; `false` significa "caer al motor local" |
-| `modelsInstall` | 83 | Descarga los archivos del modelo con progreso, verificación de pin y aviso de truncado si el default cambió de dims |
-| `dbStats` | 80 | Cuenta archivos y chunks por extensión desde el manifiesto, en tabla o JSON |
-| `modelsSync` | 76 | Calcula el sha256 de los archivos y escribe los pines en el catálogo del usuario |
+| `dbStats` | 79 | Cuenta archivos y chunks por extensión desde el manifiesto, en tabla o JSON |
+| `dbReindex` | 65 | Reindexa una base con otro modelo, creando la colección de destino |
+| `dbRemove` | 61 | Borra la base y su colección, con las comprobaciones de `--force` |
+
+### Bloques de `cmd_index.go`
+
+| Bloque | Líneas | Qué resuelve |
+|---|---|---|
+| `cmdIndex` | 165 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
+| `runIndex` | 122 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial |
+| `chunkStats` | 58 | Cuenta los chunks con el tokenizador real del modelo de embedding |
+
+### Bloques de `cmd_misc.go`
+
+| Bloque | Líneas | Qué resuelve |
+|---|---|---|
+| `cmdSnapshot` | 96 | Los cuatro subcomandos de snapshot contra la colección de la base pedida |
+| `cmdService` | 55 | Estado, carga y descarga de modelos en `argosd` |
+| `cmdEval` | 54 | Corre el set de eval contra el servicio residente y calcula recall@k y MRR |
+| `cmdInit` | 51 | Crea la raíz de estado, guarda la config y escribe el `.env` del stack |
+| `memoryStates` | 33 | Pregunta a `argosd` qué modelos tiene cargados en memoria |
+
+### Bloques de `cmd_models.go`
+
+| Bloque | Líneas | Qué resuelve |
+|---|---|---|
+| `modelsShow` | 66 | Ficha de un modelo: task, dims, licencia, archivos y pins |
+| `modelsList` | 64 | Tabla de los modelos del catálogo con RAM, disco, instalado y default |
+| `modelsCatalog` | 53 | Catálogo completo del registro con filtros por task y tier |
+| `modelsRemove` | 49 | Borra un modelo instalado, negándose si es el default o lo usa una base |
+| `modelsVerify` | 38 | Verifica el sha256 de los archivos instalados contra el pin |
+
+### Bloques de `cmd_search.go`
+
+| Bloque | Líneas | Qué resuelve |
+|---|---|---|
+| `localEngineSearch` | 117 | Búsqueda multi-base sin daemon, con el mismo motor del servicio para que la fusión no derive |
+| `searchViaService` | 79 | Llama a `argosd` por HTTP y formatea la respuesta; `false` significa "caer al motor local" |
+| `cmdSearch` | 76 | Parsea la consulta antes de las banderas y decide entre el servicio y el motor local |
 
 ## Decisiones
 
-### Un solo archivo de producción
+### Un archivo por familia, no por subcomando
 
-- **Por qué:** el CLI grew por subcomando y nadie lo partió; la tabla de
-  despacho (`commands`) dejó el enrutado en un solo lugar.
-- **Alternativa descartada:** un archivo por subcomando, elegido cuando se
-  fragmente el bloque de indexado y el de búsqueda.
-- **Costo:** 2.870 líneas en un archivo. La cobertura está en 43,4 % de las
-  sentencias (`go test ./cmd/argosctl/ -cover -count=1`), concentrada en las
-  familias que tienen red de tests.
+- **Por qué:** 2.870 líneas en un solo archivo no se revisan de un tirón; el
+  CLI creció por subcomando y la tabla de despacho (`commands`) ya marcaba
+  las fronteras. Partirlo deja cada bloque con su contexto.
+- **Alternativa descartada:** un archivo por subcomando: `models` e `index`
+  se parten por su eje (instalar/verificar y las sondas del indexado), no
+  por tamaño arbitrario, y los helpers genéricos (`splitList`, `truncate`)
+  se quedan en `main.go` porque los usan dos o más familias.
+- **Costo:** el mismo paquete `main`, diez archivos y una tabla de despacho
+  que sigue siendo la única fuente de enrutado. La cobertura está en
+  43,3 % de las sentencias (`go test ./cmd/argosctl/ -cover -count=1`),
+  concentrada en las familias que tienen red de tests.
 
 ### La consulta va antes de los flags
 
