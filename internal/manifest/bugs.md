@@ -862,7 +862,11 @@ fantasma solo puede entrar por la vía cruda.
 
 **Severidad:** LOW
 **Archivo:** `internal/manifest/manifest.go:58`
-**Estado:** ❌ **abierto** — introducido por `7767617` (el arreglo de BUG-6)
+**Estado:** ✅ **arreglado** — `fix(manifest): el mensaje de Open solo culpa a
+otro proceso cuando el error es el del lock (BUG-11)`. El sufijo
+"(otro proceso puede tenerlo abierto)" se agrega **solo** cuando el error de
+bbolt es `bolt.ErrTimeout` (el lock). Los demás fallos —el archivo no es una
+base, no hay permiso— salen con el mensaje pelado, sin culpar a nadie.
 
 `7767617` cambió el mensaje de `Open`:
 
@@ -870,36 +874,33 @@ fantasma solo puede entrar por la vía cruda.
 return nil, fmt.Errorf("manifest: open %s: %w (otro proceso puede tenerlo abierto)", path, err)
 ```
 
-El sufijo se agrega **a cualquier error**, no solo al `timeout` del lock. Con
+El sufijo se agregaba **a cualquier error**, no solo al `timeout` del lock. Con
 un archivo que no es una base bbolt:
 
 ```
 manifest: open /…/manifest.db: invalid database (otro proceso puede tenerlo abierto)
 ```
 
-El mensaje dice dos cosas y las dos son falsas: el archivo no lo tiene ningún
+El mensaje decía dos cosas y las dos eran falsas: el archivo no lo tiene ningún
 proceso abierto —está corrupto— y "otro proceso puede tenerlo abierto"
-invita al operador a buscar un proceso fantasma que no existe. Lo mismo con un
+invitaba al operador a buscar un proceso fantasma que no existe. Lo mismo con un
 archivo de solo lectura:
 
 ```
 manifest: open /…/manifest.db: open /…: permission denied (otro proceso puede tenerlo abierto)
 ```
 
-Ahí el sufijo es directamente engañoso: el problema es el permiso, no el lock.
+Ahí el sufijo era directamente engañoso: el problema es el permiso, no el lock.
 
-**Verificado:** `TestOpenBlamesAnotherProcessOnEveryError` (nuevo, en
-`manifest_regresion_test.go`): un archivo basura produce un error que contiene
-"invalid database" **y** "otro proceso".
+**Verificado:** `TestOpenDoesNotBlameAnotherProcessWhenTheFileIsNotADatabase`
+(era `TestOpenBlamesAnotherProcessOnEveryError`, aserción invertida): un
+archivo basura produce un error que contiene "invalid database" y **no**
+contiene "otro proceso". El caso del lock sigue diciendo lo que tiene que
+decir: `TestOpenSaysWhenAnotherProcessHoldsTheManifest` sigue en verde.
 
-**Por qué importa:** es LOW, pero el mensaje de error es la primera pantalla
-que ve el operador cuando algo no arranca. Un sufijo que culpa al proceso
- equivocado manda a la persona a buscar en el lugar equivocado. El test de
-`7767617` (`TestOpenSaysWhenAnotherProcessHoldsTheManifest`) sigue pasando:
-el caso del lock sí dice lo que tiene que decir.
+### Lo que se hizo
 
-**Arreglo:** agregar el sufijo solo cuando el error es el del lock. bbolt
-devuelve `ErrTimeout` para eso:
+El sufijo se decide por el **error**, no por el hecho de que `Open` falle:
 
 ```go
 if errors.Is(err, bolt.ErrTimeout) {
@@ -907,6 +908,19 @@ if errors.Is(err, bolt.ErrTimeout) {
 }
 return nil, fmt.Errorf("manifest: open %s: %w", path, err)
 ```
+
+`bolt.ErrTimeout` es el error que bbolt devuelve cuando no consigue el
+`flock` dentro del `Timeout` (`bbolt/bolt_unix.go:41`), así que la
+distinción es exacta: el sufijo aparece cuando el manifiesto **realmente** lo
+tiene otro proceso, y no cuando el archivo está dañado o no se puede abrir.
+
+El mensaje del lock no cambia: sigue diciendo "otro proceso puede tenerlo
+abierto", que es lo que BUG-6 quería y lo que el operador necesita para
+saber que hay dos `argosctl index` corriendo.
+
+**Verificado:** `TestOpenDoesNotBlameAnotherProcessWhenTheFileIsNotADatabase`
+y `TestOpenSaysWhenAnotherProcessHoldsTheManifest` (el del lock, que espera
+5 s).
 
 ---
 
@@ -1070,7 +1084,9 @@ tests de esta revisión.
 | `7767617` | BUG-2 | `All` saltea los valores ilegibles en vez de bloquear el prune entero. `AllWithCorrupt` devuelve aparte las claves que no pudo leer. |
 | `ca4e546` | BUG-9 | La clave del bucket es la identidad: `All` y `Get` devuelven el `rel` de la clave, y la divergencia con el valor se reporta con `slog.Warn`. |
 | `4f7779b` | BUG-7 | `Get` trata un registro ilegible como **ausente** (`found == false`, sin error), así que el archivo se reindexa y el `Put` siguiente repara la entrada. `AllWithCorrupt` sigue nombrando la clave. |
-| este commit | BUG-8 | Un fallo real de bbolt se marca con `ErrDatabase` (nuevo); `ErrCorruptValue` queda para el dato dañado y ningún verbo lo devuelve como error. |
+| `4d9ff33` | BUG-8 | Un fallo real de bbolt se marca con `ErrDatabase` (nuevo); `ErrCorruptValue` queda para el dato dañado y ningún verbo lo devuelve como error. |
+| `2ef4e55` | BUG-10 | Un valor que decodifica pero no describe un archivo (`null`, `{}`, un `rel` solo) es **dañado**: `Get` lo trata como ausente, `AllWithCorrupt` lo nombra y `Put` lo rechaza. |
+| este commit | BUG-11 | El sufijo "(otro proceso puede tenerlo abierto)" sale **solo** con `bolt.ErrTimeout` (el lock). Un archivo que no es una base sale sin culpar a nadie. |
 
 ## Resumen
 
