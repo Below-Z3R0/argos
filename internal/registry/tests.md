@@ -1,11 +1,12 @@
 # tests — `internal/registry`
 
-Qué prueba cada test y por qué. Dos archivos:
+Qué prueba cada test y por qué. Los archivos del paquete:
 
 | Archivo | Tests | Aporta |
 |---|---|---|
 | `catalog_test.go` | 9 | preexisting (módulo heredado) |
 | `catalog_extra_test.go` | 35 | agregado en esta pasada |
+| `effective_test.go` | 5 | agregado en esta pasada |
 
 **Cobertura: 62.2% → 100.0%** de statements (`go test ./internal/registry/... -cover -count=1`).
 
@@ -153,13 +154,23 @@ de `catalog_test.go:120`. Lo que faltaba eran las entradas degeneradas:
 | `TestUserCatalogPathFailsWithoutHome` | Sin `ARGOS_HOME` ni `HOME` → error `cannot resolve the home directory` (`catalog.go:297`). |
 | `TestUserCatalogPathPointsAtALoadableCatalogue` | End-to-end: se escribe el archivo donde dice la ruta y `LoadFile` lo carga. |
 
+### `effective_test.go` — lo agregado
+
+| Test | Qué prueba |
+|---|---|
+| `TestLoadEffectiveWithoutAUserFileIsTheEmbeddedCatalogue` | Sin archivo del usuario, `LoadEffective()` devuelve el mismo catálogo que `Load()`: mismo número de modelos, mismos ids y mismas dims efectivas. |
+| `TestLoadEffectiveAppliesTheUserOverlay` | Un `overrides:` que pisa `specs.default_dims` llega al catálogo efectivo: `DefaultDims` y `EffectiveDims()` son los del override, no los del embebido. |
+| `TestLoadEffectiveSurvivesABrokenUserFile` | Un `models.yaml` roto no es fatal: no hay error, sale el catálogo embebido y sale un aviso por stderr. |
+| `TestLoadEffectiveFailsWithoutAHome` | Sin home resoluble, `LoadEffective()` da error: sin catálogo no hay nada que servir. |
+| `TestLoadEffectiveIgnoresAnUnreadableUserCatalogue` | Un catálogo del usuario que ni siquiera se puede stat-ear se ignora con aviso: sale el embebido y no hay error. |
+
 ---
 
 ## Qué NO se prueba (y por qué)
 
 | Área | Por qué no |
 |---|---|
-| `cmd/argosctl` (`openCatalog`, `models sync`) | Fuera del módulo. El comportamiento de `openCatalog` está cubierto indirectamente: los tests de `LoadFile` ejercitan la ruta que `openCatalog` toma cuando el archivo existe (`main.go:147-151`). |
+| `cmd/argosctl` (`models sync`) | Fuera del módulo. El camino que el CLI toma para elegir catálogo ahora es `registry.LoadEffective()`, que está cubierto en `effective_test.go`; `models sync` escribe el archivo del usuario y queda fuera. |
 | El contenido de `catalog.yaml` | Se prueba que **carga** y que es **consistente** (`TestCatalogDefaultDims`), no cada valor. Un test que fijara cada `sha256` sería un test de copia: no detectaría nada que un `git diff` no muestre. |
 | `effective_dims` vs. el modelo real | Requiere el ONNX de 570 MB. La relación `DefaultDims <= Dims` se verifica sobre el catálogo (`catalog_test.go:114-116`) y se documenta como bug ausente (BUG-7). |
 | Concurrencia | El módulo no comparte estado mutable: `Load`/`LoadFile` construyen un `Catalog` nuevo cada vez y `embedded` es de sólo lectura en producción. Los tests que inyectan `embedded` usan `t.Cleanup` para restaurarlo. |

@@ -1,6 +1,6 @@
 # cmd/argosctl — el CLI de administración
 
-> Un archivo de producción (`main.go`, 2.881 líneas) y 8 archivos de test.
+> Un archivo de producción (`main.go`, 2.870 líneas) y 8 archivos de test.
 > Es la entrada del proyecto: `make build` produce este binario.
 
 ## Qué es y por qué existe
@@ -121,7 +121,7 @@ se corre.
 | Dependencia | Para qué |
 |---|---|
 | `internal/config` | `config.FilePath`, `config.Load` y el guardado de la config |
-| `internal/registry` | catálogo de modelos (`openCatalog` prefiere el del usuario) |
+| `internal/registry` | catálogo de modelos (`registry.LoadEffective`: el embebido con el overlay del usuario) |
 | `internal/models` | instalación y estado de los modelos en disco |
 | `internal/db` | registro de bases (`dbpkg.New`, `Meta`) |
 | `internal/manifest` | manifiesto por base (`manifest.Open`) |
@@ -160,7 +160,7 @@ inexistente, modelo no instalado, store caído).
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `main.go` | 2881 | Todo el CLI: despacho por tabla, las 13 familias de comandos, config, modelos, indexado, bases, búsqueda, snapshots, eval y doctor | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/registry`, `internal/models`, `internal/db`, `internal/manifest`, `internal/vault`, `internal/chunk`, `internal/parse`, `internal/ingest`, `internal/embed`, `internal/rerank`, `internal/service`, `internal/store/qdrant`, `internal/resources`, `internal/runtime`, `tokenizers`, `uuid`, `yaml.v3` |
+| `main.go` | 2870 | Todo el CLI: despacho por tabla, las 13 familias de comandos, config, modelos, indexado, bases, búsqueda, snapshots, eval y doctor | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/registry`, `internal/models`, `internal/db`, `internal/manifest`, `internal/vault`, `internal/chunk`, `internal/parse`, `internal/ingest`, `internal/embed`, `internal/rerank`, `internal/service`, `internal/store/qdrant`, `internal/resources`, `internal/runtime`, `tokenizers`, `uuid`, `yaml.v3` |
 
 ### Archivos de prueba
 
@@ -206,7 +206,7 @@ declaración y la siguiente.
   despacho (`commands`) dejó el enrutado en un solo lugar.
 - **Alternativa descartada:** un archivo por subcomando, elegido cuando se
   fragmente el bloque de indexado y el de búsqueda.
-- **Costo:** 2.881 líneas en un archivo. La cobertura está en 43,4 % de las
+- **Costo:** 2.870 líneas en un archivo. La cobertura está en 43,4 % de las
   sentencias (`go test ./cmd/argosctl/ -cover -count=1`), concentrada en las
   familias que tienen red de tests.
 

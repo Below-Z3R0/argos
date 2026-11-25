@@ -544,7 +544,7 @@ aplicó.
 encargo (no cambiar la API pública) o sin meter un acoplamiento nuevo.
 
 **Por qué no se arregla.** `internal/db` no conoce el catálogo de modelos: vive en
-`internal/registry` y lo carga `cmd/argosctl` (`openCatalog`). El paquete solo guarda metadatos
+`internal/registry` y lo carga `cmd/argosctl` (`registry.LoadEffective`). El paquete solo guarda metadatos
 en disco y no tiene ni el modelo ni sus dims. Para contrastar `Dims` con el modelo dentro del
 paquete habría que (a) importar el catálogo —acoplamiento de un paquete de disco con el registro
 de modelos— o (b) cambiar la API pública de `Create`/`CreateGeneration` (un validador, o un

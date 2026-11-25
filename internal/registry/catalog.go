@@ -199,6 +199,27 @@ func LoadFile(path string) (*Catalog, error) {
 	return base, nil
 }
 
+// LoadEffective is the catalogue the process should use: the embedded one
+// with the optional user overlay applied.
+//
+// Every entry point has to agree on this. When the daemon loaded only the
+// embedded catalogue and the CLI applied the overlay, the two disagreed about
+// which models exist and the user's overrides were silently ignored by the
+// service that answers the searches.
+func LoadEffective() (*Catalog, error) {
+	path, err := UserCatalogPath()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "aviso: catálogo del usuario %s ignorado: %v\n", path, err)
+		}
+		return Load()
+	}
+	return LoadFile(path)
+}
+
 // Merge applies user overrides.
 //
 // For an id that already exists, only the file pins (sha256 and size) are
