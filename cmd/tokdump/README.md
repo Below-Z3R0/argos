@@ -38,10 +38,11 @@ El texto se tokeniza con los **ids especiales activados** (el `true` del
 segundo argumento de `EncodeWithOptionsErr`): la salida incluye el token
 inicial y el final, que es lo que el modelo recibe de verdad.
 
-## De qué depende y con qué flags se corre
+## Cómo lo consume otro módulo
 
-Este paquete no es importable: es `package main`. Nadie lo consume, así que
-esta sección dice de qué depende y con qué se corre.
+Nadie lo importa: es la entrada. La sonda se corre desde la terminal, así que
+en vez de la firma de una API esta sección dice de qué depende y con qué se
+corre.
 
 ### Depende de
 
