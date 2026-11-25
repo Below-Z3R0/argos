@@ -125,23 +125,20 @@ if errors.As(err, &statusErr) {
 El `errors.As` es la única forma de separarlos, y por eso el tipo es exported y
 el error de transporte **no** es un `*StatusError`.
 
+### Instalación y flags
+
+No hay instalación propia: el paquete va dentro del binario `argos-mcp`. El
+cliente se arma en `cmd/argos-mcp/main.go` con `daemon.New(*argosd)`, y la URL
+sale del flag `--argosd` (default `http://127.0.0.1:7712`).
+
+Para probarlo en local: levantá `argosd` y apuntá el flag; sin daemon, usá
+`--argosd=""` y las tools que lo necesitan responden con error.
+
 ## Archivos
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
 | `client.go` | 102 | Cliente HTTP de `argosd`: arma las cuatro peticiones, decide qué es un error del daemon y qué es un error de transporte | `Client`, `StatusError`, `New`, `Search`, `Load`, `Unload`, `Status` | — (solo biblioteca estándar) |
-
-### Bloques de `client.go`
-
-| Bloque | Líneas | Qué resuelve |
-|---|---|---|
-| `StatusError` y su `Error()` | 21–29 | El tipo de error del daemon: status + cuerpo, y el texto que lo formatea (`argosd: <status>: <cuerpo>`) |
-| `New` | 32–40 | El cliente: URL base normalizada, `http.Client` con timeout de 2 minutos, y el `nil` que desactiva todo |
-| `Search` | 43–54 | `POST /v1/search` con el cuerpo del llamador |
-| `Load` / `Unload` | 57–64 | `POST /v1/models/load` y `/unload` con `{"model": ...}` |
-| `post` | 66–77 | El helper que arma body, petición y cabeceras para los dos anteriores |
-| `Status` | 80–86 | `GET /v1/status` |
-| `do` | 88–101 | La petición común: ejecuta, lee el cuerpo (tope de 8 MiB) y **convierte un status distinto de 200 en `*StatusError`** |
 
 ## Decisiones
 
@@ -195,11 +192,3 @@ el error de transporte **no** es un `*StatusError`.
 - **Costo:** una búsqueda que tarde más de 2 minutos se corta con un error de
   transporte, que en `search` **es** el caso que habilita el fallback al CLI.
 
-## Instalación y actualización
-
-No hay instalación propia: el paquete va dentro del binario `argos-mcp`. El
-cliente se arma en `cmd/argos-mcp/main.go` con `daemon.New(*argosd)`, y la URL
-sale del flag `--argosd` (default `http://127.0.0.1:7712`).
-
-Para probarlo en local: levantá `argosd` y apuntá el flag; sin daemon, usá
-`--argosd=""` y las tools que lo necesitan responden con error.
