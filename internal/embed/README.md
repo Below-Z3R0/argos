@@ -31,10 +31,10 @@ transformers sobre ONNX Runtime, a través del binding `onnxruntime_go`.
   de grafo es el mismo texto en los dos archivos (46 tokens idénticos), y el
   bloque de armado de tensores (`input_ids`, `attention_mask` y `Destroy`) se
   repite. `dupl` los marca como clones cruzados: `ort.go:188-192` duplica
-  `rerank.go:148-152` (las opciones de sesión) y `ort.go:257-261` duplica
-  `rerank.go:824-828` (el switch de execution provider). Unificarlo es la fase
-  F2 del plan de refactor; hoy está duplicado a propósito de los dos módulos y
-  el error se paga una vez, no dos.
+  `rerank.go:148-152` (el bloque de hilos de la sesión) y `ort.go:257-261`
+  duplica `rerank.go:824-828` (la selección de GPU). Unificarlo es la fase F2
+  del plan de refactor; hoy está duplicado a propósito de los dos módulos y el
+  error se paga una vez, no dos.
 
 ## Features
 
@@ -248,8 +248,8 @@ Los que lo usan hoy: `cmd/argosd`, `cmd/argosctl` y `cmd/embedspike`.
 - **Alternativa descartada:** que `rerank` reuse el embedder o al revés. Se
   descartó porque son modelos y contratos distintos.
 - **Costo:** la duplicación queda explícita y documentada: 46 tokens
-  idénticos en el bloque de opciones de sesión y el bloque de tensores
-  repetido en los dos archivos.
+  idénticos en el bloque de opciones de sesión e hilos, y el bloque de
+  tensores repetido en los dos archivos.
 
 ## Instalación y actualización
 
