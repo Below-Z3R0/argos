@@ -16,6 +16,7 @@ Cada entrada: dónde, qué se rompe, por qué importa y cómo se reproduce.
 | BUG-3 | LOW | `cmd/argosctl/cmd_db.go:123`, `cmd_index.go:242`, `cmd_search.go:124`, `cmd_misc.go:208`, `cmd_doctor.go:84`, `cmd_index_probe.go:30` y `:75` (antes) | Siete copias del mismo `SplitHostPort` + `Atoi`, cada una con su propio texto de error: `"qdrant.url debe ser host:puerto: %w"`, `"qdrant.url: %w"`, `"qdrant.url puerto inválido: %w"` o el error crudo. |
 | BUG-4 | LOW | `cmd/argosd/main.go:65`, `cmd/argosctl/cmd_db.go:106` y `:465`, `cmd_index.go:205` y `:339`, `cmd_models.go:61`, `cmd_search.go:138` (antes) | Seis copias de `models.New(filepath.Join(cfg.Paths.Home, "models"))`. |
 | BUG-5 | LOW | `cmd/argosctl/cmd_index_probe.go:30-43` (antes) | `warnDimsMismatch` abría el store dentro de un `if` anidado y lo cerraba **adentro** del bloque, a dos líneas de la llamada: si mañana se agregaba un `return` entre medio, la conexión se quedaba viva. |
+| BUG-6 | LOW | `cmd/argosctl/cmd_search.go:141-183` (antes) | El motor local del CLI dejaba `GPUIndex` en `0` (primera GPU) mientras el daemon pedía `-1` (elige la dedicada). Con un solo GPU no hay diferencia; con varios y una integrada primero, el CLI usaba otra tarjeta. |
 
 ---
 
@@ -52,9 +53,12 @@ que no dice nada del runtime.
 `ARGOS_HOME=/home/user/Services/argos` y un runtime embebido sólo en el
 segundo: el CLI carga el de `ARGOS_HOME` y el daemon no lo encuentra.
 
-**Arreglo (aplicado).** `internal/wiring` resuelve el runtime una sola vez,
-con `runtime.DiscoverRuntime(cfg.Paths.Home)`, y las dos entradas usan ese
-motor. El texto de `ortLib` desapareció.
+**Arreglo (aplicado, en parte).** `internal/wiring` resuelve el runtime una
+sola vez, con `runtime.DiscoverRuntime(cfg.Paths.Home)`, y el motor de las dos
+entradas usa ese valor. El helper `ortLib` **sigue en `cmd/argosctl`**, pero
+sólo lo usan los dos caminos que no arman motor: el embedder del indexado
+(`cmd_index.go`) y la sonda de providers del doctor (`cmd_doctor.go`). Ambos
+son caminos de una sola pasada, no un motor de larga vida.
 
 ---
 
@@ -82,7 +86,9 @@ los dos: en el daemon, el operador puede ir a la terminal y correr el comando.
 
 **Arreglo (aplicado).** `internal/wiring` usa el mensaje del CLI en las dos
 entradas. **Es el único cambio de comportamiento del refactor** y es un
-cambio de texto a favor del usuario.
+cambio de texto a favor del usuario. (La unificación de la fábrica también
+unifica el `GPUIndex`: ver BUG-6, que sólo se nota en una máquina con más de
+una GPU.)
 
 ---
 
@@ -108,7 +114,9 @@ Un usuario que copia el mensaje de un comando a otro ve textos distintos para
 la misma causa.
 
 **Arreglo (aplicado).** `wiring.OpenStore` es el único que parsea la URL, y
-todos los sitios comparten su error.
+todos los sitios comparten su error. El centinela `ErrInvalidURL` marca el
+caso de URL mal formada, que es distinto de "Qdrant no contesta": `db rm` y el
+doctor lo tratan distinto.
 
 ---
 
@@ -155,6 +163,43 @@ bloque donde se abre: el cierre queda atado al store, no al flujo.
 
 ---
 
+### BUG-6 — El motor local del CLI elegía otra GPU que el daemon (LOW)
+
+**Dónde:** `cmd/argosctl/cmd_search.go:141-183` (antes de este ciclo), en las
+dos fábricas de `localEngineSearch`.
+
+**Qué se rompe.** El daemon pasaba `GPUIndex: -1` al embedder y al reranker.
+El CLI no pasaba el campo: quedaba en `0`, el valor cero del `int`.
+
+```go
+// internal/embed/ort.go
+if opts.GPUIndex >= 0 && opts.GPUIndex < len(gpus) {
+    gpu = gpus[opts.GPUIndex]     // ← GPUIndex 0: la primera
+} else if best, ok := resources.Best(gpus); ok {
+    gpu = best                    // ← GPUIndex -1: la dedicada
+}
+```
+
+`resources.Best` prefiere la tarjeta dedicada y sólo cae a la primera si
+ninguna lo es. Con **un** GPU los dos caminos dan la misma tarjeta. Con
+varios, y una integrada primera en `/sys/class/drm`, el daemon usaba la
+dedicada y el CLI usaba la integrada.
+
+**Por qué importa.** El motor local del CLI es el camino de respaldo cuando
+`argosd` no responde, y el MCP cae a ese mismo camino. El daemon y el CLI
+deberían dar la misma respuesta con la misma config; que elijieran tarjetas
+distintas las volvía dos motores distintos con el mismo nombre.
+
+**Arreglo (aplicado).** `internal/wiring` tiene una sola fábrica y pasa
+`GPUIndex: -1`, el valor que el daemon ya usaba. Las dos entradas ahora
+eligen la misma tarjeta.
+
+**Nota de alcance.** Este es el único otro punto donde el motor unificado no
+es un calco exacto del CLI anterior. La diferencia sólo aparece en una
+máquina con más de una GPU donde la primera no es dedicada.
+
+---
+
 ## Refactors aplicados (no propuestos)
 
 Este ciclo **no** es una tanda de lectura: el paquete `internal/wiring` es
@@ -164,12 +209,15 @@ nuevo y sus dos entradas lo usan.
    `OpenModels` y `Open`, con `App.Close` que suelta motor y store.
 2. **`argosd` deja de armar el motor a mano**: `wiring.Open(cfg)` +
    `defer app.Close()`. Antes tenía 68 líneas de cableado propio.
-3. **`argosctl` deja de abrir el store en nueve lugares**: los siete
-   `NewWithREST` del CLI y los dos de `argosd` pasan por `wiring.OpenStore`.
+3. **`argosctl` deja de abrir el store en ocho lugares**: los siete
+   `NewWithREST` del CLI y el de `argosd` pasan por `wiring.OpenStore`.
 4. **`argosctl` deja de abrir el almacén de modelos en seis lugares**:
    `wiring.OpenModels`.
 5. **El motor local del CLI** (`localEngineSearch`) borra su bloque entero de
    fábricas: ahora pide `wiring.Open(cfg)` y usa `app.Engine`.
+6. **`ErrInvalidURL`**: el único que sabe distinguir una `qdrant.url` mal
+   formada de un Qdrant inalcanzable. Sin él, `db rm` no podría seguir
+   abortando ante la URL rota y avisando ante el store caído.
 
 ---
 

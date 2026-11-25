@@ -67,8 +67,9 @@ error del handler. Un alias (`-v`, `--version`) es una entrada más del mapa.
 
 `cmdSearch` pide la consulta antes de los flags (lo que la gente escribe) y
 después intenta `argosd` si hay `service.url`. Si el daemon no responde, cae
-al motor local (`localEngineSearch`), que carga el modelo en el proceso.
-`--local` fuerza ese camino sin tocar la red.
+al motor local (`localEngineSearch`), que pide el motor armado a
+`internal/wiring` y carga el modelo en el proceso. `--local` fuerza ese camino
+sin tocar la red.
 
 El flag `--filter` se repite (`--filter tag=go --filter year=2026`) y lo
 recoge el tipo `kvFlag`: implementa `flag.Value` con `String` y `Set`, y
@@ -130,7 +131,6 @@ se corre.
 | `internal/parse` | parsers por tipo de archivo (`parse.DefaultRegistry`) |
 | `internal/ingest` | pipeline de indexado y prune (`ingest.RunWalk`) |
 | `internal/embed` | embedder ONNX (`embed.NewORT`, `embed.ORTOptions`) |
-| `internal/rerank` | reranker (`rerank.New`) |
 | `internal/service` | motor de búsqueda (`service.SearchRequest`) |
 | `internal/wiring` | el motor armado y el store: `wiring.Open`, `wiring.OpenStore`, `wiring.OpenModels` |
 | `internal/resources` | detección de GPU (`resources.Detect`) |
@@ -238,6 +238,17 @@ declaración y la siguiente.
 | `modelsVerify` | 38 | Verifica el sha256 de los archivos instalados contra el pin |
 
 ## Decisiones
+
+### El motor lo arma `internal/wiring`, no el CLI
+
+- **Por qué:** el daemon y el camino local de `search` necesitan el mismo motor
+  con las mismas fábricas. Armado en los dos lados ya divergió: el daemon
+  decía "no está instalado" y el CLI decía qué comando lo arregla.
+- **Alternativa descartada:** que el CLI siga cableando sus propias fábricas.
+- **Costo:** el CLI pierde el acceso directo a `internal/embed` y
+  `internal/rerank`: pide `wiring.Open(cfg)` y usa `app.Engine`. El runtime
+  de ONNX lo resuelve el composition root desde `paths.home`, no desde
+  `ARGOS_HOME`.
 
 ### Un archivo por familia, no por subcomando
 

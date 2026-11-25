@@ -171,6 +171,18 @@ Quién lo usa hoy:
   `paths.home` y no por la variable de entorno. Es la misma regla que el
   daemon.
 
+### `GPUIndex: -1` en las dos fábricas
+
+- **Por qué:** el daemon pasaba `-1` (que deja que `resources.Best` elija la
+  GPU dedicada) y el CLI no pasaba el campo, así que quedaba en `0` (la
+  primera). Con una sola GPU no hay diferencia; con varias y una integrada
+  primero, el daemon y el CLI elegían tarjetas distintas.
+- **Alternativa descartada:** dejar cada entrada con su valor, o sea mantener
+  la divergencia dentro del cableado unificado.
+- **Costo:** el motor local del CLI ahora elige la misma GPU que el daemon.
+  Con más de una GPU y una integrada primera, cambia la tarjeta que usa el
+  camino de respaldo.
+
 ### Un solo mensaje de "no está instalado"
 
 - **Por qué:** el daemon decía `%s no está instalado` y el CLI `%s no está
