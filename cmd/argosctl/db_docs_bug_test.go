@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,20 +10,17 @@ import (
 	"github.com/Below-Z3R0/argos/internal/manifest"
 )
 
-// TestDBDocsPanicsWithANegativeLimit documents BUG-1.
+// TestDBDocsRejectsNegativeWindowValues cubre BUG-1.
 //
-// `argosctl db docs <base> --limit -5` no valida el límite: la ventana se
-// calcula como all[offset:end] con end = offset + limit, y un limit
-// negativo deja end por debajo de offset. El comando entra en panic con
-// "slice bounds out of range" y el operador pierde la terminal en vez de
-// leer un mensaje.
+// `argosctl db docs <base> --limit -5` (y `--offset -5`) no validaba los
+// flags: la ventana se calculaba como all[offset:end] con end = offset +
+// limit, y un valor negativo dejaba end por debajo de offset. El comando
+// entraba en panic con "slice bounds out of range" y el operador perdía la
+// terminal en vez de leer un mensaje.
 //
-// El arreglo (validar limit/offset o usar max(0, ...)) es de otra ronda:
-// este encargo no toca producción. El test afirma el comportamiento
-// actual para que el panic no pase inadvertido, y hay que invertirlo
-// cuando se arregle: después del arreglo tiene que devolver un error
-// claro, no entrar en panic.
-func TestDBDocsPanicsWithANegativeLimit(t *testing.T) {
+// El arreglo valida los dos flags mientras los parsea y devuelve un error
+// de uso: el panic desaparece por construcción, no con un recover.
+func TestDBDocsRejectsNegativeWindowValues(t *testing.T) {
 	home := newHome(t)
 	mgr := newManager(t, home)
 	corpus := filepath.Join(home, "corpus")
@@ -34,34 +32,42 @@ func TestDBDocsPanicsWithANegativeLimit(t *testing.T) {
 		{Rel: "a.md", Hash: "h1", Chunks: []manifest.ChunkRef{{ID: "c1", Hash: "h1"}}},
 	})
 
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("db docs --limit -5 no entró en panic: el bug fue arreglado, hay que invertir este test")
-		}
-		msg := ""
-		switch v := r.(type) {
-		case string:
-			msg = v
-		case error:
-			msg = v.Error()
-		}
-		if !strings.Contains(msg, "slice bounds out of range") {
-			t.Fatalf("db docs --limit -5 entró en panic con otra cosa: %v", r)
-		}
-	}()
-
-	captureOutput(t, func() {
-		_ = dbDocs(mgr, []string{"notas", "--limit", "-5"})
-	})
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"limit negativo", []string{"notas", "--limit", "-5"}, "--limit"},
+		{"offset negativo", []string{"notas", "--offset", "-5"}, "--offset"},
+		{"limit que no es un numero", []string{"notas", "--limit", "abc"}, "--limit"},
+		{"offset que no es un numero", []string{"notas", "--offset", "abc"}, "--offset"},
+		{"limit sin valor", []string{"notas", "--limit"}, "--limit"},
+		{"offset sin valor", []string{"notas", "--offset"}, "--offset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			// Si dbDocs entra en panic, el test revienta con el stack:
+			// el panic tiene que estar Eliminado, no atrapado.
+			captureOutput(t, func() {
+				err = dbDocs(mgr, tc.args)
+			})
+			if err == nil {
+				t.Fatalf("db docs %v: se esperaba un error de uso, vino nil", tc.args)
+			}
+			if !errors.Is(err, errUsage) {
+				t.Fatalf("db docs %v: se esperaba un error de uso, vino %v", tc.args, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("db docs %v: el error tiene que nombrar %s, vino %v", tc.args, tc.want, err)
+			}
+		})
+	}
 }
 
-// TestDBDocsPanicsWithANegativeOffset documenta el mismo BUG-1 por el otro
-// lado: un offset negativo deja el corte abajo del principio de la lista.
-//
-// Mismo criterio que TestDBDocsPanicsWithANegativeLimit: afirma el
-// comportamiento actual y hay que invertirlo cuando se arregle.
-func TestDBDocsPanicsWithANegativeOffset(t *testing.T) {
+// TestDBDocsAcceptsAnEmptyWindowAndAnOffsetPastTheEnd fija los bordes que
+// el recorte permite: --limit 0 es una página vacía legítima y un --offset
+// más allá del final devuelve la lista vacía, no un error.
+func TestDBDocsAcceptsAnEmptyWindowAndAnOffsetPastTheEnd(t *testing.T) {
 	home := newHome(t)
 	mgr := newManager(t, home)
 	corpus := filepath.Join(home, "corpus")
@@ -73,13 +79,38 @@ func TestDBDocsPanicsWithANegativeOffset(t *testing.T) {
 		{Rel: "a.md", Hash: "h1", Chunks: []manifest.ChunkRef{{ID: "c1", Hash: "h1"}}},
 	})
 
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("db docs --offset -5 no entró en panic: el bug fue arreglado, hay que invertir este test")
+	out, _ := captureOutput(t, func() {
+		if err := dbDocs(mgr, []string{"notas", "--limit", "0"}); err != nil {
+			t.Fatalf("db docs --limit 0: %v", err)
 		}
-	}()
-
-	captureOutput(t, func() {
-		_ = dbDocs(mgr, []string{"notas", "--offset", "-5"})
 	})
+	if strings.Contains(out, "a.md") {
+		t.Fatalf("db docs --limit 0 listó un documento:\n%s", out)
+	}
+	if !strings.Contains(out, "0 de 1 documentos") {
+		t.Fatalf("db docs --limit 0 no cuenta la ventana vacía:\n%s", out)
+	}
+
+	out, _ = captureOutput(t, func() {
+		if err := dbDocs(mgr, []string{"notas", "--offset", "10"}); err != nil {
+			t.Fatalf("db docs --offset 10: %v", err)
+		}
+	})
+	if strings.Contains(out, "a.md") {
+		t.Fatalf("db docs --offset 10 listó un documento fuera de la ventana:\n%s", out)
+	}
+	if !strings.Contains(out, "0 de 1 documentos") {
+		t.Fatalf("db docs --offset 10 no cuenta la ventana vacía:\n%s", out)
+	}
+
+	// La salida JSON reserva el capacity de la ventana: un end por debajo
+	// del offset haría NegativeCap y entraría en panic.
+	out, _ = captureOutput(t, func() {
+		if err := dbDocs(mgr, []string{"notas", "--json", "--limit", "0"}); err != nil {
+			t.Fatalf("db docs --json --limit 0: %v", err)
+		}
+	})
+	if strings.Contains(out, "a.md") {
+		t.Fatalf("db docs --json --limit 0 listó un documento:\n%s", out)
+	}
 }

@@ -2613,15 +2613,25 @@ func dbDocs(mgr *dbpkg.Manager, args []string) error {
 		case "--json":
 			asJSON = true
 		case "--offset":
-			if i+1 < len(args) {
-				i++
-				offset, _ = strconv.Atoi(args[i])
+			if i+1 >= len(args) {
+				return fmt.Errorf("%w: --offset necesita un numero", errUsage)
 			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 0 {
+				return fmt.Errorf("%w: --offset debe ser un entero >= 0", errUsage)
+			}
+			offset = n
 		case "--limit":
-			if i+1 < len(args) {
-				i++
-				limit, _ = strconv.Atoi(args[i])
+			if i+1 >= len(args) {
+				return fmt.Errorf("%w: --limit necesita un numero", errUsage)
 			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 0 {
+				return fmt.Errorf("%w: --limit debe ser un entero >= 0", errUsage)
+			}
+			limit = n
 		default:
 			name = args[i]
 		}
