@@ -20,6 +20,21 @@ transformers sobre ONNX Runtime, a través del binding `onnxruntime_go`.
 - No busca: el store y el servicio comparan vectores, este módulo sólo los
   produce.
 - No reordena: `internal/rerank` es otro módulo.
+- No inicializa el entorno de ONNX Runtime: eso vive en `internal/runtime` y lo
+  comparte con `internal/rerank`. Los dos llaman a `runtime.InitORT` y a
+  `runtime.DiscoverRuntime`, porque el entorno de ONNX Runtime acepta una sola
+  inicialización por proceso y la biblioteca que gana es la del primero que
+  abre una sesión.
+- No comparte el **ciclo de vida de la sesión** con `internal/rerank`: cada
+  módulo abre y cierra la suya (`NewORT` acá, `New` en rerank). La duplicación
+  es real y está medida: el bloque de opciones de sesión, hilos y optimización
+  de grafo es el mismo texto en los dos archivos (46 tokens idénticos), y el
+  bloque de armado de tensores (`input_ids`, `attention_mask` y `Destroy`) se
+  repite. `dupl` los marca como clones cruzados: `ort.go:188-192` duplica
+  `rerank.go:148-152` (las opciones de sesión) y `ort.go:257-261` duplica
+  `rerank.go:824-828` (el switch de execution provider). Unificarlo es la fase
+  F2 del plan de refactor; hoy está duplicado a propósito de los dos módulos y
+  el error se paga una vez, no dos.
 
 ## Features
 
@@ -63,7 +78,7 @@ El recorte silencioso era un bug (ver `bugs.md`, el ALTO): dos pasajes que
 sólo diferían después del corte llegaban al modelo como la misma secuencia y
 salían con **el mismo vector**, bit a bit. Dos documentos distintos, un
 punto en el espacio, indistinguibles en el ranking. Cortar en silencio hacía
-que el vector mintiera sobre el texto que representan.
+que el vector mintiera sobre el texto que representa.
 
 El error dice cuántos tokens tenía el pasaje y cuál era el límite, y el
 indexador le agrega el archivo y el chunk (`internal/ingest`).
@@ -75,7 +90,8 @@ recorta el vector ya pooled a `dims` y lo renormaliza (ver abajo).
 
 - `DiscoverRuntime` resuelve la biblioteca de ONNX Runtime: primero la
   variable de entorno `ARGOS_ORT_LIB`, después la copia que viene bundled
-  bajo `$ARGOS_HOME/runtime`, y por último la del sistema.
+  bajo `$ARGOS_HOME/runtime`, y por último la del sistema. La resolución vive
+  en `internal/runtime`; acá es un reenvío.
 - `attachProvider` elige el execution provider según el dispositivo
   detectado: CUDA, ROCm u OpenVINO; con `device: cpu` no busca GPU, y con
   `device: gpu` falla si no hay ninguna en vez de correr en CPU sin avisar.
@@ -96,40 +112,72 @@ type Embedder interface {
 ```
 
 ```go
-// La implementación concrete.
+// La implementación concreta.
 func NewORT(opts ORTOptions) (*ORT, error)
+func DiscoverRuntime(home string) string
+func AvailableProviders(libraryPath string) ([]string, error)
+```
+
+```go
+// El error que devuelve cuando el texto no entra.
+type TooLongError struct {
+	Label     string // "passage" o "query"
+	Index     int    // posición en el lote, o -1
+	Tokens    int
+	MaxTokens int
+}
+
+func (e *TooLongError) Error() string
+func (e *TooLongError) OverLimitIndex() int
 ```
 
 - `ORTOptions` lleva el path del modelo, el del tokenizer, la biblioteca del
   runtime, el nombre, las dimensiones, `MaxTokens`, el modo de pooling, la
-  instrucción de query, los prefijos, los hilos, el `BatchSize`, el
-  dispositivo y el índice de GPU.
+  instrucción de query, los prefijos (`registry.Prefixes`), los hilos, el
+  `BatchSize`, el dispositivo y el índice de GPU.
 - `NewORT` puede fallar por: tokenizer ilegible, modelo ilegible, modelo sin
   salida `last_hidden_state`, dimensión pedida mayor que la del modelo, o
   runtime que no se puede inicializar.
-- `Close` destruye la sesión y el tokenizer.
+- `Close` destruye la sesión, el tokenizer y los tensores de la caché KV.
+- `Provider` informa el execution provider que quedó en uso.
 - `CountTokens` cuenta los tokens de un texto con el mismo tokenizer, para
   que el indexador no cargue un segundo tokenizer sólo para trocear.
+- `OverLimitIndex` le dice al indexador cuál de los pasajes del lote fue el
+  que no entró, para que pueda nombrar el chunk.
 - Estado propio: ninguno en disco. La sesión vive en memoria y los tensores
   de la caché KV se liberan en `Close`. La caché tiene un tope de **4**
   tamaños de lote: el que se desaloja es el menos usado recientemente y
-  sus tensores se destruyen (esa memoria vive fuera del heap de Go, así
-  que el guard de RAM no la ve).
+  sus tensores se destruyen con `Destroy` (esa memoria vive fuera del heap
+  de Go, así que el guard de RAM no la ve).
 
 Los que lo usan hoy: `cmd/argosd`, `cmd/argosctl` y `cmd/embedspike`.
 
 ## Archivos
 
-| Archivo | Qué hace |
+| Archivo | Líneas | Qué hace | Expone | Depende de |
+|---|---|---|---|---|
+| `embed.go` | 22 | La interfaz `Embedder`: el contrato que ven el indexador y la búsqueda. | `Embedder` | — (sólo stdlib) |
+| `kvcache.go` | 81 | La caché de tensores KV: tope de `kvCacheCap` tamaños de lote y desalojo del menos usado recientemente. | — (todo privado) | — (sólo stdlib) |
+| `ort.go` | 687 | La implementación sobre ONNX Runtime: sesión, tensores, batching, pooling y el error de truncado. | `ORT`, `ORTOptions`, `TooLongError`, `NewORT`, `DiscoverRuntime` | `internal/registry`, `internal/resources`, `internal/runtime` |
+| `probe.go` | 39 | `AvailableProviders`: qué execution providers puede cargar este runtime. | `AvailableProviders` | — (sólo `onnxruntime_go`) |
+
+### Bloques de `ort.go`
+
+| Bloque | Qué resuelve |
 |---|---|
-| `embed.go` | La interfaz `Embedder`: el contrato que ven el indexador y la búsqueda. |
-| `ort.go` | La implementación sobre ONNX Runtime: sesión, tensores, batching, pooling. |
-| `probe.go` | `AvailableProviders`: qué execution providers puede cargar este runtime. |
-| `ort_test.go` | Los vectores golden contra la referencia de Python, y el primer test de pooling. |
-| `ort_batch_test.go` | La equivalencia entre `batch=1` y `batch=N`, y los prefijos. |
-| `ort_pure_test.go` | Los tests puros: pooling, truncado Matryoshka, normalización y el vector cero. |
-| `ort_group_test.go` | Los tests puros de la agrupación por largo de token: el reensamblado y el orden. |
-| `ort_tokenizer_test.go` | Los tests que necesitan tokenizer pero no modelo: el armado de la query y el conteo de tokens. |
+| `NewORT` | Abre el modelo, deduce la dimensión, arma la sesión y deja lista la caché KV. |
+| `attachProvider` | Traduce `Device` y `GPUIndex` a un execution provider; con `gpu` y sin GPU falla en vez de caer a CPU. |
+| `encode` | Tokeniza y **se niega a truncar**: devuelve `TooLongError` con los tres números que el indexador necesita. |
+| `kvFor` | Cachea los tensores vacíos de la KV por tamaño de lote, con desalojo LRU y tope de `kvCacheCap`. |
+| `EmbedPassages` | El camino de entrada: en lotes de `BatchSize` o de a uno. |
+| `embedSequential` | El camino de a uno, con el prefijo de passage. |
+| `embedBatch` | El camino en lote: tokeniza todo, agrupa por largo y corre un forward pass por grupo. |
+| `groupByLength` / `embedGrouped` | Agrupa las filas por largo de token y reensambla los vectores en el orden de la entrada. |
+| `runGroup` | Un forward pass con filas del mismo largo: sin padding, máscara en uno y posiciones desde cero. |
+| `embedOne` | Un forward pass de una sola fila, con los tensores de entrada creados y destruidos en el momento. |
+| `pool` | Reduce la matriz de tokens a un vector, recorta a Matryoshka y normaliza a norma 1. |
+| `Close` / `Provider` | Liberan la sesión, el tokenizer y los tensores; informan el provider en uso. |
+| `TooLongError` | El error tipado del truncado, con la posición del input culpable. |
 
 ## Decisiones
 
@@ -179,6 +227,29 @@ Los que lo usan hoy: `cmd/argosd`, `cmd/argosctl` y `cmd/embedspike`.
 - **Costo:** un forward pass por grupo de largos distintos, en vez de uno
   por lote. Consecuencia: la ventaja del batching es menor y depende de
   cuántos textos comparten largo.
+
+### El entorno de ONNX Runtime se inicializa en un solo lugar
+
+- **Por qué:** la biblioteca C de ONNX Runtime acepta una sola inicialización
+  por proceso. Dos inicializaciones independientes (una por módulo) dejaban
+  que el orden de carga decidiera si la app arrancaba.
+- **Alternativa descartada:** un `sync.Once` por módulo. Se descartó porque
+  un fallo congelaría el error para todo el proceso: el siguiente llamador
+  puede conocer una biblioteca que sí funciona.
+- **Costo:** `embed` y `rerank` dependen de `internal/runtime` para el
+  arranque. Es una dependencia de una hoja, no un ciclo.
+
+### La sesión no se comparte con `internal/rerank`
+
+- **Por qué:** un `runtime.Session` común (F2 del plan de refactor) es el
+  camino, pero unificar los dos ciclos de vida nativos en una sola ronda
+  toca dos lugares donde un `Close` mal hecho filtra memoria, y hoy no hay
+  una red de tests que cubra ambos a la vez.
+- **Alternativa descartada:** que `rerank` reuse el embedder o al revés. Se
+  descartó porque son modelos y contratos distintos.
+- **Costo:** la duplicación queda explícita y documentada: 46 tokens
+  idénticos en el bloque de opciones de sesión y el bloque de tensores
+  repetido en los dos archivos.
 
 ## Instalación y actualización
 
