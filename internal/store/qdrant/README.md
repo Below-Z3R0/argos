@@ -10,6 +10,11 @@ Este paquete traduce entre el modelo de Argos (un `Point` con vector denso,
 vector sparse y payload) y el de Qdrant (una colección con vectores con nombre,
 índices de payload y filtros).
 
+Instalación: no hay nada que instalar — el store habla con un Qdrant que corre en
+otro proceso; el compose de `argos` publica el puerto gRPC (6334) y el REST
+(6333), y monta `/qdrant/snapshots` como volumen para que los snapshots
+sobrevivan al reinicio del contenedor.
+
 ## Qué NO hace
 
 - No indexa documentos ni decide qué se indexa: eso es de `internal/ingest` y
@@ -289,6 +294,18 @@ Los que lo usan hoy: `cmd/argosd` y `cmd/argosctl`, más `internal/ingest` a tra
   descartaría candidatos que sí deberían estar.
 - **Costo:** el filtro se manda tres veces por consulta híbrida.
 
+### El contrato se prueba contra un falso gRPC en proceso
+
+- **Por qué:** las aserciones pasan por serialización proto contra un servidor gRPC real
+  en proceso, no contra un doble de interfaz escrito a mano. El falso implementa sólo los
+  RPC que el Store usa (`Get`, `Create`, `List`, `Delete`, `CollectionExists`, `Upsert`,
+  `Count`, `Query`, `CreateFieldIndex`) y deja el resto `Unimplemented`: si el código de
+  producción empieza a llamar un RPC nuevo, el test falla en voz alta en vez de pasar en
+  silencio contra un stub.
+- **Alternativa descartada:** un doble de la interfaz del store. Se descartó porque
+  podría aceptar algo que el servidor real rechaza.
+- **Costo:** el falso tiene que hablar el protocolo a mano y hay que mantenerlo al día.
+
 ### `DeleteCollection` es el único camino destructivo
 
 - **Por qué:** el store no dropea ni recrea nada por su cuenta. El único borrado de colección es
@@ -297,40 +314,7 @@ Los que lo usan hoy: `cmd/argosd` y `cmd/argosctl`, más `internal/ingest` a tra
   hacer. Se descartó porque el reindex tiene que ser seguro de correr dos veces.
 - **Costo:** el reindex que cambia de dimensión necesita que alguien dropee la colección a mano.
 
-## Instalación y actualización
-
-No hay nada que instalar: el store habla con un Qdrant que corre en otro proceso. El compose de
-`argos` publica el puerto gRPC (6334) y el REST (6333), y monta `/qdrant/snapshots` como volumen
-para que los snapshots sobrevivan al reinicio del contenedor.
-
-## Tests
-
-Dos capas, y la distinction importa:
-
-**`store_contract_test.go`** — 29 tests contra un Qdrant falso **en proceso** (`fake_test.go`).
-El falso implementa el protocolo gRPC real, así que las aserciones pasan por serialización proto
-y no por un doble escrito a mano. Corre siempre, sin red, sin contenedor.
-
-Lo que cubre: creación vs idempotencia, los tres rechazos de esquema, cuantización, los seis
-índices de payload, upsert con sparse, filtros, hybrid y su fallback, delete por payload, delete por
-ids con el troceado a 256, count, delete collection y propagación de errores.
-
-**`store_test.go`** — 6 tests de integración contra un Qdrant real. **Skipean** si no hay
-`QDRANT_HOST`:
-
-```bash
-go test ./internal/store/qdrant/ -v   # 48 pasan, 6 skipean
-QDRANT_HOST=127.0.0.1 go test ./internal/store/qdrant/ -v   # los 6 también
-```
-
-El falso es deliberado estricto: implementa solo los RPC que el Store usa (`Get`, `Create`,
-`List`, `Delete`, `CollectionExists`, `Upsert`, `Count`, `Query`, `CreateFieldIndex`), y el resto
-queda `Unimplemented`. Si el código de producción empieza a llamar un RPC nuevo, el test falla en
-voz alta en vez de pasar en silencio contra un stub. Y valida los ids de punto como el servidor: un
-id que no es UUID se rechaza con `InvalidArgument`, igual que Qdrant real. Antes los tests de
-contrato usaban ids como `id-1`, que el servidor nunca habria aceptado.
-
-## Invariantes
+### Invariantes
 
 1. `EnsureCollection` nunca dropea. Crear es explícito; cambiar dims es error.
 2. `DeleteCollection` es el único camino destructivo, y solo lo llama `db rm`.
