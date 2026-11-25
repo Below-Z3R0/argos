@@ -63,7 +63,12 @@ type overrideSpecs struct {
 // fields the user did not write keep the catalogue value, and the files of
 // an override only carry pins: the catalogue decides where a model is
 // downloaded from.
-func (c *Catalog) mergeOverrides(ovs []override) error {
+//
+// The claims of the "overrides" section are registered in claims, so that
+// the default of a task ends up in one place no matter which section asked
+// for it.
+func (c *Catalog) mergeOverrides(ovs []override, claims *defaultClaims) ([]string, error) {
+	var warns []string
 	for _, o := range ovs {
 		idx := -1
 		for i := range c.Models {
@@ -73,7 +78,7 @@ func (c *Catalog) mergeOverrides(ovs []override) error {
 			}
 		}
 		if idx < 0 {
-			return fmt.Errorf("el override del modelo %q no existe en el catálogo", o.ID)
+			return warns, fmt.Errorf("el override del modelo %q no existe en el catálogo", o.ID)
 		}
 		base := &c.Models[idx]
 		applyOverride(base, o)
@@ -90,11 +95,20 @@ func (c *Catalog) mergeOverrides(ovs []override) error {
 				}
 			}
 		}
-		if o.Default != nil && *o.Default {
-			c.demoteDefaults(base.Task, base.ID)
+		if o.Default != nil {
+			if *o.Default {
+				// The claim is arbitrated together with the rest of
+				// the file: the model that wins the task is the only
+				// default, and the others lose the flag.
+				claims.claimOverride(base.Task, base.ID)
+			} else {
+				// A demotion without a replacement is refused: the
+				// catalogue guarantees a default per task.
+				claims.demote(base.ID, base.Task)
+			}
 		}
 	}
-	return nil
+	return warns, nil
 }
 
 // applyOverride writes the fields the user set over the catalogue entry.
@@ -109,9 +123,8 @@ func applyOverride(base *Model, o override) {
 	if o.Tier != nil {
 		base.Tier = *o.Tier
 	}
-	if o.Default != nil {
-		base.Default = *o.Default
-	}
+	// The default flag is not applied here: it is arbitrated with the rest
+	// of the file, so that the catalogue keeps one default per task.
 	if o.Family != nil {
 		base.Family = *o.Family
 	}
@@ -174,17 +187,6 @@ func applyOverride(base *Model, o override) {
 		}
 		if o.Specs.MRL != nil {
 			base.Specs.MRL = *o.Specs.MRL
-		}
-	}
-}
-
-// demoteDefaults leaves one default per task: the model with that id. The
-// others lose the flag, so the choice the user made is the one Default
-// returns.
-func (c *Catalog) demoteDefaults(task, keep string) {
-	for i := range c.Models {
-		if c.Models[i].Task == task && c.Models[i].ID != keep {
-			c.Models[i].Default = false
 		}
 	}
 }

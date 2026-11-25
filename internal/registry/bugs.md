@@ -380,6 +380,9 @@ deliberado (el usuario puede editar el catálogo entre llamadas), pero multiplic
 
 ## BUG-10 — No hay default por tarea garantizado, y el del usuario es letra muerta (baja)
 
+**Estado:** ✅ **arreglado** — hay **exactamente un default por tarea** y el del usuario
+mueve el del embebido. `Validate` rechaza cero y rechaza dos; el merge arbitra las
+reclamaciones (`internal/registry/defaults.go`, nuevo).
 **`internal/registry/catalog.go:236-243`** (`Default`) + **`internal/registry/catalog.go:169-171`** (`Merge`)
 
 `Default(task)` devuelve el **primer** `m.Task == task && m.Default` en orden de slice.
@@ -394,6 +397,38 @@ un `Model` y no un índice, el llamador no tiene forma de notar que hubo dos.
 **Por qué importa:** el default de una tarea es la decisión que más se nota cuando falla
 (el usuario indexa con el modelo que no quería). Cambiarlo exige editar el YAML embebido
 y recompilar, que es justo lo que el override del usuario promete evitar.
+
+**Qué se hizo (sin romper los catálogos que ya cargan):**
+
+1. **El arbitraje vive en `defaults.go`.** El merge registra las reclamaciones de default
+   del archivo del usuario y decide una sola por tarea. La sección `overrides:` gana sobre
+   la sección `models:`: `models:` es lo que escribe `argosctl models sync` (una copia del
+   catálogo) y `overrides:` es lo que escribe el usuario.
+2. **Una reclamación mueve el default.** El modelo que lo tenía deja de serlo, así que
+   no pueden quedar dos. Un `id` nuevo con `default: true` en `models:` deja de ser letra
+   muerta: `Default(TaskEmbedding)` devuelve el modelo del usuario.
+3. **Dentro de una sección gana la primera reclamación.** La segunda se avisa nombrando los
+   dos modelos (`el modelo %q no queda como default de la tarea %q: lo reclama %q`).
+4. **`models:` no mueve el default de un `id` que el catálogo ya tiene.** Esa sección es
+   una copia del catálogo: una copia que quedó de una versión vieja no debe resucitar un
+   default que el catálogo ya no tiene. El `default: true` descartado se avisa como el
+   resto de los campos de metadata que `models:` no puede cambiar (ver BUG-2).
+5. **Una demotion sin sustituto se rechaza.** Poner `default: false` al único default de
+   una tarea la dejaría sin default, y el catálogo garantiza uno: se avisa (`el modelo %q
+   no puede dejar de ser el default de la tarea %q sin que otro modelo lo sea`) y el default
+   no cambia.
+6. **`Validate` garantiza la invariante.** Cero defaults en una tarea es un error (`task
+   %q has no default model`) y dos son un error (`task %q has %d default models`).
+   `Default(task)` tiene que tener una respuesta y tiene que ser inequívoca.
+
+**Lo que no cambió:** la firma de `Default`, `Merge` ni `Validate`. `Merge` sigue siendo
+`Merge(other Catalog)` y sigue dejando los pines como tomaba antes.
+
+**Verificación:** `TestLoadFileUserDefaultReplacesTheEmbeddedOne`,
+`TestLoadFileUserOverrideDefaultReplacesTheEmbeddedOne`,
+`TestLoadFileFirstDefaultClaimWins`, `TestValidateRejectsATaskWithoutADefault`,
+`TestValidateRejectsTwoDefaultsForATask` y `TestEmbeddedCatalogHasOneDefaultPerTask`
+(`internal/registry/defaults_test.go`).
 
 ---
 

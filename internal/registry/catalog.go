@@ -161,11 +161,19 @@ func LoadFile(path string) (*Catalog, error) {
 // taken: a stale copy of the catalogue must not resurrect old tiers, RAM
 // budgets or defaults. An unknown id is appended as a full entry.
 //
-// A repeated id inside the overlay keeps the first entry whole. The user
-// file path reports the repeat as a warning (see parseUserFile); Merge
-// itself stays deterministic: the second entry is skipped, metadata and
-// pins alike, instead of overwriting the pins of the first one.
+// A new entry that asks for the default of a task takes it: the entry that
+// held it loses the flag, so the catalogue keeps exactly one default per
+// task. Two entries asking for the same task: the first one wins and the
+// second is left without the flag.
 func (c *Catalog) Merge(other Catalog) {
+	claims := newDefaultClaims()
+	c.merge(other, claims)
+	c.applyDefaultClaims(claims)
+}
+
+// merge is Merge with the default claims carried across the sections of the
+// user file.
+func (c *Catalog) merge(other Catalog, claims *defaultClaims) {
 	seen := make(map[string]bool, len(other.Models))
 	for _, m := range other.Models {
 		if m.ID != "" {
@@ -182,6 +190,11 @@ func (c *Catalog) Merge(other Catalog) {
 			}
 		}
 		if idx < 0 {
+			// A new id is the user's own model, not a copy of the
+			// catalogue: it can claim the default of its task.
+			if m.Default && !claims.claimModel(m.Task, m.ID) {
+				m.Default = false
+			}
 			c.Models = append(c.Models, m)
 			continue
 		}
@@ -205,6 +218,7 @@ func (c *Catalog) Merge(other Catalog) {
 // Validate catches catalogue mistakes at load time, not at install time.
 func (c *Catalog) Validate() error {
 	seen := map[string]bool{}
+	defaults := map[string]int{}
 	for _, m := range c.Models {
 		if m.ID == "" {
 			return errors.New("catalogue entry without id")
@@ -232,6 +246,20 @@ func (c *Catalog) Validate() error {
 			if f.Dest == "" {
 				return fmt.Errorf("model %q has a file without destination", m.ID)
 			}
+		}
+		if m.Default {
+			defaults[m.Task]++
+		}
+	}
+	// One default per task: Default(task) has to have an answer, and it
+	// has to be unambiguous.
+	for _, task := range c.Tasks() {
+		switch defaults[task] {
+		case 1:
+		case 0:
+			return fmt.Errorf("task %q has no default model", task)
+		default:
+			return fmt.Errorf("task %q has %d default models", task, defaults[task])
 		}
 	}
 	return nil

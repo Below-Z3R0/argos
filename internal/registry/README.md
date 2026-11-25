@@ -230,20 +230,49 @@ devolvería vectores de otra dimensión y la colección quedaría con longitudes
 
 ## Qué valida `Validate()` y qué no
 
-`Validate` (`catalog.go:191-223`) chequea, en este orden: `id` no vacío, `id` sin duplicados,
+`Validate` (`catalog.go:219-266`) chequea, en este orden: `id` no vacío, `id` sin duplicados,
 `task` conocido (`embedding` o `reranker`), `name` no vacío, al menos un archivo, `tier` dentro
-de `tierOrder`, URL de archivo `https://` y `dest` no vacío.
+de `tierOrder`, URL de archivo `https://` y `dest` no vacío. Y al final, **exactamente un
+default por tarea**: cero es un error (`task %q has no default model`) y dos también
+(`task %q has %d default models`). `Default(task)` tiene que tener una respuesta y tiene que
+ser inequívoca.
 
 Lo que **no** chequea, y es una limitación conocida:
 
 - Que `default_dims` no supere las dims nativas (BUG-7). El síntoma aparece en el embedder,
   no en la validación.
 - Que un modelo de embedding tenga `dims > 0` (BUG-12).
-- Que exista exactamente un default por task (BUG-10).
 
-Un id agregado por el usuario con `default: true` **no** cambia el default: `Merge` lo agrega
-al final de `c.Models` y `Default` devuelve el primer match en orden de slice, que sigue siendo
-el embebido.
+## El default de una tarea
+
+El catálogo tiene **exactamente un default por tarea** y ese default lo puede mover el
+archivo del usuario:
+
+| Quién pide el default | Alcance |
+|---|---|
+| Sección `models:` | Sólo un `id` que el catálogo **no** tiene. Es el modelo del usuario, no una copia del catálogo. |
+| Sección `overrides:` | Cualquier modelo del catálogo, existente o no. |
+
+La sección `models:` **no** puede mover el default de un `id` que el catálogo ya tiene: esa
+sección es lo que escribe `argosctl models sync`, una copia del catálogo, y una copia que
+quedó de una versión vieja no debe resucitar un default que el catálogo ya no tiene. Por eso
+`default: true` en `models:` sobre un `id` existente se avisa como campo descartado (ver
+`overrides:` más arriba).
+
+Reglas de arbitraje (`defaults.go`):
+
+1. **`overrides:` gana sobre `models:`.** `models:` es lo que escribe la herramienta;
+   `overrides:` es lo que escribe el usuario.
+2. **Dentro de una sección gana la primera reclamación.** La segunda se avisa nombrando los
+   dos modelos.
+3. **Una reclamación mueve el default del task**: el que lo tenía deja de serlo, así que no
+   pueden quedar dos.
+4. **Una demotion sin sustituto se rechaza.** Poner `default: false` al único default de una
+   tarea deja a la tarea sin default, y el catálogo garantiza uno: se avisa y el default no
+   cambia. Para moverlo hay que reclamar el nuevo.
+
+Un `id` agregado por el usuario con `default: true` **sí** cambia el default: el merge lo
+arbitra con el resto del archivo y el que lo tenía lo pierde.
 
 ## Documentos relacionados
 
