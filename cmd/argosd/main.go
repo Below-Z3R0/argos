@@ -9,24 +9,16 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/Below-Z3R0/argos/internal/api"
 	"github.com/Below-Z3R0/argos/internal/config"
-	"github.com/Below-Z3R0/argos/internal/embed"
-	"github.com/Below-Z3R0/argos/internal/models"
-	"github.com/Below-Z3R0/argos/internal/registry"
-	"github.com/Below-Z3R0/argos/internal/rerank"
 	"github.com/Below-Z3R0/argos/internal/runtime"
-	"github.com/Below-Z3R0/argos/internal/service"
-	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 )
 
 func main() {
@@ -43,80 +35,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("argosd: %v", err)
 	}
-	catalog, err := registry.LoadEffective()
+	app, err := wiring.Open(cfg)
 	if err != nil {
 		log.Fatalf("argosd: %v", err)
 	}
-
-	host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL)
-	if err != nil {
-		log.Fatalf("argosd: qdrant.url: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		log.Fatalf("argosd: qdrant.url: %v", err)
-	}
-	store, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
-	if err != nil {
-		log.Fatalf("argosd: %v", err)
-	}
-	defer store.Close()
-
-	modelStore := models.New(filepath.Join(cfg.Paths.Home, "models"))
-	lib := embed.DiscoverRuntime(cfg.Paths.Home)
-
-	factories := service.Factories{
-		Embedder: func(m registry.Model, dims int) (service.Embedder, error) {
-			dir, err := modelStore.Dir(m.Task, m.ID)
-			if err != nil {
-				return nil, err
-			}
-			if _, ok := modelStore.Status(m.Task, m.ID); !ok {
-				return nil, fmt.Errorf("%s no está instalado", m.ID)
-			}
-			e, err := embed.NewORT(embed.ORTOptions{
-				ModelPath:     filepath.Join(dir, "model.onnx"),
-				TokenizerPath: filepath.Join(dir, "tokenizer.json"),
-				LibraryPath:   lib,
-				Name:          m.ID,
-				Dims:          dims,
-				MaxTokens:     m.Specs.MaxTokens,
-				Pooling:       m.Specs.Pooling,
-				QueryInstruct: m.QueryInstruction,
-				Prefixes:      m.Prefixes,
-				Threads:       cfg.Resources.Threads,
-				BatchSize:     cfg.Resources.Batch,
-				Device:        cfg.Resources.Devices.Embed,
-				GPUIndex:      -1,
-			})
-			if err != nil {
-				return nil, err
-			}
-			return e, nil
-		},
-		Reranker: func(m registry.Model) (service.Reranker, error) {
-			dir, err := modelStore.Dir(m.Task, m.ID)
-			if err != nil {
-				return nil, err
-			}
-			if _, ok := modelStore.Status(m.Task, m.ID); !ok {
-				return nil, fmt.Errorf("%s no está instalado", m.ID)
-			}
-			return rerank.New(rerank.Options{
-				ModelPath:     filepath.Join(dir, "model.onnx"),
-				TokenizerPath: filepath.Join(dir, "tokenizer.json"),
-				LibraryPath:   lib,
-				Device:        cfg.Resources.Devices.Rerank,
-				GPUIndex:      -1,
-				Threads:       cfg.Resources.Threads,
-				Format:        m.RerankFormat,
-				Instruction:   m.QueryInstruction,
-			})
-		},
-	}
-
-	engine := service.New(cfg, catalog, store, factories)
-	defer engine.Close()
+	defer app.Close()
+	engine := app.Engine
 
 	if preload != "" && preload != "none" {
 		start := time.Now()
