@@ -205,6 +205,8 @@ El orden tiene un costo: si el `meta.json` está roto, el comando aborta antes d
 que una base corrupta **no se puede borrar desde la CLI**. Ver `bugs.md` → «HIGH — Una base con
 `meta.json` corrupto…».
 
+Ver también: `bugs.md` — los defectos verificados de este módulo y su estado final; `tests.md` — qué cubre cada test y qué falta.
+
 ## Qué NO hace
 
 - **No crea la colección en Qdrant, ni la borra.** Este paquete no habla con Qdrant: sólo
@@ -402,8 +404,3 @@ No son filas de código de producción, pero son parte del paquete:
 - **Alternativa descartada:** que `db` lo abriera. Habría que duplicar el formato y el manejo de
   locks.
 - **Costo:** `ManifestPath` es una ruta y nada más.
-
-## Documentos relacionados
-
-- `bugs.md` — los defectos verificados de este módulo y su estado final.
-- `tests.md` — qué cubre cada test y qué falta.
