@@ -34,7 +34,23 @@ usuario** (ver `bugs.md`, BUG-9).
 
 ## La regla de merge, exacta
 
-`Merge` (`catalog.go:160-188`) no es un overlay de campos ni un reemplazo total:
+El archivo del usuario (`config.Home()/models.yaml`) tiene **dos secciones** con trabajos
+distintos:
+
+```yaml
+models:      # entradas nuevas y pines — lo que escribe `argosctl models sync`
+  - id: qwen3-embed-0.6b
+    files:
+      - dest: model.onnx
+        sha256: "…"
+overrides:   # metadata de modelos que ya existen — lo que escribe el usuario
+  - id: qwen3-embed-0.6b
+    tier: quality
+    specs:
+      default_dims: 256
+```
+
+`Merge` (`catalog.go:160-205`) no es un overlay de campos ni un reemplazo total:
 
 > Para un `id` **nuevo**, la entrada del usuario se agrega **completa**.
 > Para un `id` **existente**, se toman **sólo los pines** de archivo (`sha256` y `size_bytes`)
@@ -46,8 +62,15 @@ base se descarta, y un pin vacío (`sha256: ""` o `size_bytes: 0`) **no** pisa e
 tenía. La intención está en el comentario del código (`catalog.go:155-159`): una copia obsoleta
 del catálogo no debe resucitar tiers viejos, presupuestos de RAM ni defaults.
 
-Consecuencia práctica: `argosctl models sync` escribe un `models.yaml` con el catálogo
-**completo**, pero de ese archivo sólo se leen los pines (ver `bugs.md`, BUG-2).
+`mergeOverrides` (`override.go`) es el otro camino: la sección `overrides:` **sí** cambia la
+metadata de un modelo existente. Cada campo es un puntero, así que "no lo escribí" (nil) deja
+el valor del catálogo y "lo escribí en cero" lo pisa. Los `files` de un override siguen siendo
+sólo pines: las URLs las decide el catálogo. Un `id` que el catálogo no tiene es un error: el
+archivo se ignora con un aviso y el catálogo embebido sigue sirviendo.
+
+Si un `models:` define metadata de un modelo que ya existe, el cambio se descarta (una copia
+obsoleta no puede resucitar tiers viejos) **pero con aviso**: el archivo dice qué campo se
+descartó y que la sección para eso es `overrides:`.
 
 ## Anatomía de una entrada
 

@@ -7,6 +7,7 @@ package registry
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -22,66 +23,92 @@ func loadUserFile(path string) (*Catalog, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	user, warns, err := parseUserFile(data)
-	if err != nil {
-		return nil, warns, fmt.Errorf("parse %s: %w", path, err)
-	}
+	user, ovs, warns, err := parseUserFile(data)
 	for i, w := range warns {
 		warns[i] = fmt.Sprintf("%s: %s", path, w)
+	}
+	if err != nil {
+		return nil, warns, fmt.Errorf("parse %s: %w", path, err)
 	}
 	base, err := Load()
 	if err != nil {
 		return nil, warns, err
 	}
+	// The catalogue before the merge: it tells which ids the user added and
+	// which ones the merge only pinned.
+	snapshot, err := Load()
+	if err != nil {
+		return nil, warns, err
+	}
 	base.Merge(*user)
+	if err := base.mergeOverrides(ovs); err != nil {
+		return nil, warns, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, w := range ignoredMetadata(snapshot, base, user) {
+		warns = append(warns, fmt.Sprintf("%s: %s", path, w))
+	}
 	if err := base.Validate(); err != nil {
 		return nil, warns, fmt.Errorf("%s: %w", path, err)
 	}
 	return base, warns, nil
 }
 
-// parseUserFile parses a user catalogue: a "models" list of entries.
-func parseUserFile(data []byte) (*Catalog, []string, error) {
+// parseUserFile parses a user catalogue: a "models" list of entries and an
+// "overrides" list of metadata changes for models that already exist.
+//
+// The two sections have different jobs. "models" adds entries and pins; its
+// metadata is ignored for the ids the catalogue already has, because that
+// section is what `argosctl models sync` writes: a copy of the catalogue.
+// "overrides" is what the user writes by hand to change a model that is
+// already there.
+func parseUserFile(data []byte) (*Catalog, []override, []string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if root.Kind == 0 {
 		// An empty file is an empty catalogue.
-		return &Catalog{}, nil, nil
+		return &Catalog{}, nil, nil, nil
 	}
 	doc := &root
 	if doc.Kind == yaml.DocumentNode {
 		if len(doc.Content) == 0 {
-			return &Catalog{}, nil, nil
+			return &Catalog{}, nil, nil, nil
 		}
 		doc = doc.Content[0]
 	}
 	if doc.Kind != yaml.MappingNode {
-		return nil, nil, fmt.Errorf("the catalogue must be a mapping")
+		return nil, nil, nil, fmt.Errorf("the catalogue must be a mapping")
 	}
 	cat := &Catalog{}
+	var ovs []override
 	var warns []string
 	for i := 0; i+1 < len(doc.Content); i += 2 {
 		key, val := doc.Content[i], doc.Content[i+1]
 		switch key.Value {
 		case "version":
 			if err := val.Decode(&cat.Version); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		case "updated":
 			if err := val.Decode(&cat.Updated); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		case "models":
 			var models []Model
 			if err := val.Decode(&models); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			cat.Models, warns = dedupeIDs(models, warns)
+		case "overrides":
+			var parsed []override
+			if err := val.Decode(&parsed); err != nil {
+				return nil, nil, nil, err
+			}
+			ovs, warns = dedupeOverrides(parsed, warns)
 		}
 	}
-	return cat, warns, nil
+	return cat, ovs, warns, nil
 }
 
 // dedupeIDs keeps the first entry of every id and reports the repeats.
@@ -103,4 +130,96 @@ func dedupeIDs(models []Model, warns []string) ([]Model, []string) {
 		out = append(out, m)
 	}
 	return out, warns
+}
+
+// dedupeOverrides keeps the first override of every id and reports the
+// repeats, with the same rule as the entries: the first one wins whole.
+func dedupeOverrides(ovs []override, warns []string) ([]override, []string) {
+	seen := make(map[string]bool, len(ovs))
+	out := make([]override, 0, len(ovs))
+	for _, o := range ovs {
+		if o.ID != "" && seen[o.ID] {
+			warns = append(warns, fmt.Sprintf("override duplicado %q: se conserva el primero", o.ID))
+			continue
+		}
+		seen[o.ID] = true
+		out = append(out, o)
+	}
+	return out, warns
+}
+
+// ignoredMetadata names the metadata the user's "models" section sets for a
+// model the catalogue already has and the merge does not apply.
+//
+// The metadata of an existing id is not taken from the "models" section: a
+// stale copy of the catalogue must not resurrect old tiers or RAM budgets.
+// The change is not silent, though: the user is told which field was
+// dropped and that "overrides" is where it goes.
+func ignoredMetadata(snapshot, merged *Catalog, user *Catalog) []string {
+	var warns []string
+	for _, m := range user.Models {
+		if _, err := snapshot.Get(m.ID); err != nil {
+			// A new id: the whole entry was taken.
+			continue
+		}
+		got, err := merged.Get(m.ID)
+		if err != nil {
+			continue
+		}
+		fields := droppedFields(m, got)
+		if len(fields) == 0 {
+			continue
+		}
+		warns = append(warns, fmt.Sprintf(
+			"el modelo %q define %s y no se aplica: usá overrides: para cambiar el metadata de un modelo del catálogo",
+			m.ID, strings.Join(fields, ", ")))
+	}
+	return warns
+}
+
+// droppedFields lists the metadata the user set that the merged catalogue
+// does not have. Only the fields the user actually set are compared: a
+// field left out of the entry is not a change.
+func droppedFields(want, got Model) []string {
+	var out []string
+	str := func(name, a, b string) {
+		if a != "" && a != b {
+			out = append(out, name)
+		}
+	}
+	boolean := func(name string, a, b bool) {
+		if a && !b {
+			out = append(out, name)
+		}
+	}
+	number := func(name string, a, b int) {
+		if a != 0 && a != b {
+			out = append(out, name)
+		}
+	}
+	str("name", want.Name, got.Name)
+	str("task", want.Task, got.Task)
+	str("tier", want.Tier, got.Tier)
+	boolean("default", want.Default, got.Default)
+	str("family", want.Family, got.Family)
+	str("license", want.License, got.License)
+	str("homepage", want.Homepage, got.Homepage)
+	str("notes", want.Notes, got.Notes)
+	str("query_instruction", want.QueryInstruction, got.QueryInstruction)
+	str("rerank_format", want.RerankFormat, got.RerankFormat)
+	str("prefixes.query", want.Prefixes.Query, got.Prefixes.Query)
+	str("prefixes.passage", want.Prefixes.Passage, got.Prefixes.Passage)
+	str("specs.params", want.Specs.Params, got.Specs.Params)
+	number("specs.dims", want.Specs.Dims, got.Specs.Dims)
+	number("specs.default_dims", want.Specs.DefaultDims, got.Specs.DefaultDims)
+	number("specs.max_tokens", want.Specs.MaxTokens, got.Specs.MaxTokens)
+	str("specs.pooling", want.Specs.Pooling, got.Specs.Pooling)
+	str("specs.quant", want.Specs.Quant, got.Specs.Quant)
+	number("specs.ram_mb", want.Specs.RAMMB, got.Specs.RAMMB)
+	number("specs.disk_mb", want.Specs.DiskMB, got.Specs.DiskMB)
+	number("specs.decoder_layers", want.Specs.DecoderLayers, got.Specs.DecoderLayers)
+	number("specs.languages", want.Specs.Languages, got.Specs.Languages)
+	boolean("specs.translation", want.Specs.Translation, got.Specs.Translation)
+	boolean("specs.mrl", want.Specs.MRL, got.Specs.MRL)
+	return out
 }
