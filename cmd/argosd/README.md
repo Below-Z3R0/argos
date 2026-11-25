@@ -101,6 +101,7 @@ flags se corre.
 |---|---|
 | `internal/config` | `config.FilePath` y `config.Load`: el home, Qdrant y los recursos |
 | `internal/wiring` | `wiring.Open` y `wiring.App.Close`: el motor armado (catálogo, Qdrant y fábricas) y su cierre |
+| `internal/service` | `service.Engine`: el tipo del motor que se le pasa a la API |
 | `internal/api` | `api.New(engine).Handler()`: el servidor HTTP |
 | `internal/runtime` | `runtime.String`: la versión en el log de arranque |
 
@@ -145,8 +146,8 @@ argosd --addr 0.0.0.0:7712 --preload all
 
 ### Las fábricas se construyen en `internal/wiring`, no en el motor
 
-- **Por qué:** `internal/service` define las interfaces `Embedder` y
-  `Reranker` para no depender de ONNX. Quien arma el motor es
+- **Por qué:** `internal/service` define las interfaces `service.Embedder` y
+  `service.Reranker` para no depender de ONNX. Quien arma el motor es
   `internal/wiring`, que sí conoce `internal/embed` y `internal/rerank`.
 - **Alternativa descartada:** que el motor construyera los adaptadores.
 - **Costo:** ninguno observable: el daemon y el CLI arman el mismo motor, así

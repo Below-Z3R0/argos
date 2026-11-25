@@ -11,7 +11,7 @@
 | Binario | Qué es | Regla |
 |---|---|---|
 | `cmd/argosctl` | el CLI de administración: `db`, `models`, `index`, `search`, `doctor` | parsea flags, llama al dominio, imprime |
-| `cmd/argosd` | el servicio HTTP que mantiene los modelos cargados | arma el motor una vez y sirve |
+| `cmd/argosd` | el servicio HTTP que mantiene los modelos cargados | pide el motor armado y sirve |
 | `cmd/argos-mcp` | el servidor MCP para clientes LLM | traduce tools a CLI/daemon |
 
 Las tres son entradas: **ninguna importa a otra** y nadie las importa a ellas.
@@ -76,6 +76,11 @@ BUSCAR
 | `internal/resources` | qué hardware hay: RAM, GPU, disco |
 | `internal/runtime` | versión, métricas e init de ONNX (**instrumentación, no dominio**) |
 
+### Composition root
+| Paquete | Concepto |
+|---|---|
+| `internal/wiring` | arma lo que las entradas piden: el motor, el store y el almacén de modelos |
+
 ### MCP
 | Paquete | Concepto |
 |---|---|
@@ -93,7 +98,9 @@ BUSCAR
    `store/qdrant` las implementan.
 3. **`cmd/` no contiene reglas de negocio.** Parsea, llama e imprime.
 4. **`internal/runtime` lo importan todos y no importa a nadie**: es técnico y transversal.
-5. **Sin ciclos.** Si aparece uno, el límite está mal puesto.
+5. **`internal/wiring` es el composition root**: sólo `cmd/` lo importa, y él importa a los
+   dominios para conectarlos. No es un dominio: no define reglas, arma lo que las entradas piden.
+6. **Sin ciclos.** Si aparece uno, el límite está mal puesto.
 
 ## Duplicación conocida (2026-11-25)
 
@@ -102,19 +109,18 @@ Medida con ventanas de tokens sobre el código; el detalle está en
 
 | Qué | Dónde | Consecuencia |
 |---|---|---|
-| El motor se arma dos veces | `argosd/main.go` y `argosctl` (`localEngineSearch`) | 66 líneas gemelas que ya divergieron en un detalle |
-| Qdrant se abre en 9 lugares | 8 en `argosctl`, 1 en `argosd` | 9 copias del mismo `SplitHostPort` |
 | `embed` y `rerank` repiten el ciclo ONNX | `NewORT`/`New`, `runGroup`/`runBatch` | 52 y 133 ventanas compartidas |
 | `parse` repite el armado de secciones | `docx`, `html`, `markdown` | 126 ventanas |
 
-El destino de las dos primeras es un `internal/wiring` (composition root compartido). Las otras dos
-son las fases F2 y F5 del plan de refactors.
+Las otras dos son las fases F2 y F5 del plan de refactors.
 
-El catálogo ya no está en la lista: las dos entradas cargan el mismo con `registry.LoadEffective()`.
+El motor y el store ya no están en la lista: `internal/wiring` los arma una vez y las dos entradas
+los piden (`wiring.Open`, `wiring.OpenStore`, `wiring.OpenModels`).
+
+El catálogo tampoco: las dos entradas cargan el mismo con `registry.LoadEffective()`.
 
 ## Lo que falta
 
 - **Grafo cross-file**: `docs/graph/graphify-out/` no refleja el estado actual. Regenerar con
   `graphify extract . --out docs/graph/` antes de tocar código que cruce paquetes.
-- **`internal/wiring`**: no existe todavía. Hoy cada entrada arma sus dependencias.
 - **`internal/doctor`**: el diagnóstico del entorno vive en `cmd/argosctl`.
