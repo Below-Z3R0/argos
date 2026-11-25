@@ -56,10 +56,11 @@ SALIDAS
   last_hidden_state [1 512 1024] float32
 ```
 
-## De qué depende y con qué flags se corre
+## Cómo lo consume otro módulo
 
-Este paquete no es importable: es `package main`. Nadie lo consume, así que
-esta sección dice de qué depende y con qué se corre.
+Nadie lo importa: es la entrada. La sonda se corre desde la terminal, así que
+en vez de la firma de una API esta sección dice de qué depende y con qué se
+corre.
 
 ### Depende de
 
