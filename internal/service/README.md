@@ -1,19 +1,10 @@
 # `internal/service` — el motor de Argos
 
-> Paquete con **una sola responsabilidad**: mantener vivos los modelos pesados (embedder y
-> reranker) y orquestar una búsqueda híbrida sobre ellos. Es la pieza que faltaba entre el CLI y
-> los módulos `store`, `embed`, `rerank`, `chunk` y `sparse`.
+## Qué es y por qué existe
 
-- **Código:** `engine.go` (843 líneas), `trim_linux.go` (12), `trim_other.go` (5)
-- **Tests:** `engine_test.go` (387), `fuse_test.go` (50) + los de este ciclo
-- **Paquete:** `github.com/Below-Z3R0/argos/internal/service`
-- **Importa:** `config`, `db`, `registry`, `resources`, `runtime`, `sparse`
-- **No importa:** nada de `internal/` hacia atrás. Es una hoja del DAG: nadie de arriba depende
-  de él salvo `internal/api` y el daemon.
-
----
-
-## 1. Por qué existe
+Paquete con **una sola responsabilidad**: mantener vivos los modelos pesados (embedder y
+reranker) y orquestar una búsqueda híbrida sobre ellos. Es la pieza que faltaba entre el CLI y
+los módulos `store`, `embed`, `rerank`, `chunk` y `sparse`.
 
 El CLI carga el modelo en cada comando: correcto para administrar, pésimo para buscar. El motor
 resuelve eso con una sola regla:
@@ -31,11 +22,32 @@ e := service.New(cfg, catalog, store, service.Factories{
 })
 ```
 
----
+**Costo medido en esta máquina:** la primera carga tarda **≈ 14,7 s** y deja **≈ 1,66 GB** de
+memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda **0,00 s**
+(acierto de mapa). Ese es el motivo de existir del motor.
 
-## 2. La superficie pública
+## Qué NO hace
 
-### 2.1 Interfaces (el contrato de injected)
+- **No embebe por su cuenta.** `internal/embed` produce los vectores: acá sólo se le pide un
+  embedder ya cargado y se le pregunta por el vector de la query.
+- **No reranquea por su cuenta.** `internal/rerank` es el que puntúa los pasajes: acá se lo pide
+  y se aplica el reordenamiento.
+- **No habla con Qdrant.** `internal/store/qdrant` es el store: acá se le pide una búsqueda y se
+  recibe la lista de hits.
+- **No indexa.** Eso es `internal/ingest`: el motor no escribe puntos ni lee el vault.
+- **No persiste el estado de los modelos.** El estado vive en memoria, en el proceso: si el
+  daemon muere, los modelos se vuelven a cargar.
+- **No es el servidor HTTP.** `internal/api` traduce requests a llamadas del motor y devuelve
+  JSON; acá no hay ninguna ruta ni ningún handler.
+- **No implementa los adapters de sus puertos.** `Embedder`, `Store` y `Reranker` son interfaces
+  declaradas acá (`engine.go:44-62`); las implementaciones reales están en `internal/embed`,
+  `internal/store/qdrant` e `internal/rerank`.
+
+## Features
+
+### La superficie pública
+
+#### Interfaces (el contrato que el motor inyecta)
 
 | Interfaz | Método | Quién lo implementa en producción |
 |---|---|---|
@@ -46,7 +58,7 @@ e := service.New(cfg, catalog, store, service.Factories{
 `Provider()` es lo que el motor expone en `Status.provider`: `"CPU"`, `"CUDA"`, `"ROCM"`,
 `"OpenVINO"` o `"mixed"` cuando hay más de un embedder residente.
 
-### 2.2 Tipos de datos
+#### Tipos de datos
 
 | Tipo | Rol |
 |---|---|
@@ -60,9 +72,7 @@ e := service.New(cfg, catalog, store, service.Factories{
 `model` (filtro o `"all"`), `exclude_dbs`, `k`, `max_per_file`, `min_score`, `rerank`
 (`auto|on|off`), `mode` (`dense|hybrid`, vacío = config), `rerank_depth`, `filter`.
 
----
-
-## 3. `Target` y la clave del cache
+### `Target` y la clave del cache
 
 ```go
 type Target struct {
@@ -77,14 +87,17 @@ type Target struct {
 en dos pasos:
 
 - `Resolve("")` → el default de la config: `cfg.Defaults.Embedding`, `cfg.Index.Collection` y
-  `cfg.Index.Dims`; si `cfg.Index.Dims == 0` se usa `model.EffectiveDims()`.
+  `cfg.Index.Dims`; si `cfg.Index.Dims == 0` se usa `model.EffectiveDims()`. Si el modelo
+  default **no está en el catálogo**, el error sale con `ErrInvalidRequest`: es un pedido
+  inválido (400), no una indisponibilidad (503).
 - `Resolve(nombre)` → lee `internal/db`: la base registrada trae su `Collection`, `Model` y
-  `Dims` ya resueltos en el momento del indexado.
+  `Dims` ya resueltos en el momento del indexado. Si la base **no existe**, el error también
+  sale con `ErrInvalidRequest`, no con un 500.
 
-### 3.1 La clave: `embed:<modelo>/<dims>`
+#### La clave: `embed:<modelo>/<dims>`
 
 ```go
-key := fmt.Sprintf("embed:%s/%d", t.ModelID, t.Dims)   // engine.go:665
+key := fmt.Sprintf("embed:%s/%d", t.ModelID, t.Dims)   // engine.go:680
 ```
 
 El `map[string]Embedder` del motor se indexa por esa clave. **Los dims son parte de la
@@ -104,11 +117,9 @@ Consecuencias prácticas:
 Los rerankers usan la clave `rerank:<id>` en `states`, pero se indexan por `id` pelado en su
 propio mapa (`e.rerankers[id]`) — asimetría deliberada: un reranker no tiene dims.
 
----
+### Ciclo de vida del embedder
 
-## 4. Ciclo de vida del embedder
-
-`embedderFor(t Target)` (`engine.go:664`) es la única puerta de entrada:
+`embedderFor(t Target)` (`engine.go:679-746`) es la única puerta de entrada:
 
 ```
 embedderFor(target)
@@ -130,10 +141,6 @@ embedderFor(target)
   └─ unlock → métricas → devolver
 ```
 
-**Costo medido en esta máquina:** la primera carga tarda **≈ 14,7 s** y deja **≈ 1,66 GB** de
-memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda **0,00 s**
-(acierto de mapa). Ese es el motivo de existir del motor.
-
 Los puntos que importan:
 
 1. **El mutex de carga es por clave.** `loadLocks map[string]*sync.Mutex`. Dos modelos
@@ -151,19 +158,18 @@ Los puntos que importan:
 5. **Sin unload automático.** El motor no expulsa modelos por presión de memoria: los
    embedders vivos son los que se pidieron. `Unload` / `UnloadModel` son explícitos.
 
----
-
-## 5. `checkRAM`: el guard que dice "RAM insuficiente"
+### `checkRAM`: el guard que dice "RAM insuficiente"
 
 ```go
-const ramHeadroomMB = 256   // engine.go:34
+const ramHeadroomMB = 256   // engine.go:41
 
 func (e *Engine) checkRAM(m registry.Model) error {
     if m.Specs.RAMMB <= 0 { return nil }               // modelo sin coste declarado
     available := resources.UnknownRAMMB                 // -1 = "no pude medir"
     if e.ramAvailable != nil { available = e.ramAvailable() }  // inyectable en tests
     if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
-        return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB", ...)
+        return fmt.Errorf("%w: RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
+            ErrInsufficientRAM, m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
     }
     return nil
 }
@@ -175,41 +181,27 @@ Reglas:
 - El margen existe porque la sesión no es el único consumidor: hay arena de ONNX, el tensor de
   entrada, el `malloc` de Go y el proceso del daemon.
 - `RAMMB <= 0` → sin guard (el catálogo no declara coste para ese modelo).
-- `available <= 0` → **fail-open**: si no se puede leer la RAM del host, se carga igual.
+- `available >= 0` y el presupuesto no entra → **bloquea**, con el centinela
+  `ErrInsufficientRAM`. Un `available` de 0 significa "no queda ni un byte" y bloquea.
+- `available == -1` (`resources.UnknownRAMMB`) → **fail-open**: si no se puede leer la RAM del
+  host, se carga igual. Es una política explícita, no una ambigüedad: el valor desconocido y el
+  valor cero son números distintos.
 - `e.ramAvailable` es un `func() int` inyectable. En producción vale
   `resources.AvailableRAMMB`; en los tests se reemplaza por un closure.
 
-El error se envuelve en el centinela y sube así:
+El guard tiene su **propio centinela**, `ErrInsufficientRAM` (`engine.go:38`), que además
+satisface `errors.Is(err, ErrModelUnavailable)`: la capa HTTP sigue respondiendo 503 sin
+tener que saber del centinela nuevo, y un llamador que sí lo conoce puede distinguir "esta
+máquina no tiene RAM" de "el modelo no existe" o de "la sesión falló".
 
-```
-embedderFor → fmt.Errorf("%w: %v", ErrModelUnavailable, err)
-             → "model unavailable: RAM insuficiente para X: necesita 1856 MB + 256 MB de margen y hay 1200 MB"
-```
-
-### 5.1 Por qué "RAM insuficiente" es un mensaje engañoso
-
-`ErrModelUnavailable` → **503** en `internal/api`. El 503 dice "el servidor no puede con esto
-ahora, reintentá". Pero el mensaje "RAM insuficiente" en realidad significa **una de dos
-cosas**:
-
-1. La RAM no alcanza → el mensaje es correcto y el 503 es correcto.
-2. La RAM alcanzaba, pero **el catálogo declara un `ram_mb` que no corresponde al modelo que
-   se está usando** (o el host reporta menos `MemAvailable` del que el proceso ya tiene
-   committed) → el mensaje miente y el cliente recibe 503 por un problema de configuración.
-
-Como los dos casos comparten el mismo centinela, el cliente no puede distinguirlos. La
-separación correcta sería un centinela propio para el guard de RAM (ver `bugs.md`, BUG-18).
-
-### 5.2 El guard es por modelo, no global
+#### El guard es por modelo, no global
 
 Cada carga evalúa la RAM **en ese momento**, contra el total disponible. El motor **no lleva
 cuenta de lo que ya tiene cargado**: con dos modelos de 1,66 GB resident y `available = 1,8 GB`,
 el segundo carga porque `1,66 GB + 256 MB < 1,8 GB`… y el proceso termina con 3,3 GB de
-memoria anónima residente. Ver BUG-2 en `bugs.md`.
+memoria anónima residente. Ver BUG-3 en `bugs.md`.
 
----
-
-## 6. `Search`: el pipeline
+### `Search`: el pipeline
 
 ```
 Search(ctx, req)
@@ -218,14 +210,14 @@ Search(ctx, req)
   ├─ defaults: K=20, MaxPerFile=2, Rerank="auto"
   ├─ mode: "" → cfg.Search.Hybrid ? "hybrid" : "dense"; inválido → ErrInvalidRequest
   ├─ pool := K * 3                       ← candidatos por base
-  ├─ targets(req)                        ← §7
+  ├─ targets(req)                        ← resolución del selector
   ├─ sv := sparse.Encode(query)          ← índices/valores BM25
   ├─ por cada target:
   │    ├─ emb := embedderFor(target)      ← carga perezosa
   │    ├─ vec := cache[modelo/dims] ?? emb.EmbedQuery(query)   ← 1 embed por modelo+dims
   │    └─ store.Search | store.SearchHybrid  → ErrStoreUnavailable si falla
-  ├─ results := fuseHits(targets, ranked) ← §8
-  ├─ rerank (si Rerank != "off")         ← §9
+  ├─ results := fuseHits(targets, ranked) ← fusión RRF
+  ├─ rerank (si Rerank != "off")         ← reordenamiento
   ├─ filtro: MinScore, MaxPerFile, corte en K
   └─ SearchResponse{Query, Mode, ElapsedMS, Hits, Warnings, DB, Collection, Model}
 ```
@@ -238,22 +230,20 @@ Detalles que no son evidentes en la lectura:
 - **`pool = K * 3`** = sobremuestreo para que el rerank y el `max_per_file` tengan material.
 - **`MaxPerFile` agrupa por `DB + "|" + Path`** → 2 chunks por archivo por base.
 - **`MinScore` se compara contra el score fusionado**, que es una escala RRF (≈ 0,016), no una
-  similitud. Ver BUG-3.
+  similitud. Ver BUG-2.
 - **`Warnings`** es el canal de degradación suave: si el reranker no está disponible y el
   modo es `auto`, la búsqueda **igual devuelve resultados** y lo dice en `warnings`.
 - **`ElapsedMS`** se mide desde la entrada de `Search`, incluye la carga del modelo. En la
   primera query tras un arranque son ~14 s; después, milisegundos.
 
----
-
-## 7. Resolución de targets: `Resolve` y `targets`
+### Resolución de targets: `Resolve` y `targets`
 
 `Resolve(name)`:
 
 - `name == ""` → default de la config. `Target{Name:"default", Collection: cfg.Index.Collection,
   ModelID: cfg.Defaults.Embedding, Dims: cfg.Index.Dims || model.EffectiveDims()}`.
-- `name != ""` → busca la base en `internal/db`. Si no existe, el error se propaga **sin
-  centinela** (ver BUG-6).
+- `name != ""` → busca la base en `internal/db`. Si no existe, el error sale con
+  `ErrInvalidRequest` (400 en el API), no con un 500.
 
 `targets(req)` implementa el selector:
 
@@ -269,14 +259,13 @@ Detalles que no son evidentes en la lectura:
 Si el selector no matchea nada → `ErrInvalidRequest` ("ningún target coincide"). Si no hay
 ninguna base registrada → error plano "no hay bases registradas".
 
----
-
-## 8. Fusión RRF
+### Fusión RRF
 
 ```go
 func fuseHits(targets []Target, ranked [][]runtime.Hit) []Hit {
     ...
-    contribution := 1.0 / float64(60+rank+1)   // engine.go:391
+    key := h.DB + "|" + h.Path + "|" + fmt.Sprint(h.ChunkIndex)   // engine.go:405
+    contribution := 1.0 / float64(60+rank+1)                        // engine.go:406
     ...
 }
 ```
@@ -291,20 +280,18 @@ score(chunk) = Σ_listas 1 / (60 + rank_lista)
   rank 2 y hace que un chunk que aparece en dos listas valga más que una coincidencia aislada.
 - `rank` es 0-based dentro de cada lista, así que `1/(60+rank+1)` = `1/(60+rank₁)` con rank
   1-based. La primera posición aporta `1/61 ≈ 0,01639`.
-- La clave de fusión es `DB + "|" + Path + "|" + ChunkIndex` (`engine.go:390`).
+- La clave de fusión es `DB + "|" + Path + "|" + ChunkIndex`.
 
 **Detalle importante:** el `DB` forma parte de la clave, así que el mismo chunk en **dos bases
 distintas son dos resultados**, no uno con doble score. La acumulación de contribuciones
 (= "la coincidencia entre índices independientes es una señal más fuerte") solo puede ocurrir
 dentro de una misma base. El comentario de `fuseHits` describe la intención; el código hace
-otra cosa. Ver BUG-4 en `bugs.md`.
+otra cosa. Ver BUG-1 en `bugs.md`.
 
 Además, la fusión **reemplaza** el score original del vector por el score RRF (`h.Score =
-merged[k].score`), incluso en modo `dense` de una sola base. Ver BUG-3.
+merged[k].score`), incluso en modo `dense` de una sola base. Ver BUG-2.
 
----
-
-## 9. Rerank
+### Rerank
 
 - `Rerank: "off"` → no se carga ni se llama al reranker.
 - `Rerank: "on"` → si no hay reranker, **error** `ErrModelUnavailable` → **503**.
@@ -318,44 +305,42 @@ reordena si `len(scores) == depth` (si no, se deja el orden de fusión, sin warn
 El reranker se cachea por `id` en `e.rerankers`; la carga pasa por el mismo
 `loadLockFor("rerank:"+id)` que los embedders.
 
----
-
-## 10. Errores centinela y su mapeo HTTP
+### Errores centinela y su mapeo HTTP
 
 ```go
 var (
-    ErrInvalidRequest   = errors.New("invalid request")    // engine.go:29
-    ErrModelUnavailable = errors.New("model unavailable")  // engine.go:30
-    ErrStoreUnavailable = errors.New("store unavailable")  // engine.go:31
+    ErrInvalidRequest   = errors.New("invalid request")     // engine.go:30
+    ErrModelUnavailable = errors.New("model unavailable")   // engine.go:31
+    ErrStoreUnavailable = errors.New("store unavailable")   // engine.go:32
+    ErrInsufficientRAM  = errors.New("insufficient ram")    // engine.go:38
 )
 ```
 
-`internal/api/server.go:70-81` los mapea:
+`internal/api/server.go` mapea:
 
 | Centinela | HTTP | Significado para el cliente |
 |---|---|---|
-| `ErrInvalidRequest` | **400 Bad Request** | el request está mal (modo inválido, selector vacío) |
+| `ErrInvalidRequest` | **400 Bad Request** | el request está mal (modo inválido, selector vacío, base o modelo inexistente) |
 | `ErrModelUnavailable` | **503 Service Unavailable** | el modelo no se pudo cargar: RAM, catálogo, ONNX |
 | `ErrStoreUnavailable` | **502 Bad Gateway** | Qdrant no respondió o falló |
-| `context.Canceled` / `DeadlineExceeded` | **504 Gateway Timeout** | el cliente cortó o venció el timeout de 2 min |
+| `context.Canceled` / `context.DeadlineExceeded` | **504 Gateway Timeout** | el cliente cortó o venció el timeout de 2 min |
 | cualquier otro | **500** | bug |
 
 **Este mapeo es el contrato con el cliente.** Reglas que hay que respetar al tocar el motor:
 
-1. Todo error que el cliente pueda provocar (selector inválido, modo inválido) debe ser
-   `ErrInvalidRequest` → 400. Un 500 por un typo del cliente es un bug.
+1. Todo error que el cliente pueda provocar (selector inválido, modo inválido, base que no
+   existe, modelo que no está en el catálogo) debe ser `ErrInvalidRequest` → 400. Un 500 por
+   un typo del cliente es un bug.
 2. Un fallo de Qdrant → **502**, nunca 500: el problema es del backend, no de Argos.
 3. Un fallo al cargar un modelo → **503**: es transitorio por definición (el daemon puede
    reintentar, o el operador puede bajar la carga).
 4. **El mensaje viaja con el status.** `http.Error(w, err.Error(), status)`: el texto que ve el
    usuario es el del error del motor. Por eso "RAM insuficiente" aparece en el `body` de un 503.
-5. El envoltorio es `fmt.Errorf("%w: %v", centinela, causa)`: `errors.Is` funciona (el API lo
-   usa), pero **el mensaje original se pierde como causa encadenada** (`%v`, no `%w`) — no se
-   puede hacer `errors.Is(err, causaOriginal)` desde afuera.
+5. El envoltorio de la carga es `fmt.Errorf("%w: %w", ErrModelUnavailable, err)`: `errors.Is`
+   funciona para los dos centinelas (el original y el de arriba), así que el mensaje original
+   **sí** queda en la cadena de causas.
 
----
-
-## 11. Descarga y ciclo de vida de las sesiones
+### Descarga y ciclo de vida de las sesiones
 
 | API | Efecto |
 |---|---|
@@ -371,7 +356,7 @@ var (
 `Unload` y `UnloadModel` cierran la sesión **si el embedder implementa `Close() error`** (type
 assertion opcional) y luego llaman a `trimHeap()`.
 
-### 11.1 `trimHeap`: devolver memoria al SO
+#### `trimHeap`: devolver memoria al SO
 
 ```go
 //go:build linux && cgo
@@ -384,7 +369,7 @@ retiene). El stub `trim_other.go` (`!linux || !cgo`) es un no-op: en macOS/Windo
 `CGO_ENABLED=0` la llamada simplemente no existe y el RSS queda alto hasta que el proceso
 termine. Es una limitación, no un bug.
 
-### 11.2 `Status`
+#### `Status`
 
 ```json
 {
@@ -403,9 +388,7 @@ termine. Es una limitación, no un bug.
 - `ready` = `store.Health(ctx) == nil` (Qdrant responde).
 - El health check corre **después** de liberar `e.mu`: un Qdrant lento no bloquea una carga.
 
----
-
-## 12. Métricas
+### Métricas
 
 | Métrica | Tipo | Etiquetas |
 |---|---|---|
@@ -418,33 +401,186 @@ termine. Es una limitación, no un bug.
 | `argos_models_loaded` | gauge | `kind=embed\|rerank` |
 | `argos_model_unload_total` | contador | `model` |
 
----
+## Cómo lo consume otro módulo
 
-## 13. Decisiones y alternativas descartadas
+```go
+// Crea un motor.
+func New(cfg config.Config, catalog *registry.Catalog, store Store, fact Factories) *Engine
 
-| Decisión | Alternativa descartada | Por qué |
-|---|---|---|
-| Un embedder por `(modelo, dims)` en memoria | Un embedder global, redimensionado en caliente | La forma del tensor de salida está fijada al crear la sesión; redimensionar requiere recrear la sesión (14,7 s) |
-| Caché de embedder **dentro** del proceso del daemon | Cachear vectores en disco | Un índice de Qdrant con 100 k chunks no cabe en disco como cache; el modelo es lo caro |
-| Mutex de carga **por clave** | Un mutex global de carga | Con varios modelos, el global serializa 14,7 s × N |
-| RRF con `k = 60` | Sumar scores normalizados | Los scores de distintos índices no son comparables; el rank sí lo es |
-| `MaxPerFile` sobre `DB + Path` | Sobre el path global | El mismo archivo en dos bases son dos documentos distintos |
-| `ErrModelUnavailable` / `ErrStoreUnavailable` | Errores tipados por causa | El API solo necesita 503 vs 502; más granularidad se traduce en más switch |
-| `trimHeap()` con `malloc_trim` | `debug.FreeOSMemory()` | `FreeOSMemory` devuelve **toda** la heap al SO y es caro; `malloc_trim` devuelve solo lo que glibc ya tiene libre |
-| `e.use` (RWMutex) separado de `e.mu` | Un solo mutex | El lock de carga no debe bloquear a `Status`; `Status` debe poder reportar `"loading"` |
+// Resuelve un nombre de base (o "" para el default de la config) a su target.
+func (e *Engine) Resolve(name string) (Target, error)
 
----
+// Corre una búsqueda.
+func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse, error)
 
-## 14. Límites conocidos
+// Foto del motor.
+func (e *Engine) Status(ctx context.Context) Status
 
-1. **Sin override del guard de RAM.** `ramAvailable` no es exportado ni configurable: solo
-   ajustable desde dentro del paquete (tests). No hay env var ni campo de config. (BUG-16)
-2. **Guard por modelo, no global** (BUG-3).
-3. **El guard comparte centinela con el resto de los fallos de carga** (BUG-18).
-4. **`Load`/`LoadModel` toman `e.use.Lock()`**: una carga de 14,7 s **bloquea todas las
-   búsquedas** (toman `RLock`) durante ese tiempo. (BUG-4)
-5. **El score devuelto es RRF, no similitud** (BUG-2): `min_score` no es usable tal cual.
-6. **`Resolve` de una base inexistente devuelve un error sin centinela** → 500 en vez de 400
-   (BUG-5).
-7. **La fusión no cruza bases** (BUG-1).
-8. **Sin eviction**: los embedders cargados quedan vivos hasta que alguien llame a `Unload`.
+// Precarga modelos.
+func (e *Engine) Load(ctx context.Context, kind string) error
+func (e *Engine) LoadModel(ctx context.Context, id string) error
+
+// Cierra sesiones.
+func (e *Engine) Unload(kind string)
+func (e *Engine) UnloadModel(id string) error
+
+// Estado y cierre.
+func (e *Engine) Ready(ctx context.Context) error
+func (e *Engine) Metrics() string
+func (e *Engine) Close()
+```
+
+- **Qué recibe y qué devuelve.** `Search` devuelve una `SearchResponse` con los hits, el modo
+  usado, el tiempo transcurrido y los warnings de degradación. `Status` devuelve una struct,
+  no un `(v, error)`: si el motor está caído, el status sale igual con lo que se haya podido
+  leer.
+- **Qué errores puede devolver y cuándo.** `Search` devuelve `ErrInvalidRequest` por un modo
+  inválido, un selector que no matchea nada o una base que no existe; `ErrModelUnavailable`
+  cuando el modelo no se pudo cargar; `ErrStoreUnavailable` cuando Qdrant falló.
+  `LoadModel` y `UnloadModel` devuelven `ErrInvalidRequest` si el id no está en el catálogo o
+  no es embedder ni reranker.
+- **Si tiene estado propio (DB, archivo, cache) y dónde vive.** Sí: en memoria, en el proceso.
+  Los mapas de embedders, rerankers y estados, más los mutex de carga por clave. No toca el
+  disco. El estado persistente de los modelos es el catálogo de `internal/registry` y la config;
+  el vector del vault es del store.
+
+Quién lo consume hoy:
+
+| Consumidor | Qué usa |
+|---|---|
+| `internal/api` | La superficie completa: `Search`, `Status`, `Metrics`, `Ready`, `Load`, `LoadModel`, `Unload`, `UnloadModel`. Es el que traduce los errores del motor a códigos HTTP |
+| `cmd/argosd` | El motor en el daemon: el servidor HTTP y el ciclo de vida de los modelos |
+| `cmd/argosctl` | `Search` para el comando de búsqueda y `Status`/`Ready` para el de estado |
+
+El contrato con la capa HTTP es la struct de entrada y la de salida; el contrato con el store
+es la lista de hits con el payload del chunk.
+
+## Archivos
+
+Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee.
+
+| Archivo | Líneas | Qué hace | Expone | Depende de |
+|---|---|---|---|---|
+| `engine.go` | 878 | El motor: mantiene los modelos pesados vivos, resuelve el selector de bases, arma la búsqueda híbrida, fusiona los resultados, reranquea, expone el estado y las métricas | `Embedder`, `Store`, `Reranker`, `Factories`, `SearchRequest`, `Hit`, `SearchResponse`, `Target`, `Engine`, `ModelStatus`, `Status`, `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrInsufficientRAM`, `New`, `Resolve`, `Search`, `Status`, `Load`, `LoadModel`, `Unload`, `UnloadModel`, `Metrics`, `Ready`, `Close` | `internal/config`, `internal/db`, `internal/registry`, `internal/resources`, `internal/runtime`, `internal/sparse` |
+| `trim_linux.go` | 12 | Devuelve las arenas libres de glibc al kernel con `malloc_trim`, para que descargar un modelo baje el RSS | — (privado: `trimHeap`) | — (solo cgo) |
+| `trim_other.go` | 5 | El stub de `trimHeap` para los sistemas sin cgo o sin Linux: no hace nada | — (privado: `trimHeap`) | — (sin dependencias) |
+
+### Bloques de `engine.go`
+
+| Bloque | Qué resuelve |
+|---|---|
+| `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrInsufficientRAM`, `ramHeadroomMB` | Los centinelas que el API traduce a 400/503/502 y el margen de RAM del guard |
+| `Embedder`, `Store`, `Reranker` | Los tres puertos del motor: qué necesita del modelo, del store y del reranker |
+| `Factories` | Las dos funciones que construyen los objetos pesados: los tests inyectan dobles, `main` inyecta ONNX |
+| `SearchRequest`, `Hit`, `SearchResponse` | El contrato de datos con la capa HTTP |
+| `Target`, `Engine`, `ModelStatus` | La base resuelta, el motor con sus mapas y mutex, y el ciclo de vida de un modelo |
+| `New` | El ensamblado: mapas vacíos, mutex de carga, registro de métricas y el lector de RAM del host |
+| `Resolve` | El nombre de base (o "") al target: default de la config o la base registrada en `internal/db` |
+| `targets` | El selector: una base, una lista, todas, por modelo, menos las excluidas |
+| `Search` | El pipeline completo: defaults, modo, embed cacheado por modelo, búsqueda, fusión, rerank y filtros |
+| `fuseHits` | La fusión por rank inverso entre las listas de cada base |
+| `Status` | La foto del motor: qué está cargado, con qué proveedor y en qué estado |
+| `Load`, `LoadModel`, `dimsForModel`, `UnloadModel`, `Unload` | El ciclo de vida: precargar por tipo o por id, y cerrar sesiones |
+| `Metrics`, `Ready`, `Close` | La exposición de métricas, el probe del store y el cierre de todo |
+| `defaultDims`, `embedderFor`, `rerankerFor`, `rerankerForID`, `loadLockFor`, `checkRAM` | La carga perezosa: la clave del cache, el mutex por clave, el guard de RAM y la fábrica |
+| `toHits`, `str`, `num` | La traducción del hit del store al hit de la respuesta, tolerante a un payload inesperado |
+
+## Decisiones
+
+### Un embedder por `(modelo, dims)` en memoria
+
+- **Por qué:** el CLI carga el modelo en cada comando. El motor lo carga una vez y lo reusa: la
+  primera búsqueda paga ~14,7 s, las siguientes pagan milisegundos.
+- **Alternativa descartada:** un embedder global, redimensionado en caliente. Se descartó porque
+  la forma del tensor de salida está fijada al crear la sesión; redimensionar requiere recrear
+  la sesión (14,7 s).
+- **Costo:** cambiar los dims es cambiar de sesión: el motor puede tener dos sessions del mismo
+  modelo vivas a la vez, y cada una paga su RAM.
+
+### El mutex de carga es por clave, no global
+
+- **Por qué:** con varios modelos, un mutex global serializa 14,7 s × N.
+- **Alternativa descartada:** un único mutex de carga. Se descartó por lo anterior.
+- **Costo:** un `map[string]*sync.Mutex` que crece con los modelos vistos, y la doble
+  comprobación bajo el lock para que el segundo que llega no cargue dos veces.
+
+### La carga cara no ocurre bajo el lock de los mapas
+
+- **Por qué:** `e.mu` protege los mapas; la sesión ONNX se construye fuera. Así `Status` puede
+  reportar `"loading"` mientras el modelo carga, sin bloquearse.
+- **Alternativa descartada:** construir la sesión bajo `e.mu`. Se descartó porque congelaba el
+  estado del motor durante 14,7 s.
+- **Costo:** el estado "loading" es observable: hay una ventana en la que el modelo todavía no
+  está listo y `Status` lo dice.
+
+### La carga de un modelo falla con 400 si no está en el catálogo
+
+- **Por qué:** un id que no existe no se va a cargar nunca. Reintentar no cambia nada: es un
+  pedido inválido, no una indisponibilidad.
+- **Alternativa descartada:** devolver 503 como cualquier otro fallo de carga. Se descartó porque
+  un cliente con backoff exponencial reintentaba un id inválido para siempre.
+- **Costo:** el motor tiene que distinguir el error del catálogo del error de la sesión
+  (mirando `registry.ErrNotFound`) antes de envolverlo.
+
+### El guard de RAM tiene su propio centinela
+
+- **Por qué:** "no hay RAM" es un diagnóstico de la máquina, no del modelo. Un cliente que lo
+  recibe como 503 genérico no puede saber que la solución es bajar la carga.
+- **Alternativa descartada:** envolver todo con el mismo centinela de indisponibilidad. Se
+  descartó porque perdía la causa.
+- **Costo:** un centinela más en la API pública del motor. Como también satisface
+  `errors.Is(err, ErrModelUnavailable)`, la capa HTTP no necesitó cambiar para seguir
+  respondiendo 503.
+
+### La RAM desconocida y la RAM agotada son números distintos
+
+- **Por qué:** antes `0` significaba las dos cosas —"no pude leer" y "no queda ni un byte"— y el
+  guard resolvía la ambigüedad en la dirección que dejaba pasar la carga: un cgroup agotado no
+  bloqueaba.
+- **Alternativa descartada:** tratar cualquier valor no positivo como "desconocido". Se descartó
+  porque dejaba pasar exactamente el caso que el guard debía bloquear.
+- **Costo:** el `-1` sigue siendo fail-open: si la medición falla, la carga pasa sin aviso. Un
+  host con `/proc/meminfo` ilegible queda sin protección de memoria.
+
+### El guard es por modelo, no un presupuesto global
+
+- **Por qué:** cada carga evalúa contra el total disponible, sin descontar lo que ya está
+  cargado.
+- **Alternativa descartada:** llevar la cuenta de los modelos residentes y exigir que el total
+  entre. Se descartó por la complejidad de mantener esa cuenta en paralelo con las descargas.
+- **Costo:** el proceso puede terminar con más RAM ocupada de la que el host tiene. Ver BUG-3.
+
+### RRF con `k = 60`
+
+- **Por qué:** los scores de distintos índices no son comparables; el rank sí. La constante `60`
+  es la de Cormack et al. (2009) y suaviza la diferencia entre el primero y el segundo.
+- **Alternativa descartada:** sumar scores normalizados. Se descartó porque las escalas de
+  dense y sparse no están en la misma unidad.
+- **Costo:** el score devuelto es un valor de RRF (máximo ≈ 0,0164), no una similitud. Un
+  `min_score` con sentido de similitud vacía la respuesta (BUG-2).
+
+### `MaxPerFile` agrupa por base y ruta
+
+- **Por qué:** el mismo archivo en dos bases son dos documentos distintos, con embedding
+  distinto.
+- **Alternativa descartada:** agrupar por la ruta global. Se descartó porque el mismo archivo
+  en dos bases es un documento distinto y puede aparecer dos veces.
+- **Costo:** un archivo presente en tres bases cuenta tres veces para el tope.
+
+### `e.use` (RWMutex) separado de `e.mu`
+
+- **Por qué:** el lock de carga no debe bloquear a `Status`, y `Status` debe poder reportar
+  `"loading"`.
+- **Alternativa descartada:** un solo mutex. Se descartó porque `Status` dejaría de responder
+  durante la carga.
+- **Costo:** dos locks con dos propósitos distintos. `Load` y `LoadModel` toman `e.use` en
+  escritura y bloquean **todas** las búsquedas durante los ~14,7 s de la carga (BUG-4).
+
+### `trimHeap()` con `malloc_trim`
+
+- **Por qué:** sin esto, descargar un modelo deja el RSS alto aunque la memoria sea reutilizable
+  por el proceso: el allocator de glibc la retiene.
+- **Alternativa descartada:** `debug.FreeOSMemory()`. Se descartó porque devuelve **toda** la
+  heap al SO y es caro; `malloc_trim` devuelve solo lo que glibc ya tiene libre.
+- **Costo:** sólo funciona en Linux con cgo. En macOS/Windows o con `CGO_ENABLED=0` el stub no
+  hace nada y el RSS queda alto hasta que el proceso termine.
