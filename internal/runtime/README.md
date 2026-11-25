@@ -17,6 +17,12 @@ Lo que no hace es dominio de negocio: acá no hay reglas del vault, ni
 embeddings, ni consultas. Quien tiene un negocio, lo tiene en su paquete, y
 este lo sirve.
 
+Instalación: no se instala — es código del propio repo; el módulo de build (el
+Makefile de la raíz y docker/app.Dockerfile) inyecta `Version`, `Commit` y `Date`
+por `-ldflags`, y si el path del paquete cambia hay que actualizar los `-ldflags`
+en los tres lugares o `argosctl version` vuelve a decir
+`dev (commit none, built unknown)`.
+
 ## Qué NO hace
 
 - No indexa, no busca y no persiste nada. `internal/ingest` y `internal/service` son los que lo usan.
@@ -251,10 +257,3 @@ Los que lo usan hoy:
   nombre no habría dicho nada del dominio.
 - **Costo:** el store reexporta con alias, así que su API pública no cambia, pero hay un tipo
   definido en un paquete y aliasado en otro.
-
-## Instalación y actualización
-
-No se instala: es código del propio repo. El módulo de build (el Makefile de la raíz y
-docker/app.Dockerfile) inyecta `Version`, `Commit` y `Date` por `-ldflags`. Si el path del
-paquete cambia, hay que actualizar los `-ldflags` en los tres lugares, o `argosctl version`
-vuelve a decir `dev (commit none, built unknown)`.
