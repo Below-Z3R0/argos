@@ -64,8 +64,14 @@ func Open(path string) (*Manifest, error) {
 	db, err := bolt.Open(path, 0o644, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		// bbolt devuelve "timeout" pelado: un manifiesto abierto en otro proceso
-		// es la causa habitual y el mensaje tiene que decirlo.
-		return nil, fmt.Errorf("manifest: open %s: %w (otro proceso puede tenerlo abierto)", path, err)
+		// es la causa habitual y el mensaje tiene que decirlo. Ese sufijo solo
+		// va con el error del lock: en cualquier otro fallo (el archivo no es
+		// una base, no hay permiso) culpar a otro proceso manda al operador a
+		// buscar un proceso fantasma (BUG-11).
+		if errors.Is(err, bolt.ErrTimeout) {
+			return nil, fmt.Errorf("manifest: open %s: %w (otro proceso puede tenerlo abierto)", path, err)
+		}
+		return nil, fmt.Errorf("manifest: open %s: %w", path, err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
 		_, e := tx.CreateBucketIfNotExists(bucket)

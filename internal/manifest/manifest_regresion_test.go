@@ -336,11 +336,14 @@ func TestGetReturnsTheRelOfTheKeyNotTheValue(t *testing.T) {
 	}
 }
 
-// BUG-12: el mensaje de Open culpa a "otro proceso" en TODOS los fallos,
-// incluso cuando el archivo no es una base valida.
+// BUG-11: el mensaje de Open culpara a "otro proceso" en TODOS los fallos,
+// incluso cuando el archivo no es una base valida. El mensaje decia dos
+// cosas y las dos eran falsas: el archivo no lo tiene nadie abierto, esta
+// danado, y el sufijo mandaba al operador a buscar un proceso fantasma.
 //
-// Este test documenta el comportamiento ACTUAL.
-func TestOpenBlamesAnotherProcessOnEveryError(t *testing.T) {
+// Este test documentaba el bug. Ahora la asercion esta invertida: el sufijo
+// del lock aparece SOLO cuando el error es el del lock (bolt.ErrTimeout).
+func TestOpenDoesNotBlameAnotherProcessWhenTheFileIsNotADatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "manifest.db")
 	if err := os.WriteFile(path, []byte("esto no es una base"), 0o644); err != nil {
 		t.Fatal(err)
@@ -352,7 +355,7 @@ func TestOpenBlamesAnotherProcessOnEveryError(t *testing.T) {
 	if !strings.Contains(err.Error(), "invalid database") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "otro proceso") {
-		t.Fatalf("documenta el bug: the message blames another process on a corrupt file: %v", err)
+	if strings.Contains(err.Error(), "otro proceso") {
+		t.Fatalf("a file that is not a database is not held by another process: %v", err)
 	}
 }
