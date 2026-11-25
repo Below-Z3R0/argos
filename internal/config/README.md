@@ -255,6 +255,8 @@ y se valida, pero **nadie lo lee**: es configuración muerta (ver `bugs.md`, BUG
 consumidor usa `Mode` para decidir el dispositivo de ejecución — para eso están `devices.embed` y
 `devices.rerank`. `mode` y `devices` se solapan y sólo uno manda.
 
+Ver también: `bugs.md` — los defectos verificados de este módulo y su estado final; `tests.md` — qué cubre cada test y qué falta.
+
 ## Qué NO hace
 
 - **No sabe qué modelos existen.** Eso es `internal/registry`: el catálogo es la fuente de verdad
@@ -451,8 +453,3 @@ No son filas de código de producción, pero son parte del paquete:
 - **Alternativa descartada:** `Home() (string, error)`.
 - **Costo:** los callers tienen que chequear la string vacía. `FilePath()` sí devuelve error, y es
   el punto donde el problema se vuelve irrecuperable.
-
-## Documentos relacionados
-
-- `bugs.md` — los defectos verificados de este módulo y su estado final.
-- `tests.md` — qué cubre cada test y qué falta.
