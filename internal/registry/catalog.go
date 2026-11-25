@@ -10,11 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/Below-Z3R0/argos/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -304,14 +302,4 @@ func StoreDir(task string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown task %q", task)
 	}
-}
-
-// UserCatalogPath is the optional override file. It sits next to the config,
-// inside the state root.
-func UserCatalogPath() (string, error) {
-	home := config.Home()
-	if home == "" {
-		return "", errors.New("cannot resolve the home directory")
-	}
-	return filepath.Join(home, "models.yaml"), nil
 }
