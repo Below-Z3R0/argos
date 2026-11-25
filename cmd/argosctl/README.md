@@ -59,7 +59,7 @@ error del handler. Un alias (`-v`, `--version`) es una entrada más del mapa.
 | `service` | estado y carga/descarga de modelos en `argosd` | — |
 | `snapshot` | `create`, `list`, `delete`, `restore` | `--db` |
 | `eval` | recall@k y MRR contra un set de consultas | `--db`, `--k`, `--file`, `--rerank`, `--mode` |
-| `doctor` | verifica config, home, vault, modelos, Qdrant, runtime, GPU y Docker | — |
+| `doctor` | pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | — |
 | `completion` | script de autocompletado | `bash`, `zsh`, `fish` |
 | `version` | versión del binario | — |
 
@@ -106,10 +106,12 @@ vuelva al default del código y no se materialicen los demás.
 
 ### Diagnóstico
 
-`cmdDoctor` recorre config, home (escribiendo un temporal), vault, catálogo,
-modelos por defecto, Qdrant (dims de la colección contra la config), layout
-(opcional), providers de ONNX, GPU y Docker. Falla con código 1 si algo
-obligatorio falta; lo opcional se informa pero no rompe.
+`cmdDoctor` pide el informe a `internal/doctor` y lo imprime: cada chequeo
+sale con su símbolo (`✓`, `✗`, `·`) y el comando devuelve
+`doctor encontró problemas` si algún chequeo obligatorio falló. Las sondas
+(config, home, vault, catálogo, modelos por defecto, Qdrant con los dims
+contra la config, layout opcional, providers de ONNX, GPU y Docker) viven en
+el paquete: el CLI sólo formatea. Lo opcional se informa pero no rompe.
 
 ## Cómo lo consume otro módulo
 
@@ -133,7 +135,7 @@ se corre.
 | `internal/embed` | embedder ONNX (`embed.NewORT`, `embed.ORTOptions`) |
 | `internal/service` | motor de búsqueda (`service.SearchRequest`) |
 | `internal/wiring` | el motor armado y el store: `wiring.Open`, `wiring.OpenStore`, `wiring.OpenModels` |
-| `internal/resources` | detección de GPU (`resources.Detect`) |
+| `internal/doctor` | el diagnóstico del entorno (`doctor.Run`): config, rutas, modelos, Qdrant, GPU |
 | `internal/runtime` | versión del binario (`runtime.String`) |
 | `tokenizers`, `uuid`, `yaml.v3` | tokenización, UUID de chunk y config |
 
@@ -160,7 +162,7 @@ inexistente, modelo no instalado, store caído).
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `main.go` | 187 | El arranque: el despacho por tabla (`commands`), versión, ayuda, carga de config y los helpers genéricos (`truncate`, `orNone`, `splitList`…) | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry`, `internal/runtime` |
+| `main.go` | 171 | El arranque: el despacho por tabla (`commands`), versión, ayuda, carga de config y los helpers genéricos (`truncate`, `orNone`, `splitList`…) | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry`, `internal/runtime` |
 | `cmd_db.go` | 480 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
 | `cmd_models.go` | 345 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
 | `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
@@ -168,7 +170,7 @@ inexistente, modelo no instalado, store caído).
 | `cmd_index.go` | 376 | La familia `index`: recorrer el vault, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_index_probe.go` | 149 | Las sondas del indexado: dims efectivos, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_search.go` | 246 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
-| `cmd_doctor.go` | 185 | El diagnóstico: config, home, vault, catálogo, modelos, Qdrant, runtime, GPU y Docker | El subcomando `doctor`; nada importable (`package main`) | `internal/embed`, `internal/registry`, `internal/resources`, `internal/wiring` |
+| `cmd_doctor.go` | 45 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
 | `cmd_misc.go` | 418 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
 
 ### Archivos de prueba
