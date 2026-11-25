@@ -7,18 +7,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/Below-Z3R0/argos/internal/config"
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
-	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 	"gopkg.in/yaml.v3"
 )
 
@@ -205,15 +203,7 @@ func cmdSnapshot(args []string) error {
 		}
 		collection = meta.Collection
 	}
-	host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL)
-	if err != nil {
-		return err
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return err
-	}
-	st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
+	st, err := wiring.OpenStore(cfg)
 	if err != nil {
 		return err
 	}

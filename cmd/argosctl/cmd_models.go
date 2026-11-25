@@ -12,6 +12,7 @@ import (
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
 	"github.com/Below-Z3R0/argos/internal/models"
 	"github.com/Below-Z3R0/argos/internal/registry"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 )
 
 func taskOrAll(v string) (string, error) {
@@ -58,7 +59,7 @@ func newStore() (*models.Store, config.Config, error) {
 	if err != nil {
 		return nil, config.Config{}, err
 	}
-	return models.New(filepath.Join(cfg.Paths.Home, "models")), cfg, nil
+	return wiring.OpenModels(cfg), cfg, nil
 }
 
 func modelsList(args []string) error {

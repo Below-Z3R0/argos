@@ -4,11 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -19,11 +17,10 @@ import (
 	"github.com/Below-Z3R0/argos/internal/embed"
 	"github.com/Below-Z3R0/argos/internal/ingest"
 	"github.com/Below-Z3R0/argos/internal/manifest"
-	"github.com/Below-Z3R0/argos/internal/models"
 	"github.com/Below-Z3R0/argos/internal/parse"
 	"github.com/Below-Z3R0/argos/internal/registry"
-	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
 	"github.com/Below-Z3R0/argos/internal/vault"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 	"github.com/daulet/tokenizers"
 	"github.com/google/uuid"
 )
@@ -202,7 +199,7 @@ func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunki
 	if err != nil {
 		return err
 	}
-	modelStore := models.New(filepath.Join(cfg.Paths.Home, "models"))
+	modelStore := wiring.OpenModels(cfg)
 	dir, err := modelStore.Dir(m.Task, m.ID)
 	if err != nil {
 		return err
@@ -239,15 +236,7 @@ func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunki
 		return len(strings.Fields(text))
 	}
 
-	host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL)
-	if err != nil {
-		return fmt.Errorf("qdrant.url debe ser host:puerto: %w", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return fmt.Errorf("qdrant.url puerto inválido: %w", err)
-	}
-	st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
+	st, err := wiring.OpenStore(cfg)
 	if err != nil {
 		return err
 	}
@@ -336,7 +325,7 @@ func chunkStats(cfg config.Config, files []vault.File, chunkCfg config.Chunking)
 	if err != nil {
 		return chunkSummary{}, err
 	}
-	store := models.New(filepath.Join(cfg.Paths.Home, "models"))
+	store := wiring.OpenModels(cfg)
 	dir, err := store.Dir(m.Task, m.ID)
 	if err != nil {
 		return chunkSummary{}, err
