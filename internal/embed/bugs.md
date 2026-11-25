@@ -352,8 +352,8 @@ no se sabe si se pidió o si cayó.
   (los tres últimos con un tensor falso que cuenta las destrucciones:
   el tipo real del runtime es un valor de cgo que no se puede armar a
   mano). Todos corren sin modelo y sin runtime de ONNX.
-- **Arreglado en:** `fix(embed): la caché KV tiene tope de tamaños de lote`
-  (rama `mod/embed-kvcap`).
+- **Arreglado en:** `8cbb585 fix(embed): la caché KV tiene tope de tamaños
+  de lote` (rama `mod/embed-kvcap`).
 
 ### Dos pasajes distintos que sólo difieren después del corte producen el mismo vector (ALTO)
 
