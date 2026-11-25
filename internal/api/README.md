@@ -1,22 +1,51 @@
-# internal/api
+# `internal/api` — la capa HTTP de Argos
 
-Capa HTTP de Argos. Traduce requests JSON a llamadas del motor (`internal/service`) y
-vuelve JSON. Es la **única** superficie por la que hablan los clientes: `argosctl`
-(REST) y el tool `search` del MCP.
+## Qué es y por qué existe
 
-Un archivo de código: `server.go` (293 líneas). Sin estado propio, sin dependencias
-de red. Todo lo que el módulo es, está en ese archivo, más un middleware de
-`recover()` que rodea el `ServeMux` (ver BUG-001) y tres helpers —
-`requireMethod`, `decodeJSON` y `statusForLoad`.
+Traduce requests JSON a llamadas del motor (`internal/service`) y devuelve JSON. Es la
+**única** superficie por la que hablan los clientes: `argosctl` (REST) y el tool `search` del
+MCP.
 
-## Superficie
+Un solo archivo de código: `server.go` (293 líneas). Sin estado propio, sin dependencias de
+red. Todo lo que el módulo es, está en ese archivo, más un middleware de `recover()` que
+rodea el `ServeMux` (ver BUG-001) y tres helpers — `requireMethod`, `decodeJSON` y
+`statusForLoad`.
+
+Cobertura: **100.0 %** de las sentencias del paquete (34 tests). Ver `tests.md`.
+
+El módulo no implementa el motor: define la interfaz `Engine` (`server.go:20-29`) con las
+ocho operaciones que la capa HTTP necesita, y la implementación real vive en
+`internal/service`. La interfaz existe justamente para poder doblarla en tests: el módulo se
+prueba entero con un fake, sin red y sin `argosd`.
+
+## Qué NO hace
+
+- **No implementa el motor.** `internal/service` es el que carga los modelos y corre la
+  búsqueda: acá sólo se traduce HTTP a llamadas de `Engine`.
+- **No autentica.** La frontera de seguridad está en el daemon (`argosd`), que sí autentica.
+- **No hace TLS.** Idem: el daemon termina TLS si hace falta.
+- **No tiene CORS.** No hay navegador en el camino; el MCP es local.
+- **No limita la concurrencia.** La contención la maneja el motor (RAM, lock del modelo); ver
+  BUG-008.
+- **No loguea requests ni lleva request ID.** Hoy nadie lo consume; cuando se agregue, es un
+  middleware del daemon.
+- **No persiste nada.** Ni el estado de los modelos ni el de la indexación: eso son
+  `internal/service` e `internal/manifest`.
+- **No indexa.** Eso es `internal/ingest`.
+
+La regla de diseño es: **el proceso es interno**. Si `api.Server` se expone a la red sin el
+daemon delante, el problema es de despliegue, no de este módulo.
+
+## Features
+
+### La superficie
 
 | Ruta | Método | Entrada | Salida |
 |---|---|---|---|
 | `/v1/search` | POST | `service.SearchRequest` (JSON) | `service.SearchResponse` (JSON) |
 | `/v1/status` | GET | — | `service.Status` (JSON) |
-| `/v1/models/load` | POST | `{"model": "embed"\|"rerank"\|"all"\|<id>}` | `{"model": ..., "loaded": true}` |
-| `/v1/models/unload` | POST | `{"model": "embed"\|"rerank"\|"all"\|<id>}` | `{"model": ..., "loaded": false}` |
+| `/v1/models/load` | POST | `{"model": "embed"\|"rerank"\|"all"\|<id>"}` | `{"model": ..., "loaded": true}` |
+| `/v1/models/unload` | POST | `{"model": "embed"\|"rerank"\|"all"\|<id>"}` | `{"model": ..., "loaded": false}` |
 | `/metrics` | GET | — | texto plano Prometheus (`engine.Metrics()`) |
 | `/readyz` | GET | — | `ready` o 503 |
 | `/healthz` | GET | — | `ok` (constante) |
@@ -47,8 +76,9 @@ El body tiene que ser **exactamente un valor JSON**: si viene algo más después
 (basura o un segundo objeto), la respuesta es **400**.
 
 La respuesta es `service.SearchResponse`: `query`, `db`, `collection`, `model`, `mode`,
-`elapsed_ms`, `hits[]`, `warnings[]`. Cada hit lleva `db`, `path`, `heading`, `text`,
-`score`, `tokens`, `chunk_index`.
+elapsed_ms, `hits[]`, `warnings[]`. Cada hit lleva `db`, `path`, `heading`, `text`,
+`score`, `tokens` y chunk_index — los nombres JSON los define `internal/service`, no este
+paquete.
 
 ### `POST /v1/models/load` y `/v1/models/unload`
 
@@ -68,7 +98,8 @@ respuesta devuelve el modelo **resuelto** (el que se pidió, ya recortado).
 Los errores de `load` → **503**, **excepto** `ErrInvalidRequest` (un id que no está
 en el catálogo, o que no es embedder ni reranker) → **400**: es error del cliente y
 reintentar es inútil. Los errores de `UnloadModel` → **400**. Ojo: el resto de la
-tabla de errores de abajo **no aplica acá**; `/v1/models/*` tiene su propio mapeo.
+tabla de errores de abajo **no aplica acá**; `/v1/models/*` tiene su propio mapeo
+(`statusForLoad`, `server.go:235-240`).
 
 ### `GET /v1/status`
 
@@ -89,12 +120,17 @@ Prometheus de texto. No es JSON.
 
 ### Middleware de `recover()`
 
-`Handler()` devuelve el `ServeMux` envuelto en `recoverMiddleware`. Si un handler
-entra en pánico, el módulo responde **500** con `error interno del servidor` y
+`Handler()` devuelve el `ServeMux` envuelto en `recoverMiddleware` (`server.go:67-80`). Si un
+handler entra en pánico, el módulo responde **500** con `error interno del servidor` y
 loguea método, ruta, valor del panic y stack. El valor del panic nunca se manda al
 cliente. Sin este middleware, `net/http` recupera por conexión: el proceso
 sobrevive pero el cliente se queda sin respuesta (error de transporte). Ver
 `bugs.md`, BUG-001.
+
+El middleware envuelve al `ResponseWriter` en un `writerGuard` (`server.go:84-96`) que
+recuerda si ya se escribió la respuesta: sus métodos `WriteHeader` y `Write` marcan que la
+respuesta ya empezó. Sin eso, la recuperación intentaría mandar una segunda línea de estado
+sobre una respuesta ya empezada.
 
 ### `GET /readyz` vs `GET /healthz`
 
@@ -107,7 +143,7 @@ Son distintos y la diferencia importa:
 Un orquestador que use `/healthz` como readiness va a marcar el servicio healthy con
 Qdrant caído. Para readiness usar `/readyz`.
 
-## Contrato de errores (NO cambiar sin romper clientes)
+### El contrato de errores (NO cambiar sin romper clientes)
 
 Este mapeo es lo que ve `argosctl` y el tool MCP. Si cambia una fila, cambia el
 comportamiento de los clientes.
@@ -121,7 +157,7 @@ comportamiento de los clientes.
 | `context.DeadlineExceeded` | **504** | el timeout propio de 2 min venció |
 | cualquier otro | **500** | fallo no clasificado |
 
-Los errores se comparan con `errors.Is`, así que los wraps (`fmt.Errorf("%w: ...)`) siguen
+Los errores se comparan con `errors.Is`, así que los wraps (`fmt.Errorf("%w: ...")`) siguen
 funcionando. El cuerpo de la respuesta de error es el texto plano del error +
 `\n` (lo que escribe `http.Error`), **no** JSON. El código HTTP es lo que los clientes
 usan; no parsear el cuerpo.
@@ -137,7 +173,7 @@ Tabla de errores, versión 1:
 504  context.Canceled / context.DeadlineExceeded
 ```
 
-## Límites
+### Los límites
 
 | Dónde | Límite | Código |
 |---|---|---|
@@ -155,39 +191,133 @@ Exceder el límite de bytes produce un error de lectura → **400** con
 Los dos mensajes son distintos, pero el status es el mismo (400): un 413 sería más
 honesto y sería un cambio de contrato. No hay pánico ni lectura infinita.
 
-## Qué NO hace, y por qué
-
-El módulo **no** implementa:
-
-| Falta | Razón |
-|---|---|
-| autenticación | vive en loopback; lo expone el daemon (`argosd`), que sí autentica |
-| TLS | idem: el daemon termina TLS si hace falta |
-| CORS | no hay navegador en el camino; el MCP es local |
-| rate limiting | la contención la maneja el motor (RAM, lock del modelo); ver BUG-008 |
-| logging de requests / request ID | hoy nadie lo consume; cuando se agregue, es un middleware del daemon |
-
-La regla de diseño es: **el proceso es interno**. La frontera de seguridad y de TLS está
-en el daemon que sirve este handler. Si `api.Server` se expone a la red sin el daemon
-delante, el problema es de despliegue, no de este módulo.
-
-## Cómo se usa
+## Cómo lo consume otro módulo
 
 ```go
-srv := api.New(engine)          // engine cumple api.Engine
-http.ListenAndServe(":8080", srv.Handler())
+// La interfaz que la capa HTTP necesita del motor.
+type Engine interface {
+	Search(ctx context.Context, req service.SearchRequest) (service.SearchResponse, error)
+	Status(ctx context.Context) service.Status
+	Metrics() string
+	Ready(ctx context.Context) error
+	Load(ctx context.Context, kind string) error
+	LoadModel(ctx context.Context, id string) error
+	Unload(kind string)
+	UnloadModel(id string) error
+}
+
+// Crea un servidor.
+func New(e Engine) *Server
+
+// Devuelve las rutas, envueltas en el middleware de recuperación.
+func (s *Server) Handler() http.Handler
 ```
 
-`Engine` (el `Engine` de `server.go`) es el subconjunto de `internal/service` que usa la capa HTTP:
-`Search`, `Status`, `Metrics`, `Ready`, `Load`, `LoadModel`, `Unload`, `UnloadModel`.
-`service.Engine` lo implementa tal cual. La interfaz existe justamente para poder doblarla
-en tests: el módulo se prueba entero con un fake, sin red y sin `argosd`.
+- **Qué recibe y qué devuelve.** `New` recibe el motor y devuelve el servidor;
+  `Handler` devuelve un `http.Handler` listo para `http.ListenAndServe`. El motor entra por
+  la interfaz, no por un tipo concreto: `service.Engine` lo implementa tal cual.
+- **Qué errores puede devolver y cuándo.** El handler no devuelve errores: los traduce a
+  códigos HTTP. El cuerpo de un error es el texto plano del mensaje del motor, más un
+  salto de línea.
+- **Si tiene estado propio (DB, archivo, cache) y dónde vive.** Ninguno: el servidor es un
+  valor con una referencia al motor. El estado del motor vive en el proceso del daemon.
 
-## Tests
+Quién lo consume hoy:
 
-Ver `tests.md`. Cobertura actual: **100%** de statements del paquete
-(`go test ./internal/api/... -cover`).
+| Consumidor | Qué usa |
+|---|---|
+| `cmd/argosd` | `api.New(engine).Handler()` como el handler del servidor HTTP del daemon |
 
-## Bugs conocidos
+La interfaz existe justamente para poder doblarla en tests: el módulo se prueba entero con un
+fake, sin red y sin `argosd`.
 
-Ver `bugs.md`.
+## Archivos
+
+Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee.
+
+| Archivo | Líneas | Qué hace | Expone | Depende de |
+|---|---|---|---|---|
+| `server.go` | 293 | La capa HTTP: expone las siete rutas, traduce los errores del motor a códigos HTTP, valida el método y el tamaño del body, y recupera los pánico de los handlers | `Engine`, `Server`, `New`, `Handler` | `internal/service` |
+
+## Decisiones
+
+### La capa HTTP define su propia interfaz del motor
+
+- **Por qué:** el módulo tiene que poder probarse entero sin un motor real: sin ONNX, sin
+  Qdrant y sin daemon. La interfaz `Engine` es el punto de doblado.
+- **Alternativa descartada:** usar `service.Engine` como tipo concreto en los handlers. Se
+  descartó porque cada test del paquete tendría que levantar el motor completo.
+- **Costo:** la interfaz hay que mantenerla en sync con el motor. Una operación nueva del motor
+  que la capa HTTP necesite no aparece sola: hay que agregarla a la interfaz y a un doble.
+
+### El estado de los errores es el código HTTP, no el cuerpo
+
+- **Por qué:** el cuerpo de un error es texto plano con el mensaje del motor. Los clientes
+  (`argosctl` y el tool MCP) decisions según el código, no parseando el cuerpo.
+- **Alternativa descartada:** errores en JSON. Se descartó porque cambiaría el contrato con
+  los clientes que ya leen texto plano (BUG-009, aceptado).
+- **Costo:** un cliente que quiera el detalle del error tiene que leer texto libre. Y el
+  `Content-Type` de un error no es JSON, lo que puede sorprender a un cliente genérico.
+
+### `ErrInvalidRequest` es 400 y el resto de los fallos de carga es 503
+
+- **Por qué:** un id de modelo que no está en el catálogo no se va a cargar nunca: reintentar
+  no cambia nada. Con backoff exponencial, un cliente reintentaba un id inválido para siempre.
+- **Alternativa descartada:** que todo error de carga fuera 503. Se descartó por lo anterior.
+- **Costo:** el mapeo de `load` es propio (`statusForLoad`) y no el de `search`: una tabla
+  más que mantener.
+
+### Cada ruta valida su método
+
+- **Por qué:** una ruta que acepta cualquier método tiene una superficie más grande de lo que
+  el cliente necesita, y un POST sobre una ruta de lectura no puede tener un efecto
+  observable.
+- **Alternativa descartada:** dejar que `net/http` contestara cualquier método. Se descartó
+  porque un 200 sobre un método inválido le dice al cliente que la operación se hizo.
+- **Costo:** el 405 tiene que mandar la cabecera `Allow` para que el cliente sepa qué método
+  usar.
+
+### El body tiene que ser un único valor JSON
+
+- **Por qué:** `json.Decoder.Decode` lee un valor y deja el resto del stream sin tocar, así
+  que un body con basura después se aceptaba con 200 y la basura se perdía en el piso
+  (BUG-006).
+- **Alternativa descartada:** aceptar el primer valor e ignorar el resto. Se descartó porque
+  escondería un error del cliente.
+- **Costo:** un segundo `Decode` en cada request. Es una lectura más de un body que ya está
+  en memoria.
+
+### El status devuelve 200 aunque el motor esté caído
+
+- **Por qué:** el status es un snapshot, no un probe: dice qué hay cargado. Cambiarlo a 503
+  rompe `argosctl status` y el tool MCP, que leen el cuerpo para saber qué está cargado.
+- **Alternativa descartada:** que `/v1/status` devolviera 503 con el store caído. Se descartó
+  porque rompe dos clientes que hoy funcionan.
+- **Costo:** hay dos endpoints de salud con propósitos distintos: `/readyz` es el readiness
+  real y `/healthz` es liveness. Confundirlos es un error de despliegue (BUG-005, aceptado).
+
+### `/healthz` no toca el motor
+
+- **Por qué:** es liveness: contesta "el proceso está vivo". Si tocara el motor, un Qdrant
+  lento mataría el liveness probe y el orquestador reiniciaría un daemon sano.
+- **Alternativa descartada:** que `/healthz` consultara el store. Se descartó por lo anterior.
+- **Costo:** un orquestador que use `/healthz` como readiness marca healthy con Qdrant caído.
+  Por eso existe `/readyz`.
+
+### Los errores de body se distinguen por el mensaje, no por el status
+
+- **Por qué:** un body demasiado grande no es JSON inválido: el JSON estaba bien, era enorme,
+  y el cliente tiene que achicarlo, no arreglar la sintaxis.
+- **Alternativa descartada:** un 413 para el body grande. Se descartó porque cambiaría el
+  contrato con los clientes que hoy ven 400.
+- **Costo:** dos mensajes distintos con el mismo status. El cliente que quiera distinguirlos
+  tiene que leer el texto.
+
+### El panic se recupera en el middleware y no en cada handler
+
+- **Por qué:** `net/http` ya recupera por conexión, así que el proceso sobrevive, pero la
+  conexión muere sin respuesta y el cliente ve un error de transporte en vez de un status.
+- **Alternativa descartada:** dejar la recuperación a `net/http`. Se descartó por lo anterior.
+- **Costo:** el `writerGuard` tiene que interceptar la escritura para no mandar una segunda
+  línea de estado sobre una respuesta ya empezada. Y el stack del panic se loguea entero:
+  en un daemon con mucho tráfico, un panic por request llena el log.
