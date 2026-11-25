@@ -1,14 +1,27 @@
-# runtime
+# internal/runtime
 
 ## Qué es y por qué existe
 
-Agrupa las tres primitivas que describen el proceso que está corriendo: su identidad de build
-(`Version`, `Commit`, `Date`), su instrumentación (`Registry`, contadores y gauges en formato
-Prometheus) y el contrato de datos que comparten el indexador y el store (`Point`, `Hit`).
+**Este paquete no es un dominio.** Es la instrumentación técnica del proceso:
+su identidad de build (`Version`, `Commit`, `Date`), sus contadores y gauges en
+formato Prometheus (`Registry`), el arranque compartido del runtime de ONNX
+(`InitORT`, `DiscoverRuntime`) y el contrato de datos que comparten el
+indexador y el store (`Point`, `Hit`).
 
-Vivan juntas porque el nombre de la carpeta tiene que bastar para saber qué hay adentro. `types` no
-decía el dominio (un `Point` de Argos es el contrato entre el indexador y el store, no un "type"), y
-`version` + `metrics` eran la misma cosa: instrumentación del proceso.
+Viven juntas porque el nombre de la carpeta tiene que bastar para saber qué hay
+adentro. `types` no decía el dominio (un `Point` de Argos es el contrato entre
+el indexador y el store, no un "type"), y `version` + `metrics` eran la misma
+cosa: instrumentación del proceso.
+
+Lo que no hace es dominio de negocio: acá no hay reglas del vault, ni
+embeddings, ni consultas. Quien tiene un negocio, lo tiene en su paquete, y
+este lo sirve.
+
+Instalación: no se instala — es código del propio repo; el módulo de build (el
+Makefile de la raíz y docker/app.Dockerfile) inyecta `Version`, `Commit` y `Date`
+por `-ldflags`, y si el path del paquete cambia hay que actualizar los `-ldflags`
+en los tres lugares o `argosctl version` vuelve a decir
+`dev (commit none, built unknown)`.
 
 ## Qué NO hace
 
@@ -16,6 +29,14 @@ decía el dominio (un `Point` de Argos es el contrato entre el indexador y el st
 - No depende de nada de `internal/`. Es la base de la capa de datos hacia abajo: el grafo de
   dependencias sigue acíclico.
 - No es logging ni reporte de progreso: de eso se ocupan (o se ocuparán) otros paquetes.
+- No es un servidor de métricas: `Render` devuelve **texto** y no expone un endpoint HTTP. El
+  que expone el `/metrics` es el proceso que lo usa.
+- No implementa el protocolo de Qdrant ni el de ONNX: expone los tipos y las
+  funciones que esos adaptadores necesitan.
+- No es el lugar donde vive la inicialización de ONNX Runtime de cada
+  sesión: eso lo hacen `internal/embed` y `internal/rerank`. Acá vive
+  únicamente la inicialización **del entorno**, que es por proceso y no por
+  sesión.
 
 ## Features
 
@@ -55,6 +76,37 @@ fmt.Print(reg.Render())
 - El sufijo del summary va **antes** de las labels, que es lo que exige el formato de exposición:
   `name_sum{labels}`, nunca `name{labels}_sum`.
 
+### Entorno de ONNX Runtime
+
+- **Entrada:** el path de la biblioteca compartida, o nada (se descubre).
+- **Salida:** `InitORT` deja el entorno listo y devuelve el error si no pudo; `DiscoverRuntime`
+  devuelve el path de la biblioteca que se va a usar.
+- **Errores:** los de la biblioteca de ONNX Runtime, envueltos sin prefijo.
+
+```go
+// La biblioteca que se va a cargar.
+lib := runtime.DiscoverRuntime(home)
+
+// El entorno del proceso. Idempotente: la segunda llamada no hace nada.
+if err := runtime.InitORT(lib); err != nil {
+    return err
+}
+```
+
+- El entorno de ONNX Runtime es un **singleton por proceso**: la biblioteca C acepta una sola
+  inicialización y rechaza la siguiente con "The onnxruntime has already been initialized".
+- Por eso el estado vive acá y todos los que abren sesión pasan por `InitORT`: el primer llamador
+  inicializa y el resto reutiliza el entorno que ya está arriba. Dos inicializaciones
+  independientes (una por módulo) dejaban que el orden de carga decidiera si la app arrancaba.
+- El candado **no** es un `sync.Once` a propósito: una inicialización fallida no debe congelar el
+  error para todo el proceso, porque el siguiente llamador puede conocer una biblioteca que sí
+  funciona. Una inicialización exitosa sí se recuerda para siempre.
+- `DiscoverRuntime` resuelve en este orden: la variable de entorno `ARGOS_ORT_LIB`, después la copia
+  de `<home>/runtime`, después `/usr/lib/libonnxruntime.so`. La copia bundled gana sobre el
+  paquete del sistema porque el del sistema puede ser más viejo que la API que pide el binding de Go.
+  Las versiones se comparan **como números**, no como texto: con un orden de strings "1.9" le
+  ganaría a "1.10" y el runtime bundled volvería para atrás.
+
 ### Contrato de datos
 
 - **Entrada:** `Point` (id, vector denso, índices y valores sparse, payload) y `Hit` (id, score,
@@ -89,22 +141,41 @@ func (r *Registry) Set(name string, v float64, labels Labels)
 func (r *Registry) Observe(name string, v float64, labels Labels)
 func (r *Registry) Render() string
 
+// Entorno de ONNX Runtime.
+func DiscoverRuntime(home string) string
+func InitORT(library string) error
+
 // Tipos compartidos.
 type Point struct { ... }
 type Hit struct { ... }
 ```
 
-- No tiene estado propio: el `Registry` vive en memoria y en el `Engine` o en el proceso MCP.
+- No tiene estado propio en disco: el `Registry` vive en memoria, en el motor de búsqueda
+  (`internal/service`) o en el proceso MCP.
 - `Registry` es seguro para uso concurrente (mutex interno).
+- `InitORT` sí tiene estado: el entorno de ONNX Runtime del proceso, que es irrecuperable
+  (no se puede bajar la biblioteca y subir otra).
+
+Los que lo usan hoy:
+
+| Quién | Qué usa |
+|---|---|
+| `cmd/argosctl` | `String()` para el subcomando `version` |
+| `cmd/argosd` | `String()` en el arranque y `New()` para las métricas |
+| `cmd/argos-mcp` | `New()` para las métricas del proceso MCP |
+| `internal/service` | `New()` para las métricas del motor de búsqueda |
+| `internal/embed` | `InitORT` y `DiscoverRuntime` |
+| `internal/rerank` | `InitORT` y `DiscoverRuntime` |
+| `internal/store/qdrant` | `Point` y `Hit` |
 
 ## Archivos
 
-| Archivo | Qué hace |
-|---|---|
-| `version.go` | Variables de build y `String()`. Lleva el doc comment del paquete. |
-| `types.go` | `Point` y `Hit`, el contrato entre indexador y store. |
-| `metrics.go` | `Registry`, `Labels` y la exposición Prometheus. |
-| `metrics_test.go` | Tests del render y del orden de labels. |
+| Archivo | Líneas | Qué hace | Expone | Depende de |
+|---|---|---|---|---|
+| `version.go` | 21 | Las tres variables de build y la línea de identidad que devuelve `String()`. Lleva el doc comment del paquete. | `Version`, `Commit`, `Date`, `String` | — (sólo stdlib) |
+| `types.go` | 17 | `Point` y `Hit`: el contrato de datos entre el indexador y el store, sin dependencia del driver. | `Point`, `Hit` | — (sólo stdlib) |
+| `metrics.go` | 184 | El registro Prometheus en memoria: contadores, gauges y summaries, con las labels ordenadas y el sufijo del summary antes de las labels. | `Registry`, `Labels`, `New`, `Inc`, `Add`, `Set`, `Observe`, `Render` | — (sólo stdlib) |
+| `ort.go` | 125 | El arranque del entorno de ONNX Runtime del proceso y la resolución de la biblioteca compartida. | `DiscoverRuntime`, `InitORT` | — (sólo `onnxruntime_go`) |
 
 ## Decisiones
 
@@ -114,7 +185,7 @@ type Hit struct { ... }
   nombraba el dominio, y `version` + `metrics` son la misma cosa.
 - **Alternativa descartada:** `internal/buildinfo` + `internal/instrumentation`, que separa por
   preocupación técnica en vez de por dominio; deja dos carpetas donde alcanza con una.
-- **Costo:** `runtime` mezcla cosas de naturaleza distinta. Se acepta: son tres piezas chicas y
+- **Costo:** `runtime` mezcla cosas de naturaleza distinta. Se acepta: son cuatro piezas chicas y
   juntas describen el proceso, no el dominio de negocio.
 
 ### El paquete se llama `runtime`
@@ -139,9 +210,50 @@ type Hit struct { ... }
 - **Alternativa descartada:** iterar el map directamente, que en Go tiene orden aleatorio.
 - **Costo:** un `sort` por llamada a `Render`. Irrelevante a esta escala.
 
-## Instalación y actualización
+### El entorno de ONNX Runtime se inicializa con un mutex, no con un `sync.Once`
 
-No se instala: es código del propio repo. El módulo de build (`Makefile`, `docker/app.Dockerfile`)
-inyecta `Version`, `Commit` y `Date` por `-ldflags`. Si el path del paquete cambia, hay que
-actualizar los `-ldflags` en los tres lugares, o `argosctl version` vuelve a decir
-`dev (commit none, built unknown)`.
+- **Por qué:** la biblioteca C de ONNX Runtime acepta una sola inicialización por proceso. Un
+  `sync.Once` congelaría el error de un fallo para siempre, y el siguiente llamador puede conocer
+  una biblioteca que sí funciona (por ejemplo, si `ARGOS_ORT_LIB` cambió).
+- **Alternativa descartada:** un `sync.Once` por paquete, o un `sync.Once` global. La primera
+  opción hacía que el orden de carga de los módulos decidiera si la app arrancaba; la segunda
+  perpetuaba el error.
+- **Costo:** hay una carrera resuelta por el mutex y una comprobación en cada llamada.
+
+### El error "already initialized" se trata como éxito
+
+- **Por qué:** si otrotra parte del proceso ya levantó el entorno, el entorno está usable y la
+  inicialización no es un fallo. `InitORT` marca `ortInitialized` y devuelve `nil`.
+- **Alternativa descartada:** propagar el error. Se descartó porque el síntoma sería un arranque
+  que falla por un estado que en realidad funciona.
+- **Costo:** el chequeo es por texto del error, con el prefijo "already" en minúsculas. No es un
+  contrato de la biblioteca; si el mensaje cambia, el caso se pierde.
+
+### Un nombre de métrica es una familia con un solo tipo
+
+- **Por qué:** es lo que hace Prometheus. Si el mismo nombre se registrara como contador y como
+  summary, la exposición tendría dos líneas `# TYPE` para el mismo nombre y Prometheus rechazaría
+  el scrape entero.
+- **Alternativa descartada:** permitir el cambio de tipo y dejar que el primer uso gane. Se
+  descartó porque el error aparece en el scrape, lejos de la causa.
+- **Costo:** el tipo se reclama en la primera llamada y las llamadas con otro tipo se ignoran en
+  silencio.
+
+### El sufijo del summary va antes de las labels
+
+- **Por qué:** `name_sum{labels}` es lo que exige el formato de exposición. `name{labels}_sum` lo
+  rechaza Prometheus y el scrape entero se pierde.
+- **Alternativa descartada:** armar la línea de texto con un `fmt.Sprintf` sobre la etiqueta ya
+  renderizada. Se descartó porque el sufijo tiene que ir sobre el nombre, y con el nombre
+  embebido en el bloque de labels ya no se puede.
+- **Costo:** la clave de la serie guarda el nombre y el bloque de labels por separado, dos campos
+  en vez de una string.
+
+### `Point` y `Hit` viven acá y no en el store
+
+- **Por qué:** el contrato entre el indexador y el store no es de Qdrant. Si viviera en
+  `internal/store/qdrant`, el indexador dependería del driver para construir un punto.
+- **Alternativa descartada:** un paquete propio de "tipos compartidos". Se descartó porque el
+  nombre no habría dicho nada del dominio.
+- **Costo:** el store reexporta con alias, así que su API pública no cambia, pero hay un tipo
+  definido en un paquete y aliasado en otro.
