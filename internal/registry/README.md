@@ -239,6 +239,8 @@ Reglas de arbitraje (`defaults.go`):
 Un `id` agregado por el usuario con `default: true` **sí** cambia el default: el merge lo
 arbitra con el resto del archivo y el que lo tenía lo pierde.
 
+Ver también: `bugs.md` — los defectos verificados de este módulo y su estado final; `tests.md` — qué cubre cada test y qué falta; `catalog.yaml` — el catálogo embebido, fuente de todos los valores citados arriba.
+
 ## Qué NO hace
 
 - **No descarga ni instala los pesos.** Eso es `internal/models`: `Store.Install` baja los
@@ -433,9 +435,3 @@ No son filas de código de producción, pero son parte del paquete:
   propiedad que separa un embedder de un reranker.
 - **Alternativa descartada:** el `id` como directorio único, mezclando los dos tipos.
 - **Costo:** el store tiene que conocer la convención de nombres del catálogo (`StoreDir`).
-
-## Documentos relacionados
-
-- `bugs.md` — los defectos verificados de este módulo y su estado final.
-- `tests.md` — qué cubre cada test y qué falta.
-- `catalog.yaml` — el catálogo embebido, fuente de todos los valores citados arriba.
