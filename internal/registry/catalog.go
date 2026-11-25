@@ -105,6 +105,26 @@ func missingDims(m Model) bool {
 	return m.Task == TaskEmbedding && m.Specs.Dims <= 0
 }
 
+// defaultDimsReason says why the default dims of an entry cannot be used,
+// or returns "" when they can.
+//
+// A default_dims bigger than the native dims is impossible: the model does
+// not emit more dimensions than it declares, so EffectiveDims would hand the
+// embedder a size the encoder never produces and the collection would be
+// created with the wrong width. A negative value is not a size at all.
+//
+// A default_dims smaller than the native dims is legal: it is the MRL
+// truncation, a subspace the model was trained to support.
+func defaultDimsReason(m Model) string {
+	if m.Specs.DefaultDims < 0 {
+		return fmt.Sprintf("default_dims no puede ser negativo (%d)", m.Specs.DefaultDims)
+	}
+	if m.Specs.DefaultDims > 0 && m.Specs.Dims > 0 && m.Specs.DefaultDims > m.Specs.Dims {
+		return fmt.Sprintf("default_dims (%d) no puede superar dims (%d)", m.Specs.DefaultDims, m.Specs.Dims)
+	}
+	return ""
+}
+
 // ProducesVectors reports whether the model emits vectors.
 //
 // It is the explicit form of the question that EffectiveDims() == 0 used to
@@ -264,6 +284,9 @@ func (c *Catalog) Validate() error {
 	for _, m := range c.Models {
 		if missingDims(m) {
 			return fmt.Errorf("model %q has no dims: an embedding model must declare specs.dims", m.ID)
+		}
+		if reason := defaultDimsReason(m); reason != "" {
+			return fmt.Errorf("model %q: %s", m.ID, reason)
 		}
 	}
 	// One default per task: Default(task) has to have an answer, and it

@@ -162,7 +162,7 @@ Todas las firmas, copiadas de `catalog.go`:
 | `func (c *Catalog) ByTask(task string) []Model` | Los modelos de una tarea, ordenados para mostrar. `task` vacío devuelve todos. |
 | `func (c *Catalog) Tasks() []string` | Los tasks presentes en el catálogo, sin repetir y ordenados alfabéticamente. |
 | `func (c *Catalog) Merge(other Catalog)` | Aplica los overrides del usuario. Sólo pines para ids existentes; entrada completa para ids nuevos. |
-| `func (c *Catalog) Validate() error` | Chequea el catálogo: id, duplicados, task, name, files, tier, URL https, `dest`, dims y un default por tarea. |
+| `func (c *Catalog) Validate() error` | Chequea el catálogo: id, duplicados, task, name, files, tier, URL https, `dest`, dims, `default_dims` contra las dims nativas y un default por tarea. |
 | `func (m Model) EffectiveDims() int` | Las dims con las que se indexa ese modelo si el usuario no configuró otras. `0` si el modelo no produce vectores. |
 | `func (m Model) ProducesVectors() bool` | Si el modelo emite vectores. La forma explícita de preguntar lo que un `0` de `EffectiveDims()` significa. |
 | `StoreDir(task string) (string, error)` | Mapea un task al subdirectorio del store: `embeddings` o `rerankers`. |

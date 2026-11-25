@@ -91,6 +91,11 @@ func (c *Catalog) mergeOverrides(ovs []override, claims *defaultClaims) ([]strin
 				"el override del modelo %q lo dejaría sin dims: se descarta", o.ID))
 			continue
 		}
+		if reason := defaultDimsReason(trial); reason != "" {
+			warns = append(warns, fmt.Sprintf(
+				"el override del modelo %q se descarta: %s", o.ID, reason))
+			continue
+		}
 		*base = trial
 		for _, f := range o.Files {
 			for j := range base.Files {

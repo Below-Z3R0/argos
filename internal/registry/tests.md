@@ -92,7 +92,7 @@ serían código muerto para el test.
 | `TestLoadFileDuplicateExistingIDIsAccepted` | Un id repetido de un modelo embebido se acepta; gana el último pin. | BUG-3 |
 | `TestLoadFileInvalidEntryFailsTheWholeLoad` | Una entrada sin `name` → error que nombra el modelo culpable; la carga entera falla. | BUG-1 |
 | `TestLoadFileUnknownTaskIsRejected` | `task: vision` → error `unknown task`. | |
-| `TestLoadFileDefaultDimsAreNotValidated` | `default_dims: 4096` con `dims: 1024` se **acepta** y `EffectiveDims()` devuelve 4096. Test de caracterización: fija la ausencia de validación. | BUG-7 |
+| `TestLoadFileDropsAnEntryWithDefaultDimsAboveTheNativeDims` | `default_dims: 4096` con `dims: 1024` **se descarta** con aviso que nombra el modelo y el campo; el resto del archivo sigue sirviendo. Fixture corregido: antes fijaba la ausencia de validación. | BUG-7 |
 | `TestLoadFileIgnoresUnknownFields` | `default_dimss` (typo) se descarta en silencio → `DefaultDims` queda en 0 y `EffectiveDims()` devuelve las dims nativas. | BUG-6 |
 
 ### `Merge` (`catalog.go:160`)
@@ -111,6 +111,17 @@ serían código muerto para el test.
 | `TestValidateRejectsEmptyName` | Entrada sin `name` → `model %q has no name`. |
 | `TestValidateRejectsFileWithoutDest` | Archivo con URL https pero sin `dest` → `has a file without destination` (`catalog.go:218`). |
 | `TestValidateAcceptsEmptyCatalogue` | `Catalog{}` es válido. |
+
+### `default_dims_test.go` — lo agregado
+
+| Test | Qué prueba | Bug |
+|---|---|---|
+| `TestValidateRejectsDefaultDimsBiggerThanTheNativeDims` | `default_dims: 4096` con `dims: 1024` → error que nombra el modelo **y los dos números**. | BUG-7 |
+| `TestValidateRejectsNegativeDefaultDims` | `default_dims: -1` → error que nombra el valor y el modelo. | BUG-7 |
+| `TestValidateAcceptsDefaultDimsZero` | Sin `default_dims` (0) → válido: 0 significa "usá `dims`". | BUG-7 |
+| `TestValidateAcceptsDefaultDimsBelowTheNativeDims` | `default_dims: 512` con `dims: 1024` → válido: es el truncado MRL. | BUG-7 |
+| `TestEmbeddedCatalogHasNoDefaultDimsAboveItsNative` | Recorre el catálogo embebido: ninguna entrada declara un `default_dims` por encima de sus dims. La garantía es del módulo, no del dato. | BUG-7 |
+| `TestLoadFileRejectsAnOverrideWithDefaultDimsAboveTheNativeDims` | Un `override:` con `default_dims: 4096` sobre un modelo de 1024 dims se descarta con aviso; el catálogo conserva su `default_dims`. | BUG-7 |
 
 ### Consultas: `Get`, `Default`, `ByTask`, `Tasks`
 

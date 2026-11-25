@@ -92,11 +92,18 @@ func dropUnusableModels(models []Model, base *Catalog) ([]Model, []string) {
 			out = append(out, m)
 			continue
 		}
-		if checkModel(m) == nil && missingDims(m) {
-			warns = append(warns, fmt.Sprintf(
-				"el modelo %q no declara specs.dims y no se puede agregar: un modelo de embedding necesita sus dims",
-				m.ID))
-			continue
+		if checkModel(m) == nil {
+			if missingDims(m) {
+				warns = append(warns, fmt.Sprintf(
+					"el modelo %q no declara specs.dims y no se puede agregar: un modelo de embedding necesita sus dims",
+					m.ID))
+				continue
+			}
+			if reason := defaultDimsReason(m); reason != "" {
+				warns = append(warns, fmt.Sprintf(
+					"el modelo %q no se puede agregar: %s", m.ID, reason))
+				continue
+			}
 		}
 		out = append(out, m)
 	}
