@@ -53,7 +53,12 @@ values are not allowed in this context`.
 
 ## BUG-2 — El override del usuario no puede cambiar nada del metadata de un modelo existente (media)
 
-**`internal/registry/catalog.go:155-188`**
+**Estado:** ✅ **arreglado** — el archivo del usuario tiene **dos secciones** con trabajos
+distintos: `models:` (entradas nuevas y pines, como antes) y `overrides:` (cambios de
+metadata sobre modelos que ya existen). Un `override:` llega al `Model` completo; un
+`models:` sobre un id existente sigue tomando sólo los pines, y ahora **avisa** qué campo
+descartó en vez de descartarlo en silencio.
+**`internal/registry/override.go`** (nuevo) + **`internal/registry/user.go`**
 
 El comentario del código declara la intención ("una copia obsoleta del catálogo no debe
 resucitar tiers antiguos"), y la implementación la cumple al pie de la letra: para un `id`
@@ -71,9 +76,9 @@ for _, f := range m.Files {
 }
 ```
 
-**Qué se rompe:** el usuario edita a mano `ram_mb`, `default_dims`, `tier`, `default: true`,
+**Qué se rompía:** el usuario editaba a mano `ram_mb`, `default_dims`, `tier`, `default: true`,
 `task`, `prefixes` o `query_instruction` de un modelo que ya existe. **El cambio se
-descarta en silencio**: no hay error, no hay aviso, el modelo vuelve con los valores
+descartaba en silencio**: no había error, no había aviso, el modelo volvía con los valores
 embebidos.
 
 **Por qué importa:** el único ajuste que la herramienta oficial hace (`argosctl models
@@ -82,6 +87,48 @@ sync`, `cmd/argosctl/main.go:717-761`) es escribir un `models.yaml` con el catá
 se van a leer los pines. El archivo que escribe la herramienta no es un catálogo, es un
 "archivo de pines con forma de catálogo". Y `cmd/argosctl/main.go:757` lo confirma: el
 mensaje al usuario es `pins escritos en <ruta>`.
+
+**Qué se hizo (sin romper los catálogos que ya cargan):**
+
+1. **Sección nueva `overrides:`** (`internal/registry/override.go`). Cada entrada es un
+   `override`: un `id` más los campos que el usuario quiere cambiar, todos como punteros
+   (`*string`, `*int`, `*bool`). El puntero es lo que distingue "no lo escribí" de "lo
+   escribí en cero": un campo ausente deja el valor del catálogo, uno presente lo pisa
+   aunque valga cero. Se aplican `name`, `task`, `tier`, `default`, `family`, `license`,
+   `homepage`, `notes`, `query_instruction`, `rerank_format`, `prefixes` y `specs` (campo
+   por campo). Los `files` de un override siguen siendo **sólo pines**: las URLs las decide
+   el catálogo.
+2. **Un `id` que el catálogo no tiene es un error**, no un override vacío: el archivo se
+   ignora con un aviso que nombra el modelo y el catálogo embebido sigue sirviendo.
+3. **`models:` no cambia de semántica.** Sigue siendo la sección de las entradas y los
+   pines, y un `models:` sobre un id existente sigue tomando **sólo** los pines: una copia
+   obsoleta del catálogo no puede resucitar tiers viejos ni presupuestos de RAM. Los
+   catálogos de usuario que cargan hoy siguen cargando igual.
+4. **El descarte ya no es silencioso.** Si un `models:` define metadata de un modelo que
+   ya existe, el archivo avisa qué campo se descartó y que la sección para eso es
+   `overrides:`. El aviso nombra el archivo, el modelo y los campos.
+
+**Por qué una sección nueva y no un merge profundo:** un merge profundo (que tome todos los
+campos del `models:`) arreglaría el síntoma y rompería la garantía que el propio comentario
+del código defendía: `argosctl models sync` escribe el catálogo **completo** en
+`models.yaml`, así que un merge profundo dejaría que ese archivo reescribiera la metadata
+del catálogo embebido con valores viejos. Con dos secciones las dos intenciones quedan
+explícitas: `models:` es lo que escribe la herramienta, `overrides:` es lo que escribe el
+usuario.
+
+**Migración para quien ya editaba `models:` a mano:** mover el cambio al bloque `overrides:`
+del mismo archivo. El formato es:
+
+```yaml
+overrides:
+  - id: qwen3-embed-0.6b
+    tier: quality
+    specs:
+      default_dims: 256
+      ram_mb: 3000
+```
+
+Los `models:` que ya existían siguen siendo válidos y se leen igual.
 
 ---
 
