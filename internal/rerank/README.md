@@ -35,9 +35,9 @@ embedding aplastó.
   de grafo es el mismo texto en los dos archivos (46 tokens idénticos), y el
   bloque de armado de tensores (`input_ids`, `attention_mask` y `Destroy`) se
   repite. `dupl` los marca como clones cruzados: `rerank.go:148-152` duplica
-  `ort.go:188-192` (las opciones de sesión) y `rerank.go:824-828` duplica
-  `ort.go:257-261` (el switch de execution provider). Unificarlo es la fase F2
-  del plan de refactor; hoy está duplicado y el error se paga una vez, no dos.
+  `ort.go:188-192` (el bloque de hilos de la sesión) y `rerank.go:824-828`
+  duplica `ort.go:257-261` (la selección de GPU). Unificarlo es la fase F2 del
+  plan de refactor; hoy está duplicado y el error se paga una vez, no dos.
 - No es el único que habla ONNX: `internal/embed` es el otro, y el módulo no
   lo importa (importarlo sería un ciclo, porque `internal/embed` importa a
   `internal/rerank` en su test de inicialización).
