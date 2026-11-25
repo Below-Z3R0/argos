@@ -441,9 +441,10 @@ models:
 	}
 }
 
-func TestLoadFileDefaultDimsAreNotValidated(t *testing.T) {
-	// A default_dims bigger than the native dims is accepted: Validate does
-	// not compare them. Documented in bugs.md (BUG-7).
+func TestLoadFileDropsAnEntryWithDefaultDimsAboveTheNativeDims(t *testing.T) {
+	// BUG-7: un default_dims mayor que las dims nativas es imposible: el
+	// modelo no produce más dimensiones de las que declara. La entrada se
+	// avisa y se descarta; el resto del archivo sigue sirviendo.
 	path := writeUserCatalog(t, `
 models:
   - id: too-wide
@@ -457,16 +458,22 @@ models:
       - url: https://example.com/a.onnx
         dest: model.onnx
 `)
-	got, err := LoadFile(path)
+	var got *Catalog
+	var err error
+	out := captureStderr(t, func() {
+		got, err = LoadFile(path)
+	})
 	if err != nil {
-		t.Fatalf("LoadFile: %v", err)
+		t.Fatalf("one bad entry must not fail the load: %v", err)
 	}
-	m, err := got.Get("too-wide")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := got.Get("too-wide"); err == nil {
+		t.Fatal("the entry with default_dims above its native dims must not be in the catalogue")
 	}
-	if m.EffectiveDims() != 4096 {
-		t.Fatalf("EffectiveDims() = %d, want 4096", m.EffectiveDims())
+	if !strings.Contains(out, "too-wide") {
+		t.Fatalf("the warning must name the model, got %q", out)
+	}
+	if !strings.Contains(out, "default_dims") {
+		t.Fatalf("the warning must name the field, got %q", out)
 	}
 }
 

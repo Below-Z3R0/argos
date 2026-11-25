@@ -282,25 +282,67 @@ en un YAML de configuración debería ser ruidoso, porque el síntoma (dims unex
 
 ## BUG-7 — `DefaultDims` no se valida contra las dims nativas (media)
 
-**`internal/registry/catalog.go:191-223`** (`Validate`) + **`internal/registry/catalog.go:89-94`** (`EffectiveDims`)
+**Estado:** ✅ **arreglado** — `Validate` rechaza una entrada cuyo `default_dims` sea negativo o
+mayor que sus `dims`, y el mensaje nombra el modelo y los dos números. El archivo del usuario no
+se cae entero: la entrada que no sirve se avisa y se descarta, y el resto sigue funcionando.
+**Commit:** `fix(registry): default_dims no puede pasar de las dims nativas (BUG-7)` (rama
+`mod/registry-bug7`).
+**`internal/registry/catalog.go`** (`Validate`, `defaultDimsReason`) + **`internal/registry/user.go`**
+(`dropUnusableModels`) + **`internal/registry/override.go`** (`mergeOverrides`)
 
-`Validate` comprueba id, id duplicado, task, name, files, tier, URL https y `Dest` no
-vacío. **No** comprueba la relación entre `Specs.DefaultDims` y `Specs.Dims`, ni que
+`Validate` comprobaba id, id duplicado, task, name, files, tier, URL https y `Dest` no
+vacío. **No** comprobaba la relación entre `Specs.DefaultDims` y `Specs.Dims`, ni que
 `Dims > 0` en un modelo de embedding.
 
-**Qué se rompe:** el usuario agrega un modelo nuevo con `default_dims: 4096` y `dims: 1024`
-(el caso "más dims es mejor"). La entrada es aceptada. `EffectiveDims()` devuelve **4096**
-(`catalog.go:89-94` no aplica ningún tope), que es lo que se usa como dimensión de la
+**Qué se rompía:** el usuario agrega un modelo nuevo con `default_dims: 4096` y `dims: 1024`
+(el caso "más dims es mejor"). La entrada era aceptada. `EffectiveDims()` devolvía **4096**
+(`catalog.go` no aplicaba ningún tope), que es lo que se usa como dimensión de la
 colección Qdrant y como sufijo de la clave del cache (`embed:<model>/4096`), contra un
-encoder que emite 1024. El error aflora en el embedder, no en la validación.
+encoder que emite 1024. El error aflloraba en el embedder, no en la validación.
 
-**Por qué importa:** el módulo valida siete cosas y deja pasar la única que produce
+**Por qué importa:** el módulo validaba siete cosas y dejaba pasar la única que produce
 vectores de dimensión incorrecta. Una entrada inválida es barata de rechazar en el
 `Validate` y cara de diagnosticar más adelante.
 
-**Nota:** el catálogo embebido sí es consistente — `catalog_test.go:114-116` lo comprueba
-para cuatro modelos—, pero esa consistencia es un accidente del dato, no una garantía del
-código.
+**Qué se hizo:**
+
+1. **`defaultDimsReason(m)`** (`catalog.go`) es la regla única: `default_dims` negativo es un
+   error de tipeo, `default_dims` mayor que `dims` es imposible (el modelo no produce más
+   dimensiones de las que declara). `default_dims` **menor** que `dims` sigue siendo legal: es
+   el truncado MRL, un subespacio que el modelo fue entrenado a soportar. Por eso la
+   comparación es `>` y no `!=`.
+2. **`Validate`** la aplica a cada entrada y nombra el modelo y los dos números:
+   `model "too-wide": default_dims (4096) no puede superar dims (1024)`.
+3. **El archivo del usuario no se cae entero.** Una entrada nueva con `default_dims` inválido se
+   avisa y se descarta (`dropUnusableModels`), igual que una entrada de embedding sin dims: el
+   resto de los pines del usuario siguen sirviendo.
+4. **Un override tampoco puede romperlo.** Un `override:` que dejaría al modelo pidiendo más
+   dimensiones de las que produce se descarta con aviso (`mergeOverrides`) y el catálogo
+   conserva su `default_dims`.
+
+**Por qué `>` y no `!=`:** `default_dims` menor que `dims` es una elección legítima (usar un
+subespacio del modelo); mayor es imposible, porque el modelo no produce más dimensiones de las
+que declara.
+
+**Nota:** el catálogo embebido sí era consistente — `catalog_test.go` lo comprueba para cuatro
+modelos—, pero esa consistencia era un accidente del dato, no una garantía del código. Ahora
+`t.Validate` la garantiza: `TestEmbeddedCatalogHasNoDefaultDimsAboveItsNative` recorre el
+catálogo embebido y falla si alguna entrada declara un `default_dims` por encima de sus dims.
+
+**Cubierto por:** `TestValidateRejectsDefaultDimsBiggerThanTheNativeDims`,
+`TestValidateRejectsNegativeDefaultDims`, `TestValidateAcceptsDefaultDimsZero`,
+`TestValidateAcceptsDefaultDimsBelowTheNativeDims`,
+`TestEmbeddedCatalogHasNoDefaultDimsAboveItsNative`,
+`TestLoadFileDropsAnEntryWithDefaultDimsAboveTheNativeDims` y
+`TestLoadFileRejectsAnOverrideWithDefaultDimsAboveTheNativeDims`
+(`internal/registry/default_dims_test.go`).
+
+**Fixture corregido:** `TestLoadFileDefaultDimsAreNotValidated` (`catalog_extra_test.go`) era un
+test de caracterización que **fijaba la ausencia de validación**: afirmaba que un
+`default_dims: 4096` con `dims: 1024` se aceptaba y que `EffectiveDims()` devolvía 4096. Su
+fixture declaraba un `default_dims` inválido, así que se corrigió: ahora se llama
+`TestLoadFileDropsAnEntryWithDefaultDimsAboveTheNativeDims` y afirma que la entrada se
+descarta con aviso.
 
 ---
 
