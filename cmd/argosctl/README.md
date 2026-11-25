@@ -110,11 +110,11 @@ modelos por defecto, Qdrant (dims de la colección contra la config), layout
 (opcional), providers de ONNX, GPU y Docker. Falla con código 1 si algo
 obligatorio falta; lo opcional se informa pero no rompe.
 
-## De qué depende y con qué flags se corre
+## Cómo lo consume otro módulo
 
-Este paquete no es importable: es `package main`. Nadie lo consume, así que
-esta sección dice de qué depende y con qué flags se corre, en vez de la firma
-de una API.
+Nadie lo importa: es la entrada. El binario se usa desde la terminal, así que
+en vez de la firma de una API esta sección dice de qué depende y con qué flags
+se corre.
 
 ### Depende de
 
