@@ -1,0 +1,179 @@
+# Bugs y refactors — `internal/mcp/tools`
+
+Inventario **de este paquete**. Los bugs del árbol MCP (los que abarcan varios
+paquetes) están en `internal/mcp/bugs.md`; acá solo van los que son de `tools` o
+que solo se ven desde acá.
+
+Severidades: **HIGH** = resultado incorrecto o pérdida de work · **MEDIUM** =
+comportamiento engañoso o crash · **LOW** = observabilidad o ergonomia.
+
+Los tres hallazgos de acá se verificaron con sondas (`zz_probe*_test.go`) escritas
+para el caso, corridas y **borradas** después: el repositorio no guarda las sondas.
+
+---
+
+## BUG-01 — `search` pierde `path_prefix` en el camino del daemon
+
+- **Severidad:** MEDIUM
+- **Ubicación:** `internal/mcp/tools/tools.go:45-51` (cuerpo de la petición) y
+  `internal/mcp/tools/tools.go:95-97` (el flag que sí se arma para el CLI)
+- **Tipo:** pérdida silenciosa de un parámetro del contrato
+
+### Qué se rompe
+
+`SearchInput` declara `path_prefix` y el schema lo publica al cliente, pero la
+petición que este paquete manda a `argosd` **no lo incluye**: el mapa del cuerpo
+tiene `query`, `db`, `k`, `model`, `exclude_dbs`, `max_per_file`, `min_score`,
+`rerank`, `mode`, `rerank_depth` y `filter`. `path_prefix` no está.
+
+El flag `--path-prefix` solo se arma en la rama del CLI (línea 95), que es la que
+se usa cuando `argosd` **no** responde. Con el daemon vivo —el caso normal— el
+parámetro no viaja y el filtro por carpeta **no se aplica**.
+
+Y no es un detalle del transporte: el daemon tampoco lo soporta. El tipo que
+`argosd` deserializa (`internal/service.SearchRequest`) no tiene campo
+`PathPrefix`, así que aunque se mandara, el servicio lo ignoraría.
+
+### Cómo se reproduce
+
+Sonda sobre el camino del daemon, con un `argosd` falso que registra el body:
+
+```
+daemon body: {"db":"","exclude_dbs":null,"filter":null,"k":0,"max_per_file":0,
+ "min_score":0,"mode":"","model":"","query":"hola","rerank":"","rerank_depth":0}
+cli calls: 0
+```
+
+`path_prefix` no está en el body y el CLI no se llamó. La tool devolvió
+resultados sin error.
+
+### Por qué importa
+
+El agente pide "buscá en `work`" y recibe resultados de todo el corpus, **sin
+error y sin aviso**: el resultado parece correcto y el filtro no se aplicó. Un
+agente que construye su contexto sobre esa respuesta cree que leyó una carpeta
+cuando leyó el vault entero.
+
+Además el comportamiento **depende del camino**: con el daemon caído el filtro
+funciona (va por el CLI), con el daemon vivo no. La misma tool, dos
+comportamientos, según la suerte.
+
+### Fix propuesto
+
+El arreglo tiene dos partes y ninguna es de este paquete:
+
+1. Agregar `PathPrefix` a `internal/service.SearchRequest` y al handler de
+   `internal/api`, y mandar el campo en el body de `tools.go:45-51`.
+2. Mientras tanto, **no publicar `path_prefix` en el schema** si el camino del
+   daemon no lo aplica: es mejor que el agente sepa que el parámetro no existe
+   a que lo use creyendo que filtra.
+
+---
+
+## BUG-02 — El contador de error sube **dos veces** por llamada fallida
+
+- **Severidad:** MEDIUM
+- **Ubicación:** `internal/mcp/tools/tools.go:476-479` (`Deps.run`) y
+  `internal/mcp/tools/tools.go:520-523` (`Deps.fail`)
+- **Tipo:** métrica que miente
+
+### Qué se rompe
+
+`Deps.run` cuenta el error y **después** arma el resultado con `d.fail`, que
+vuelve a contar el error:
+
+```go
+res, err := d.Runner.Run(ctx, args...)
+if err != nil {
+    d.failCount()          // cuenta 1
+    return d.fail(err)     // fail() llama a failCount() otra vez → cuenta 2
+}
+```
+
+El doble conteo ocurre solo en el camino **`err != nil`** del runner (binario
+inexistente, exec falló). El camino `res.ExitCode != 0` cuenta una sola vez,
+porque arma el resultado a mano y no pasa por `fail`.
+
+### Cómo se reproduce
+
+Sonda con un `argosctl` inexistente, una sola llamada a `doctor`:
+
+```
+metric line: argos_mcp_calls_total{outcome="error"} 2
+```
+
+Una llamada, dos en el contador.
+
+### Por qué importa
+
+`argos_mcp_calls_total` es la métrica que dice cuánto tráfico MCP hay y cuánto
+falla. Con el doble conteo, **el ratio de error se duplica justo en el caso que
+más se mira** (el runner falló, o sea el servidor está mal configurado) y una
+alarma por umbral de error se dispara sin causa. El mismo número de
+`outcome="error"` no se puede comparar con el de `outcome="ok"`.
+
+### Fix propuesto
+
+Que `fail` **no** cuente y que el conteo quede en un solo lugar, o que `run` no
+cuente y deje el conteo en `fail`. Elegir uno: el invariante es "una llamada =
+un incremento".
+
+---
+
+## BUG-03 — `Deps.Jobs == nil` hace **panic** y tumba el servidor MCP
+
+- **Severidad:** MEDIUM
+- **Ubicación:** `internal/mcp/tools/tools.go:236` (`job_status`), y las tools
+  `job_list` (línea 248) y `job_cancel` (línea 256)
+
+### Qué se rompe
+
+`Deps.Jobs` es un `*jobs.Manager`. Si viene `nil`, la primera tool de jobs
+desreferencia el puntero y **entra en panic dentro del handler MCP**. El SDK no
+lo recupera: el proceso del servidor muere.
+
+La sonda lo reprodujo:
+
+```
+panic: runtime error: invalid memory address or nil pointer dereference
+[signal SIGSEGV: segmentation violation code=0x1 addr=0x0]
+  jobs.(*Manager).GetWindow(0x0?, ...)
+      internal/mcp/jobs/jobs.go:127
+  tools.Register.func11(...)
+      internal/mcp/tools/tools.go:236
+```
+
+### Cómo se reproduce
+
+`tools.Register(srv, tools.Deps{Runner: r})` (sin `Jobs`) y llamar `job_status`.
+En producción `cmd/argos-mcp` siempre arma `Jobs`, así que hoy no se dispara —
+por eso es MEDIUM y no HIGH. Pero `Deps` es la API pública del paquete: cualquier
+consumidor futuro que olvide un campo mata el servidor en la primera tool de
+jobs.
+
+### Por qué importa
+
+Es el mismo patrón que el daemon ya resuelve bien: `Daemon == nil` se maneja con
+un error explícito ("argosd no está configurado"). `Jobs` no tiene el mismo
+tratamiento, y la asimetría es la que hace el crash.
+
+### Fix propuesto
+
+En las tres tools de jobs, devolver un error explícito si `d.Jobs == nil`, igual
+que hace `service_status` con el daemon. Opcionalmente, `Register` puede
+rechazar un `Deps` incompleto al arrancar, antes de registrar nada.
+
+---
+
+## Limitaciones documentadas (no son bugs)
+
+- **`models_install` descarga ~600 MB dentro de la llamada.** Es el BUG-02 del
+  árbol (`internal/mcp/bugs.md`): el trabajo pesado va por el canal síncrono.
+  Acá solo se registra que la tool que lo dispara es esta.
+- **La salida de stdout y stderr se mezclan.** Es el BUG-03 del árbol: el
+  `Deps.run` de este paquete (líneas 486-491) concatena los dos streams y el
+  JSON de la tool deja de parsear cuando el CLI escribe un aviso.
+- **Los jobs no tienen timeout.** Decisión del árbol: indexar puede llevar horas.
+- **`Runner` es un tipo concreto, no una interfaz.** Los tests usan un binario
+  falso (script de shell) en lugar de un doble. Limitación de testeabilidad
+  conocida.

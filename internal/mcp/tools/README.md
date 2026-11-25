@@ -1,0 +1,237 @@
+# internal/mcp/tools
+
+Registro de las **24 tools MCP** que exponen Argos. Cada tool traduce una llamada MCP en
+una invocación de `argosctl` o en una petición HTTP a `argosd`, y devuelve la salida
+cruda del CLI o el JSON del daemon.
+
+Este paquete **no implementa** búsqueda, indexado ni evaluación: las delega. Su trabajo
+es el contrato JSON (los `*Input` con su schema), el armado de argumentos, el mapeo de
+errores y el interruptor de solo lectura.
+
+El índice del árbol (las cuatro capas y cómo se encadenan) está en
+`internal/mcp/README.md`. Este README documenta **el paquete**, no el árbol.
+
+## Qué es y por qué existe
+
+Un agente que habla MCP necesita una superficie estable: nombres de tool, esquema de
+entradas y formato de salida. Implementar la lógica de negocio dentro del servidor MCP
+significaría duplicar la validación, la resolución de configuración y los formatos de
+error que ya viven en `argosctl`, y las dos copias divergirían.
+
+Por eso toda tool termina en el mismo código que usa el usuario en la terminal, o en el
+servicio que ya tiene los modelos cargados. El paquete existe para agregar **solo** lo
+que el MCP necesita y el CLI no tiene: contrato JSON, tools, jobs en segundo plano y un
+flag de solo lectura.
+
+## Qué NO hace
+
+- **No implementa búsqueda, indexado ni evaluación.** Las ejecuta `argosctl` (vía
+  `internal/mcp/runner`) o `argosd` (vía `internal/mcp/daemon`).
+- **No carga ni descarga modelos.** `models_load`, `models_unload`, `models_install` y
+  `models_use`talkean con el daemon o con el CLI; la memoria del modelo es de `argosd`.
+- **No valida el valor de los argumentos de negocio.** `config_set` solo restringe *qué
+  claves* se pueden escribir (`allowedKey`); el valor lo valida el CLI.
+- **No implementa los jobs.** Arranca el proceso y devuelve el `job_id`; el ciclo de vida
+  es de `internal/mcp/jobs`.
+- **No reintenta, no reordena y no transacciona.** Un error del CLI es un error de la tool.
+- **No habla con Qdrant ni con el vault.** No los conoce.
+
+## Features
+
+### Las 24 tools
+
+Registro en `Register` (`tools.go:35`). Todas reciben un `Deps` con el runner, el gestor
+de jobs, el cliente de `argosd`, el registro de métricas y el flag de solo lectura.
+
+| Tool | Qué ejecuta | Camino |
+|---|---|---|
+| `search` | `argosd`; si no responde, `argosctl search --json --local` | daemon primero, CLI de respaldo |
+| `service_status` | `GET /v1/status` | daemon |
+| `db_list` · `db_info` | `argosctl db list` · `db info <name>` | CLI |
+| `db_create` · `db_rm` | `argosctl db create <path>` · `db rm <name> --force` | CLI, escriben |
+| `models_load` · `models_unload` | `POST /v1/models/load` · `/unload` | daemon |
+| `models_install` · `models_use` · `models_catalog` | `argosctl models install --yes <id>` · `use <id>` · `catalog` | CLI |
+| `index` | job, o `argosctl index --dry-run` si `dry_run` | job o CLI |
+| `eval` | job | job |
+| `job_status` · `job_list` · `job_cancel` | — | `internal/mcp/jobs` |
+| `config_get` · `config_set` | `argosctl config get <key>` · `set <key> <value>` | CLI |
+| `snapshot_create` · `snapshot_list` · `snapshot_delete` · `snapshot_restore` | `argosctl snapshot ...` | CLI |
+| `doctor` · `paths` | `argosctl doctor` · `paths` | CLI |
+
+**Entrada:** los `*Input` de abajo, con el schema JSON que el SDK publica al cliente.
+**Salida:** el `TextContent` con la salida cruda del CLI, o el JSON del daemon tal cual
+viene. **Errores:** un `CallToolResult` con `IsError: true` y el mensaje del error; la
+tool nunca devuelve `error` de Go al SDK.
+
+### `search`: el daemon primero
+
+- **Entrada:** `SearchInput` (12 campos).
+- **Salida:** el JSON crudo de `argosd`, sin re-mapeo.
+- **Errores:** si `argosd` **responde con un status distinto de 200**, ese error es la
+  respuesta: se propaga con su status y su cuerpo y **no** se corre el CLI. Si
+  `argosd` **no responde** (error de transporte), se registra en el log y la búsqueda
+  sigue por `argosctl search --json --local`, que paga una carga de modelo por llamada.
+
+La distinción es la que sostiene el contrato: un error del daemon **es** la respuesta del
+daemon; el fallback al CLI solo existe para el daemon inalcanzable.
+
+### El modo solo lectura
+
+`Deps.ReadOnly` bloquea, antes de tocar el disco, las tools que escriben: `db_create`,
+`db_rm`, `models_install`, `models_use`, `config_set`, `snapshot_create`,
+`snapshot_delete`, `snapshot_restore`, `index` (sin `dry_run`) y `eval`.
+
+- **Salida del bloqueo:** un error con el texto `el servidor está en modo solo lectura`.
+- `index` con `dry_run` **sí** se permite: no escribe.
+- `db_rm` además exige `force: true`: sin él, la tool no invoca el CLI.
+
+### Métricas
+
+| Métrica | Labels | Cuándo |
+|---|---|---|
+| `argos_mcp_calls_total` | `outcome="ok"` \| `"error"` | una vez por llamada al CLI (`Deps.run`) |
+| `argos_mcp_search_total` | `source="daemon"` \| `"cli"` | una vez por búsqueda, según el camino |
+
+El registro es opcional: si `Deps.Metrics` es `nil`, las tools funcionan igual y no
+miden nada.
+
+## Cómo lo consume otro módulo
+
+```go
+// cmd/argos-mcp/main.go
+tools.Register(srv, tools.Deps{
+    Runner:   runner.New(bin, timeout, 256<<10),
+    Jobs:     jobs.New(jobRunner, 20),
+    Daemon:   daemon.New(*argosd),
+    Metrics:  reg,
+    ReadOnly: *readOnly,
+})
+```
+
+```go
+// Firma exacta de la entrada.
+func Register(s *mcp.Server, d Deps)
+
+type Deps struct {
+    Runner   *runner.Runner
+    Jobs     *jobs.Manager
+    Daemon   *daemon.Client
+    Metrics  *runtime.Registry
+    ReadOnly bool
+}
+```
+
+- **Qué recibe:** el servidor MCP y las dependencias. No devuelve nada: la tool queda
+  registrada en el servidor.
+- **Errores:** ninguno de Go. Un `Deps` con `Jobs` nil hace **panic** en las tools de job
+  (ver `bugs.md`); `Daemon` nil se maneja: las tools que lo necesitan devuelven un error
+  explícito, y `search` cae al CLI.
+- **Estado propio:** ninguno. Los jobs viven en `internal/mcp/jobs`; el daemon, en
+  `internal/mcp/daemon`.
+
+### Los `*Input` y su schema
+
+Cada struct lleva el schema en el tag `jsonschema`, que es lo que el cliente MCP ve:
+
+| Struct | Campos |
+|---|---|
+| `SearchInput` | `query`, `db`, `model`, `exclude_dbs`, `k`, `max_per_file`, `min_score`, `rerank`, `mode`, `rerank_depth`, `filter`, `path_prefix` |
+| `DBNameInput` | `name` |
+| `EvalInput` | `db`, `file`, `k`, `rerank`, `mode` |
+| `DBCreateInput` | `path`, `name`, `model` |
+| `IndexInput` | `db`, `path`, `full`, `dry_run`, `count_chunks` |
+| `DBOptInput` | `db` |
+| `SnapshotInput` | `db`, `name` |
+| `DBRmInput` | `name`, `force` |
+| `JobInput` | `id`, `offset`, `limit` |
+| `CatalogInput` | `task` |
+| `ModelKindInput` | `model` |
+| `ModelInput` | `id` |
+| `ConfigInput` | `key` |
+| `ConfigSetInput` | `key`, `value` |
+
+`SearchInput` es el único con 12 campos: `filter` es un `map[string]string` y se
+convierte en un `--filter clave=valor` por entrada.
+
+## Archivos
+
+| Archivo | Líneas | Qué hace | Expone | Depende de |
+|---|---|---|---|---|
+| `tools.go` | 559 | Registra las 24 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `DBNameInput`, `EvalInput`, `DBCreateInput`, `IndexInput`, `DBOptInput`, `SnapshotInput`, `DBRmInput`, `JobInput`, `CatalogInput`, `ModelKindInput`, `ModelInput`, `ConfigInput`, `ConfigSetInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+
+### Bloques de `tools.go`
+
+| Bloque | Líneas | Qué resuelve |
+|---|---|---|
+| `Register` | 35–384 | Las 24 tools: cada closure valida lo suyo (solo lectura, `force`, clave permitida), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
+| tipos de entrada | 386–470 | Los 15 `*Input` con su `jsonschema`; el contrato que ve el cliente |
+| helpers | 474–559 | `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+
+`Register` es el bloque grande: 350 de las 559 líneas. Cada tool son ~15 líneas de
+closure; el patrón es siempre el mismo (validar → armar args → ejecutar → envolver), y
+por eso el bloque grew sin necesidad de un archivo por familia.
+
+## Decisiones
+
+### El MCP llama al CLI, no lo reimplementa
+
+- **Por qué:** el CLI ya valida, resuelve configuración y formatea errores. Duplicarlo en
+  Go garantiza deriva entre las dos superficies.
+- **Alternativa descartada:** implementar búsqueda e indexado dentro del servidor MCP.
+- **Costo:** cada llamada paga el arranque de un proceso.
+
+### `argosd` primero en `search`
+
+- **Por qué:** el servicio tiene los modelos cargados; el camino CLI carga el modelo en
+  cada llamada.
+- **Alternativa descartada:** usar siempre el CLI (más simple, mucho más caro).
+- **Regla:** si `argosd` **responde con un error**, ese error es la respuesta y se
+  propaga. El fallback al CLI queda solo para el daemon **inalcanzable** (error de
+  transporte), y ahí se registra en el log.
+- **Costo:** un daemon inalcanzable se traduce en una caída al camino caro.
+
+### Los errores del daemon no se reescriben
+
+- **Por qué:** un error de `argosd` ya trae su status y su cuerpo. Prefijarlo o
+  reformatearlo cambia la causa real por otra.
+- **Alternativa descartada:** convertir todo error del daemon en un error genérico de la
+  tool.
+- **Costo:** el cliente ve el texto crudo de `argosd`; el prefijo `search: ` es lo único
+  que se agrega.
+
+### El modo solo lectura se aplica en el servidor, no en el CLI
+
+- **Por qué:** el flag `--read-only` es del servidor MCP, no del CLI. La comprobación
+  ocurre antes de construir el argv, así que un `db_rm` en modo lectura no **llama** al
+  CLI: no alcanza a borrar nada.
+- **Alternativa descartada:** pasar `--read-only` al CLI (no existe ese flag).
+- **Costo:** dos listas de tools que se pueden escribir — la del servidor y la del CLI —
+  que hay que mantener en sync.
+
+### La salida del CLI se devuelve cruda
+
+- **Por qué:** el CLI ya formatea su salida (`--json` donde corresponde). El servidor no
+  la re-parsea ni la re-serializa.
+- **Alternativa descartada:** devolver un objeto MCP estructurado con campos parseados.
+- **Costo:** la salida deja de ser JSON válido cuando el CLI escribe avisos por stderr
+  (ver `bugs.md`).
+
+## Instalación y actualización
+
+Va dentro del binario `argos-mcp`, que se publica en la imagen de Docker
+(`ghcr.io/below-z3r0/argos:<variante>`). No hay paso de instalación propio: el servicio
+corre `argos-mcp --argosctl=/usr/local/bin/argosctl --argosd=http://argosd:7712` (ver
+`compose.yaml`).
+
+Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
+
+Los flags que le importan a este paquete:
+
+| Flag | Default | Efecto |
+|---|---|---|
+| `--argosctl` | `PATH` o el repo hermano | Binario que ejecuta el runner |
+| `--argosd` | `http://127.0.0.1:7712` | URL del daemon; **vacío** desactiva el daemon y deja solo el CLI |
+| `--read-only` | `false` | Bloquea las tools que escriben |
+| `--timeout` | `60s` | Timeout por llamada al CLI |
+| `--job-timeout` | `0` (sin límite) | Timeout por job de `index`/`eval` |
+| `--addr` | `127.0.0.1:7711` | Dirección de escucha |

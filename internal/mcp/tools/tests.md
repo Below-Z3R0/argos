@@ -1,0 +1,95 @@
+# Tests — `internal/mcp/tools`
+
+## Cómo correrlos
+
+```bash
+cd /home/b3low-z3r0/Documents/Github/Argos/branches/docs-readmes-6
+go test ./internal/mcp/tools/ -v -count=1
+go test ./internal/mcp/tools/ -cover -count=1
+```
+
+Sin red, sin `argosd` real, sin Qdrant, sin modelo. Los tres dobles:
+
+| Doble | Qué simula |
+|---|---|
+| `fakeArgosctl` | Un `argosctl` de shell que responde según el subcomando |
+| `recordingArgosctl` | Un `argosctl` de shell que **graba cada invocación** (un argumento por línea, separadas por `---CALL---`) en un archivo |
+| `daemonStub` + `httptest.NewServer` | Un `argosd` en proceso que registra path, método y body |
+
+El `argosd` falso se levanta con `httptest`, así que vive en el proceso del test:
+no hay puerto fijo ni dependencias externas. El transporte MCP es
+`mcp.NewInMemoryTransports()`, y un test usa `httptest` con el handler
+Streamable HTTP para probar el camino HTTP completo.
+
+## Estado
+
+```
+Cobertura: 96.6% de statements del paquete
+Tests:     27 test funs (26 + 1 de contrato en vivo)
+```
+
+## Casos
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestToolsOverMCP` | El servidor publica las tools y las dos primeras responden por HTTP | `search` con `query`,`db`,`k`; `doctor` | JSON con `a.md`; texto `todo en orden` |
+| `TestReadOnlyBlocksWrites` | El modo solo lectura corta `config_set` | `key=index.dims`, `value=512` | Error con `solo lectura` |
+| `TestConfigSetRejectsUnknownKey` | `allowedKey` acepta claves conocidas y rechaza las demás | `index.dims` / `some.unknown` | Acepta la primera, rechaza la segunda |
+| `TestConfigSetRejectsUnknownKeyOverMCP` | Lo mismo, pero por el camino MCP completo | `unknown.key` | Error `no permitida` y **0 llamadas** al CLI |
+| `TestSearchUsesDaemonWhenAvailable` | Con daemon vivo, `search` va al daemon | `query=x` | El hit viene del daemon, no del CLI |
+| `TestToolArgumentAssembly` | **El argv exacto** de cada tool (20 casos en tabla) | Flags de `search`, `db`, `models`, `config`, `snapshot`, `doctor`, `paths`, `index` | Cada argv, comparado con `reflect.DeepEqual` |
+| `TestIndexWithoutDryRunRunsAsJob` | `index` sin `dry_run` arranca un **job** y devuelve `job_id` | `db`, `path`, `full` | JSON con `id`; argv `index --db kb --path /tmp/x --full` |
+| `TestEvalRunsAsJob` | `eval` arranca un job | `db`, `file`, `k`, `rerank`, `mode` | JSON con `id`; argv `eval --file q.yaml --db kb --k 5 --rerank off --mode dense` |
+| `TestModelsLoadUsesDaemonNotRunner` | `models_load` habla con el daemon y **no** con el CLI | `model=embed` | `POST /v1/models/load` con `{"model":"embed"}`; 0 llamadas al CLI |
+| `TestModelsUnloadUsesDaemonNotRunner` | Lo mismo para descargar | `model=embed` | `POST /v1/models/unload`; 0 llamadas al CLI |
+| `TestServiceStatusUsesDaemon` | `service_status` va al daemon | sin argumentos | `GET /v1/status` con `argos_knowledge` |
+| `TestDaemonErrorIsReportedForStatus` | Un error del daemon llega al cliente | daemon 502 | Error con `argosd:` |
+| `TestSearchPropagatesDaemonErrorWhenDaemonAnswers` | **BUG-01**: si el daemon responde con error, su error es la respuesta | daemon 502 con `doesn't exist` | Error con el cuerpo del daemon y `502`; **0 llamadas** al CLI |
+| `TestSearchFallsBackToCLIWhenDaemonIsUnreachable` | El fallback al CLI queda para el daemon inalcanzable | daemon con el puerto cerrado | La búsqueda funciona por el CLI |
+| `TestRunnerExitCodeBecomesToolError` | Un exit code distinto de 0 es un error de tool | `doctor` con `exit 3` | Error con el texto del CLI (`boom`) |
+| `TestRunnerFailureBecomesToolError` | Un fallo del runner es un error de tool | binario inexistente | Error con `runner:` |
+| `TestMissingDaemonIsReported` | Sin daemon, las tres tools que lo necesitan lo dicen | `service_status`, `models_load`, `models_unload` | Error con `argosd` en los tres |
+| `TestReadOnlyBlocksEveryWriteTool` | Las **10 tools que escriben** están bloqueadas (tabla con subtests) | `db_create`, `db_rm`, `models_install`, `models_use`, `config_set`, `snapshot_create`, `snapshot_delete`, `snapshot_restore`, `index`, `eval` | Error `solo lectura` y **0 llamadas** al CLI en todas |
+| `TestReadOnlyAllowsIndexDryRun` | `index --dry-run` **sí** corre en modo solo lectura | `db`, `dry_run` | Sin error; argv `index --db kb --dry-run` |
+| `TestDbRmRequiresForce` | `db_rm` exige `force=true` | `name=kb`, `force=false` | Error `force=true` y 0 llamadas al CLI |
+| `TestJobTools` | `job_status` y `job_cancel` con id inexistente; `job_list` vacío | `id=nope` | Errores `no existe`; lista vacía |
+| `TestJobStatusReturnsTheJob` | `job_status` devuelve el job que arrancó `index` | id real | JSON con `done:true` y el mismo `id` |
+| `TestMetricsCountCalls` | `argos_mcp_calls_total` cuenta `ok` y `error` | `doctor` + `db_rm` sin force | `outcome="ok" 1` y `outcome="error" 1` |
+| `TestMetricsCountDaemonSearch` | Una búsqueda por daemon cuenta `source="daemon"` | `query=hola` | `argos_mcp_search_total{source="daemon"} 1` |
+| `TestMetricsCountCLISearch` | Una búsqueda por CLI cuenta `source="cli"` y **no** `daemon` | daemon inalcanzable | `source="cli" 1` y sin `source="daemon"` |
+| `TestSnapshotArgs` | El argv de las cuatro tools de snapshot | 5 combinaciones de acción/base/nombre | `snapshot create`, `snapshot list --db kb`, `snapshot delete s1 --db kb`, … |
+| `TestAllowedKeyPrefixes` | Los prefijos de clave permitidos y los rechazados | 8 permitidas, 5 rechazadas | Acepta las primeras, rechaza las otras |
+| `TestLiveServer` | Contrato contra un `argos-mcp` **real** | `ARGOS_MCP_URL` | Ver abajo |
+
+`TestLiveServer` **skipea** salvo que se exporte `ARGOS_MCP_URL`: es el único test
+del paquete que no corre siempre, y por eso está al final de la lista.
+
+```
+go test ./internal/mcp/tools/ -run TestLiveServer -v   # skipea
+ARGOS_MCP_URL=http://127.0.0.1:7711 go test ./internal/mcp/tools/ -run TestLiveServer -v
+```
+
+## Qué NO está cubierto
+
+- **El camino del daemon con `path_prefix`.** El schema lo publica y el body que se
+  manda a `argosd` no lo incluye; no hay test que lo afirme. Ver BUG-01 en
+  `bugs.md`.
+- **El doble conteo del contador de error.** `TestMetricsCountCalls` mide una
+  llamada con `outcome="error"` y da 1, pero no pasa por el camino del runner que
+  duplica el conteo. Ver BUG-02 en `bugs.md`.
+- **`Deps.Jobs == nil`.** No hay test que arme un `Deps` incompleto: el crash se
+  ve solo si alguien lo escribe. Ver BUG-03 en `bugs.md`.
+- **La carrera entre la goroutine del job y quien serializa el `*Job`.** Los tests
+  leen el job por `jobs.Manager.Get` (que devuelve una copia), nunca por el
+  puntero que devuelve `Start`. Con `-race` la suite pasa; el problema aparece
+  cuando el consumidor usa el puntero. Ver `internal/mcp/jobs/bugs.md`.
+- **El error de `json.MarshalIndent`.** El `err` se descarta en las tres tools que
+  serializan un job (`tools.go:228`, `:240`, `:248`): si el job tuviera un campo
+  no serializable, la tool devolvería un resultado vacío en vez de un error. Hoy
+  no puede pasar (todos los campos son primitivos), pero el error está descartado.
+- **El contrato completo de las 24 tools.** `TestToolArgumentAssembly` fija el
+  argv de 20 de ellas; las que dependen del daemon y las de job se cubren en
+  tests propios. La lista de tools publicada al cliente se verifica solo por
+  conteo (`len(tools.Tools) < 10`), no nombre por nombre.
+- **El schema JSON que ve el cliente.** Ningún test inspecciona el `jsonschema` que
+  el SDK deriva de los `*Input`: un cambio de tag no lo detecta nadie.
