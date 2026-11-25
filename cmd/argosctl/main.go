@@ -163,22 +163,6 @@ func truncate(s string, n int) string {
 	return s[:n-1] + "…"
 }
 
-func orNoneList(values []string) []string {
-	if len(values) == 0 {
-		return []string{"ninguno"}
-	}
-	return values
-}
-
-func containsString(list []string, v string) bool {
-	for _, s := range list {
-		if s == v {
-			return true
-		}
-	}
-	return false
-}
-
 func firstN(s string, n int) string {
 	if len(s) <= n {
 		return s
