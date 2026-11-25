@@ -3,7 +3,7 @@
 > Nivel "país": dónde está lo que hace X y qué puede importar qué.
 > El nivel "estado" (qué hace cada módulo, archivo por archivo) vive en el `README.md` de cada
 > paquete. El nivel cross-file ("qué rompe si cambio esto") es el grafo de `docs/graph/`.
-> Medido el 2026-11-25 sobre `integracion-test`: 28 paquetes, 14.223 líneas de código y 25.906 de
+> Medido el 2026-11-25 sobre `mod/doctor`: 30 paquetes, 14.404 líneas de código y 26.445 de
 > test (ratio 1,8), sin ciclos de import.
 
 ## Las tres entradas
@@ -76,6 +76,11 @@ BUSCAR
 | `internal/resources` | qué hardware hay: RAM, GPU, disco |
 | `internal/runtime` | versión, métricas e init de ONNX (**instrumentación, no dominio**) |
 
+### Diagnóstico
+| Paquete | Concepto |
+|---|---|
+| `internal/doctor` | qué está bien y qué falta en el entorno: sondea y devuelve datos, no imprime |
+
 ### Composition root
 | Paquete | Concepto |
 |---|---|
@@ -98,8 +103,9 @@ BUSCAR
    `store/qdrant` las implementan.
 3. **`cmd/` no contiene reglas de negocio.** Parsea, llama e imprime.
 4. **`internal/runtime` lo importan todos y no importa a nadie**: es técnico y transversal.
-5. **`internal/wiring` es el composition root**: sólo `cmd/` lo importa, y él importa a los
-   dominios para conectarlos. No es un dominio: no define reglas, arma lo que las entradas piden.
+5. **`internal/wiring` es el composition root**: lo importan `cmd/` y `internal/doctor`, y él
+   importa a los dominios para conectarlos. No es un dominio: no define reglas, arma lo que las
+   entradas piden.
 6. **Sin ciclos.** Si aparece uno, el límite está mal puesto.
 
 ## Duplicación conocida (2026-11-25)
@@ -123,4 +129,3 @@ El catálogo tampoco: las dos entradas cargan el mismo con `registry.LoadEffecti
 
 - **Grafo cross-file**: `docs/graph/graphify-out/` no refleja el estado actual. Regenerar con
   `graphify extract . --out docs/graph/` antes de tocar código que cruce paquetes.
-- **`internal/doctor`**: el diagnóstico del entorno vive en `cmd/argosctl`.
