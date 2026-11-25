@@ -66,46 +66,50 @@ func exitCode(err error) int {
 
 var errUsage = errors.New("usage")
 
+// commands maps the first argument to its handler. Aliases share the entry so
+// adding a command is one line here and one function, not two edits.
+var commands = map[string]func([]string) error{
+	"version":    cmdVersion,
+	"--version":  cmdVersion,
+	"-v":         cmdVersion,
+	"help":       cmdHelp,
+	"-h":         cmdHelp,
+	"--help":     cmdHelp,
+	"init":       cmdInit,
+	"paths":      cmdPaths,
+	"models":     cmdModels,
+	"config":     cmdConfig,
+	"index":      cmdIndex,
+	"db":         cmdDB,
+	"search":     cmdSearch,
+	"service":    cmdService,
+	"snapshot":   cmdSnapshot,
+	"completion": cmdCompletion,
+	"eval":       cmdEval,
+	"doctor":     cmdDoctor,
+}
+
+func cmdVersion([]string) error {
+	fmt.Println(runtime.String())
+	return nil
+}
+
+func cmdHelp([]string) error {
+	usage()
+	return nil
+}
+
 func run(args []string) error {
 	if len(args) == 0 {
 		usage()
 		return errUsage
 	}
-	switch args[0] {
-	case "version", "--version", "-v":
-		fmt.Println(runtime.String())
-		return nil
-	case "help", "-h", "--help":
-		usage()
-		return nil
-	case "init":
-		return cmdInit(args[1:])
-	case "paths":
-		return cmdPaths(args[1:])
-	case "models":
-		return cmdModels(args[1:])
-	case "config":
-		return cmdConfig(args[1:])
-	case "index":
-		return cmdIndex(args[1:])
-	case "db":
-		return cmdDB(args[1:])
-	case "search":
-		return cmdSearch(args[1:])
-	case "service":
-		return cmdService(args[1:])
-	case "snapshot":
-		return cmdSnapshot(args[1:])
-	case "completion":
-		return cmdCompletion(args[1:])
-	case "eval":
-		return cmdEval(args[1:])
-	case "doctor":
-		return cmdDoctor(args[1:])
-	default:
+	cmd, ok := commands[args[0]]
+	if !ok {
 		usage()
 		return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
 	}
+	return cmd(args[1:])
 }
 
 func usage() {
