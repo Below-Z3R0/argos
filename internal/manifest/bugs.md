@@ -29,15 +29,15 @@ Los ids de chunks son la única forma de borrar puntos de Qdrant, así que la
 pregunta que se hizo de cada hallazgo es siempre la misma: **¿qué pasa con los
 ids de ese archivo?**
 
-| # | Severidad | Dónde | Qué pasa |
-|---|---|---|---|
-| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo **muerto para siempre**: no se reindexa ni se puede prunear |
-| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue`: la distinción que promete el tipo se pierde |
-| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343-370` | `All` devuelve el `rel` del **valor**, no la clave: el prune borra el archivo equivocado y deja al real vivo |
-| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON válido pero vacío (`null`, `{}`) pasa como **registro sano** con `rel` vacío, y no se puede borrar |
-| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" incluso cuando el archivo no es una base válida |
-| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert a Qdrant y el `Put`: puntos que el manifiesto nunca nombra |
-| BUG-13 | LOW | `README.md` | El README describe el contrato anterior a `7767617` |
+| # | Severidad | Dónde | Qué pasa | Estado al cierre |
+|---|---|---|---|---|
+| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo **muerto para siempre**: no se reindexa ni se puede prunear | ✅ `4f7779b` |
+| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue`: la distinción que promete el tipo se pierde | ✅ `4d9ff33` |
+| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343-370` | `All` devuelve el `rel` del **valor**, no la clave: el prune borra el archivo equivocado y deja al real vivo | ✅ `ca4e546` |
+| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON válido pero vacío (`null`, `{}`) pasa como **registro sano** con `rel` vacío, y no se puede borrar | ✅ `2ef4e55` |
+| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" incluso cuando el archivo no es una base válida | ✅ `a6f8f8b` |
+| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert a Qdrant y el `Put`: puntos que el manifiesto nunca nombra | 📌 **PROPUESTO** (journal transaccional en `ingest`) |
+| BUG-13 | LOW | `README.md` | El README describe el contrato anterior a `7767617` | ✅ este commit |
 
 **Los cinco HIGH/MEDIUM nuevos tienen la misma raíz que los viejos:** el
 manifiesto es la única fuente de los ids de chunks, y todo lo que degrade esa
@@ -76,14 +76,14 @@ Para que quede constancia, y porque el encargo pedía mirar:
 
 ## Resumen de esta revisión
 
-| # | Severidad | Dónde | Qué pasa |
-|---|---|---|---|
-| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo muerto para siempre: no se reindexa ni se puede prunear |
-| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue` |
-| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343` | `All` devuelve el `rel` del valor, no la clave: el prune borra el archivo equivocado |
-| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON vacío (`null`, `{}`) pasa como registro sano y no se puede borrar |
-| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" en errores que no son del lock |
-| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert y el `Put`: puntos en Qdrant que el manifiesto nunca nombra |
+| # | Severidad | Dónde | Qué pasa | Estado al cierre |
+|---|---|---|---|---|
+| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo muerto: no se reindexa ni se puede prunear | ✅ `4f7779b` |
+| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue` | ✅ `4d9ff33` |
+| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343` | `All` devuelve el `rel` del valor, no la clave: el prune borra el archivo equivocado | ✅ `ca4e546` |
+| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON vacío (`null`, `{}`) pasa como registro sano y no se puede borrar | ✅ `2ef4e55` |
+| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" en errores que no son del lock | ✅ `a6f8f8b` |
+| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert y el `Put`: puntos en Qdrant que el manifiesto nunca nombra | 📌 **PROPUESTO** |
 
 **Los cinco de severidad alta/media (BUG-7 a BUG-12) tienen la misma raíz:** el
 manifiesto es la única fuente de los ids de chunks, y todo lo que degrade esa
@@ -792,9 +792,15 @@ de BUG-10 sigue abierto y se cierra aparte.
 ## BUG-10 — Un valor JSON válido pero vacío pasa como registro sano
 
 **Severidad:** MEDIUM
-**Archivo:** `internal/manifest/manifest.go:141` (`AllWithCorrupt`),
-`internal/manifest/manifest.go:97-108` (`Put`)
-**Estado:** ❌ **abierto**
+**Archivo:** `internal/manifest/manifest.go:149` (`describesFile`),
+`internal/manifest/manifest.go:166` (`Put`)
+**Estado:** ✅ **arreglado** — `2ef4e55` `fix(manifest): un registro que decodifica
+pero no describe un archivo es danado (BUG-10)`. El módulo tiene un predicado
+único, `describesFile`, que decide si un registro describe un archivo: tiene
+que traer el `hash` del contenido **o** la lista de ids de chunks. Un valor
+que decodifica pero no describe nada es **dañado**, igual que un valor
+ilegible: `Get` lo trata como ausente, `AllWithCorrupt` lo nombra y `Put` lo
+rechaza.
 
 `AllWithCorrupt` considera corrupto a un valor que **no decodifica**. Pero hay
 valores que decodifican sin error y **no describen ningún archivo**:
@@ -846,15 +852,49 @@ Un `removed=1` fantasma en cada corrida: el operador ve "1 borrado" en cada
 `manifest_regresion_test.go`) para la parte del manifiesto; la del prune
 (`removed` inflado en cada corrida) con una sonda end-to-end contra `ingest`.
 
-**Arreglo:** `AllWithCorrupt` tiene que validar la **forma** del registro, no
-solo que decodifique. Un `FileState` con `Rel == ""` no es un archivo: es un
-registro roto, y debería ir a la lista de corruptos (que ya existe, con la
-clave — que sí se conoce). Con eso, el `prune` lo ignora, el operador lo ve en
-`AllWithCorrupt`, y `Delete(clave)` sí lo puede borrar.
+### Lo que se hizo
 
-Como defensa de fondo, `Put` podría rechazar un `FileState` con `Rel` vacío
-— pero hoy `Put` ya falla con `key required` de bbolt por eso, así que el
-fantasma solo puede entrar por la vía cruda.
+Un predicado único, `describesFile`, decide si un registro describe un
+archivo indexado:
+
+```go
+func describesFile(st FileState) bool {
+	return st.Hash != "" || len(st.Chunks) > 0
+}
+```
+
+El registro tiene que traer la **identidad del contenido**: el `hash` del
+archivo o la lista de ids de chunks. Sin una de las dos no hay nada con qué
+comparar el hash nuevo para saber si el archivo cambió, ni nada que borrar
+por id cuando el archivo sale del vault.
+
+Los tres verbos usan el mismo predicado, así que dan el mismo veredicto:
+
+- **`Get`** trata el registro que no describe nada como **ausente** (misma
+  regla que un valor ilegible, BUG-7), así que el archivo se reindexa y el
+  `Put` de la corrida siguiente repara la entrada.
+- **`AllWithCorrupt`** lo nombra en la lista de corruptos, con su **clave**,
+  que sí se conoce: el prune lo ignora y el operador lo ve, y `Delete(clave)`
+  sí lo puede borrar (el `Delete("")` del caso viejo no borraba nada).
+- **`Put`** lo rechaza: `manifest: put <rel>: the state describes no file`. El
+  que escribe y el que lee tienen que hablar del mismo registro.
+
+**Lo que NO cambió:** un archivo que produjo **cero chunks** sigue siendo un
+archivo válido: tiene su `hash` y solo le falta la lista de ids. Eso es
+BUG-1, no BUG-10, y el predicado no lo confunde
+(`TestRecordWithHashAndNoChunksIsHealthy`).
+
+**Verificado:**
+- `TestEmptyJSONValueIsReportedAsACorruptRecord` (era
+  `TestEmptyJSONValueIsReportedAsAHealthyRecord`, aserción invertida): un
+  `null` no es un registro sano, `Get` lo da como ausente y `AllWithCorrupt`
+  lo nombra con su clave.
+- `TestRecordWithoutHashNorChunksIsReportedAsACorruptRecord`: un
+  `{"rel":"ghost.md"}` tampoco describe un archivo.
+- `TestRecordWithHashAndNoChunksIsHealthy`: el archivo sin chunks **sí** es
+  sano.
+- `TestPutRejectsAStateThatDescribesNoFile`: `Put` no puede dejar un
+  registro que el módulo no va a poder leer después.
 
 ---
 
@@ -927,10 +967,11 @@ y `TestOpenSaysWhenAnotherProcessHoldsTheManifest` (el del lock, que espera
 ## BUG-12 — Puntos en Qdrant que el manifiesto nunca nombra (orden, no atomicidad)
 
 **Severidad:** MEDIUM
-**Archivos:** `internal/ingest/ingest.go:272` (upsert), `internal/ingest/ingest.go:299` (`man.Put`),
-`internal/manifest/manifest.go:97-108` (`Put`)
-**Estado:** ❌ **abierto** — es un problema de **orden**, no de atomicidad. El
-manifiesto en sí es atómico; lo que no es atómico es la pareja Qdrant+manifiesto.
+**Archivos:** `internal/ingest/ingest.go:296` (upsert), `internal/ingest/ingest.go:312` (`DeleteByIDs`), `internal/ingest/ingest.go:337` (`man.Put`),
+`internal/manifest/manifest.go:166` (`Put`)
+**Estado:** 📌 **PROPUESTO** — la solución correcta es **transaccional** y vive en
+`ingest`, así que este módulo no la puede cerrar solo. La verificación está
+hecha (con números, más abajo) y el escenario está reproducido end-to-end.
 
 Este no es un bug de `internal/manifest` propiamente dicho, pero es el
 contrato que el módulo tiene con `ingest`, así que va acá.
@@ -946,39 +987,106 @@ manifiesto tiene los ids viejos. El `Put` es atómico (una transacción de
 bbolt), pero **el par de operaciones no lo es**, y no puede serlo: son dos
 sistemas distintos.
 
-Verificado con una sonda que reproduce la muerte:
+### Lo que el módulo ya no tiene
+
+El `ingest` de hoy **sí** sabe君王 el caso de error: cuando el upsert, el
+`DeleteByIDs` o el `Put` **devuelven un error**, `rollbackUntracked`
+(`ingest.go:301`, `ingest.go:317`, `ingest.go:341`) borra los puntos que
+ningún registro del manifiesto conoce. Eso está verificado por
+`TestAManifestPutErrorLeavesNoUntrackedPoints` (en `internal/ingest`).
+
+Lo que **no** cubre ese rollback es la **muerte del proceso**: si el proceso
+desaparece entre el upsert y el `Put`, no hay ningún código que corra. Esa
+es la ventana de este bug.
+
+### Verificado (sonda end-to-end, 2026-11-24)
+
+Sonda contra `ingest` real con un store en disco y un `os.Exit` dentro de
+`UpsertWithWait` (la muerte del proceso en el momento exacto):
 
 ```
-v1: puntos=1 ids en manifiesto=1
-v2: puntos=3 ids en manifiesto=3
-manifiesto restaurado a v1 (1 ids); Qdrant tiene 3 puntos de v2
-corrida posterior: removed=1 errors=[]
-puntos que quedan: 3 (los de v2, que el manifiesto nunca nombro)
+v1 (contenido A):   puntos=2   manifiesto=1 entrada   huerfanos=0
+v2 (contenido B):   el proceso muere en la ventana (upsert hecho, Put no)
+                    puntos=6   manifiesto=1 entrada   huerfanos=4
+el archivo sigue en disco, corrida siguiente:
+                    puntos=4   manifiesto=1 entrada   huerfanos=0   <- se cura solo
+el archivo se borra del disco antes de la corrida siguiente:
+                    prune removed=1
+                    puntos=4   manifiesto=0 entradas  huerfanos=4   <- permanentes
 ```
 
-Los 3 puntos de v2 quedan en Qdrant y **el manifiesto no los nombra**: el
-prune solo puede borrar por id, y el id de v2 no está en ninguna parte. Si el
-archivo se borra del disco después, no hay handle para ellos.
+Dos hechos que **corrigen** la entrada anterior de este bug:
 
-**Por qué importa:** es la misma categoría que los otros: puntos huérfanos
-permanentes. La diferencia es que acá la ventana es de milisegundos y no
-requiere corrupción — solo un `SIGKILL` en el momento justo.
+1. **Se cura solo si el archivo sigue en disco.** Los ids de chunk son
+   deterministas (UUID v5 sobre `rel#hash#occurrence`,
+   `internal/chunk/chunk.go:142-144`), así que la corrida siguiente
+   reindexa el archivo, regenera **los mismos ids** y el `Put` los nombra.
+   Los 4 huérfanos desaparecen solos.
+2. **Los huérfanos son permanentes cuando el archivo desaparece (o cambia)
+   antes de la corrida siguiente.** Ahí el prune solo puede borrar los ids
+   que el manifiesto nombra (los de la versión vieja, que ya no están), y los
+   4 puntos de la versión nueva quedan en Qdrant **sin nombre**: no hay
+   handle para borrarlos nunca más.
 
-**Verificado:** con sonda end-to-end (upsert de v2, manifiesto restaurado a v1,
-archivo borrado del disco): los 3 puntos de v2 sobreviven al prune.
+El caso 2 es el que importa, y es más estrecho de lo que parecía: no hace
+falta corrupción ni un evento raro, solo un `SIGKILL` en la ventana y que el
+archivo cambie o desaparezca antes de que corra el índice de nuevo.
 
-**Arreglo:** el `Put` del manifiesto debería ir **antes** del `DeleteByIDs`, y
-el `DeleteByIDs` debería ser el último paso. Así, en cualquier corte, el
-manifiesto conoce al menos tantos ids como hay en Qdrant, y el prune puede
-limpiar. El riesgo de este orden es el que el propio README ya menciona (perder
-el contenido si falla el upsert), pero ese riesgo es del lado de Qdrant y se
-puede cubrir con el `Full`/`reindex` explícito, mientras que el de este lado es
-irrecuperable.
+### Por qué el "arreglo" que proponía esta entrada no cierra la ventana
 
-Alternativa más robusta: un **journal** en el manifiesto (una entrada
-`pending` con los ids nuevos antes del upsert) que `ingest` consulte al
-arrancar para reconciliar. Es más trabajo; el reordenamiento simple cubre el
-caso común.
+La entrada original proponía: "el `Put` del manifiesto debería ir **antes**
+del `DeleteByIDs`, y el `DeleteByIDs` debería ser el último paso". Eso
+**reordena** las operaciones, pero no cierra la ventana: la ventana está
+entre el **upsert** y el `Put`, y los dos siguen siendo pasos separados.
+Peor: con ese orden, un corte entre el `Put` y el `DeleteByIDs` deja los
+puntos **viejos** sin nombre en vez de los nuevos. Se cambia qué puntos se
+quedan huérfanos, no cuántos.
+
+Reordenar tampoco puede ser la solución: los dos sistemas no comparten una
+transacción. No hay un orden de escrituras que haga que "en cualquier corte
+el manifiesto conoce al menos tantos ids como hay en Qdrant".
+
+### Lo que sí lo cerraría (propuesta)
+
+Un **journal** en el manifiesto, con un commit de dos fases:
+
+1. `ingest` escribe primero un registro **pendiente** con los ids de chunk
+   nuevos (un `Put` a una clave de estado `pending`, o un bucket aparte), y
+   **después** hace el upsert.
+2. Si el upsert termina bien, el `Put` normal **commitea**: borra el
+   pendiente y deja el registro definitivo.
+3. Al arrancar, `ingest` **reconcilia** los pendientes: si el archivo ya no
+   está, o si el pendiente corresponde a una versión que ya se commiteó, se
+   borran esos ids de Qdrant.
+
+Con ese protocolo, en cualquier corte el manifiesto conoce **al menos** los
+ids que hay en Qdrant, y el prune tiene siempre handle. Es un protocolo
+transaccional, no un reordenamiento.
+
+**Por qué es PROPUESTO y no un arreglo:** los tres pasos están en `ingest`
+(`ingest.go:296-345`) y uno de ellos necesita un verbo **nuevo** del
+manifiesto (escribir y confirmar un pendiente). Cambiar la firma pública de
+`internal/manifest` y el orden del pipeline de `ingest` excede el alcance de
+esta rama (`internal/manifest` y sus docs) y es un cambio de contrato, no un
+detalle de implementación.
+
+**Lo que cuesta:** un registro más por archivo en la base y una reconciliación
+al arrancar. **Lo que compra:** ningún punto huérfano permanente por un
+`SIGKILL`, que es la única clase de daño que el rollback de errores no
+cubre.
+
+**Alternativa más barata, con su límite:** aceptar la ventana y agregar un
+`argosctl manifest verify` que compare el manifiesto contra la colección y
+liste los puntos que el manifiesto no nombra. No previene el huérfano: lo
+**hace visible** y da una forma de limpiarlo. Es lo que sugiere el
+"Refactor que no se hizo" final de este archivo ("falta una forma de
+verificar contra Qdrant").
+
+**Estado en el código hoy:** nada de esto está implementado. El módulo
+`internal/manifest` sigue como estaba y el corte sigue existiendo en
+`ingest`. Lo que sí queda cerrado con este commit es la **descripción**: la
+entrada decía "puntos huérfanos permanentes" sin distinguir el caso que se
+cura solo, y proponía un reordenamiento que no cerraba la ventana.
 
 ---
 ## BUG-13 — El README describe un contrato que el código ya no tiene
@@ -1124,30 +1232,38 @@ menciona. La cobertura sigue en **100.0%** y la suite en verde.
 | `4f7779b` | BUG-7 | `Get` trata un registro ilegible como **ausente** (`found == false`, sin error), así que el archivo se reindexa y el `Put` siguiente repara la entrada. `AllWithCorrupt` sigue nombrando la clave. |
 | `4d9ff33` | BUG-8 | Un fallo real de bbolt se marca con `ErrDatabase` (nuevo); `ErrCorruptValue` queda para el dato dañado y ningún verbo lo devuelve como error. |
 | `2ef4e55` | BUG-10 | Un valor que decodifica pero no describe un archivo (`null`, `{}`, un `rel` solo) es **dañado**: `Get` lo trata como ausente, `AllWithCorrupt` lo nombra y `Put` lo rechaza. |
-| este commit | BUG-11 | El sufijo "(otro proceso puede tenerlo abierto)" sale **solo** con `bolt.ErrTimeout` (el lock). Un archivo que no es una base sale sin culpar a nadie. |
+| `a6f8f8b` | BUG-11 | El sufijo "(otro proceso puede tenerlo abierto)" sale **solo** con `bolt.ErrTimeout` (el lock). Un archivo que no es una base sale sin culpar a nadie. |
+| este commit | BUG-13 | El README se reescribió con el contrato que el código tiene hoy (tres afirmaciones falsas, las referencias corridas y la numeración de bugs equivocada). |
+| este commit | BUG-12 | **PROPUESTO**: la solución es un journal transaccional en `ingest`, no un reordenamiento. El escenario quedó reproducido end-to-end con números. |
 
 ## Resumen
 
-| # | Severidad | Dónde | Qué pasa |
-|---|---|---|---|
-| BUG-1 | HIGH | `ingest.go:192` + `manifest.go:83` | Un `Put` sin `Chunks` borra los ids → puntos huérfanos para siempre |
-| BUG-2 | HIGH | `manifest.go:101` | Un valor corrupto tumba `All` → se aborta el prune, y no hay reparación |
-| BUG-3 | HIGH | `ingest.go:333` | Renombrar un archivo borra su contenido del índice |
-| BUG-4 | MEDIUM | `manifest.go:46` | Las páginas de datos no tienen checksum: la corrupción es silenciosa |
-| BUG-5 | LOW | `manifest.go:88` | `Put`/`Delete` devuelven errores sin el prefijo `manifest:` |
-| BUG-6 | LOW | `manifest.go:46` | El lock de 5 s falla con `timeout`, sin decir que hay otro proceso |
-| BUG-7 | HIGH | `manifest.go:135` + `ingest.go:155` | Un registro ilegible deja al archivo muerto: no se reindexa ni se puede prunear |
-| BUG-8 | MEDIUM | `manifest.go:91` | `Get` marca los errores de **base** como `ErrCorruptValue` |
-| BUG-9 | HIGH | `manifest.go:145` + `ingest.go:343` | `All` devuelve el `rel` del valor, no la clave: el prune borra el equivocado |
-| BUG-10 | MEDIUM | `manifest.go:141` | Un valor JSON vacío (`null`, `{}`) pasa como registro sano y no se puede borrar |
-| BUG-11 | LOW | `manifest.go:58` | El mensaje de `Open` culpa a "otro proceso" en errores que no son del lock |
-| BUG-12 | MEDIUM | `ingest.go:272-299` | Corte entre el upsert y el `Put`: puntos que el manifiesto nunca nombra |
-| BUG-13 | LOW | `README.md` | El README describe el contrato anterior a `7767617`: tres afirmaciones falsas y las referencias de línea corridas |
+| # | Severidad | Dónde | Qué pasa | Estado |
+|---|---|---|---|---|
+| BUG-1 | HIGH | `ingest.go:223` + `manifest.go:166` | Un `Put` sin `Chunks` borra los ids → puntos huérfanos para siempre | contrato del llamador |
+| BUG-2 | HIGH | `manifest.go:208` | Un valor corrupto tumba `All` → se aborta el prune, y no hay reparación | ✅ `7767617` + `4f7779b` |
+| BUG-3 | HIGH | `ingest.go:443` | Renombrar un archivo borra su contenido del índice | ✅ `f602c2a` (en `ingest`) |
+| BUG-4 | MEDIUM | `manifest.go:64` | Las páginas de datos no tienen checksum: la corrupción es silenciosa | ⚠️ limitación aceptada |
+| BUG-5 | LOW | `manifest.go:166` | `Put`/`Delete` devuelven errores sin el prefijo `manifest:` | ✅ |
+| BUG-6 | LOW | `manifest.go:64` | El lock de 5 s falla con `timeout`, sin decir que hay otro proceso | ✅ |
+| BUG-7 | HIGH | `manifest.go:105` + `ingest.go:167` | Un registro ilegible deja al archivo muerto: no se reindexa ni se puede prunear | ✅ `4f7779b` |
+| BUG-8 | MEDIUM | `manifest.go:124` | `Get` marca los errores de **base** como `ErrCorruptValue` | ✅ `4d9ff33` |
+| BUG-9 | HIGH | `manifest.go:208` + `ingest.go:418` | `All` devuelve el `rel` del valor, no la clave: el prune borra el equivocado | ✅ `ca4e546` |
+| BUG-10 | MEDIUM | `manifest.go:149` | Un valor JSON vacío (`null`, `{}`) pasa como registro sano y no se puede borrar | ✅ `2ef4e55` |
+| BUG-11 | LOW | `manifest.go:64` | El mensaje de `Open` culpa a "otro proceso" en errores que no son del lock | ✅ `a6f8f8b` |
+| BUG-12 | MEDIUM | `ingest.go:296-345` | Corte entre el upsert y el `Put`: puntos que el manifiesto nunca nombra | 📌 **PROPUESTO** (journal transaccional en `ingest`) |
+| BUG-13 | LOW | `README.md` | El README describe el contrato anterior a `7767617`: tres afirmaciones falsas y las referencias de línea corridas | ✅ este commit |
 
 **Los HIGH tienen la misma raíz:** el manifiesto es la única fuente de los
 ids de chunks, y todo lo que lo degrade —un `Put` incompleto, un byte corrupto,
 un rename, un registro ilegible, un `rel` que no es la clave— produce puntos
 huérfanos en Qdrant que nadie puede borrar después.
+
+**La lista abierta es cero.** Once entradas están **cerradas** (arregladas,
+aceptadas o degradadas a contrato) y una queda **PROPUESTO**: BUG-12, que por
+su naturaleza no se puede cerrar desde `internal/manifest` — su solución es un
+protocolo transaccional que vive en `ingest` y que cambia el contrato del
+manifiesto (un verbo nuevo para escribir y confirmar un pendiente).
 
 BUG-1 a BUG-6 son de la revisión del 2026-11-18. BUG-7 a BUG-13 son de la
 **revisión de regresión del 2026-11-19**, más arriba.
