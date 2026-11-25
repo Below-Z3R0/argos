@@ -24,7 +24,8 @@ if err := yaml.Unmarshal(data, &user); err != nil {
 }
 ```
 
-Y `openCatalog` no cae al catálogo embebido cuando `LoadFile` falla:
+Y `openCatalog` (el código de la época; hoy es `registry.LoadEffective`) no cae al catálogo
+embebido cuando `LoadFile` falla:
 
 ```go
 if _, err := os.Stat(user); err == nil {
@@ -415,8 +416,8 @@ que `Load()` sí las mergea (ver BUG-4). El merge real vive en `LoadFile`, que a
 *revalida* el catálogo entero después de mergear (`catalog.go:149-151`).
 
 Efecto secundario: `Load()` re-parsea el YAML embebido en cada llamada. Es barato y
-deliberado (el usuario puede editar el catálogo entre llamadas), pero multiplicado por
-`openCatalog` en cada subcomando es trabajo innecesario.
+deliberado (el usuario puede editar el catálogo entre llamadas), pero multiplicado por la
+carga del catálogo en cada subcomando es trabajo innecesario.
 
 ---
 

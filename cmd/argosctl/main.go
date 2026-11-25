@@ -146,17 +146,6 @@ func loadConfig() (config.Config, string, error) {
 	return cfg, path, err
 }
 
-func openCatalog() (*registry.Catalog, error) {
-	user, err := registry.UserCatalogPath()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(user); err == nil {
-		return registry.LoadFile(user)
-	}
-	return registry.Load()
-}
-
 func taskOrAll(v string) (string, error) {
 	switch v {
 	case "", "all":
@@ -310,7 +299,7 @@ func modelsList(args []string) error {
 	if err != nil {
 		return err
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -388,7 +377,7 @@ func modelsCatalog(args []string) error {
 	if err != nil {
 		return err
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -439,7 +428,7 @@ func modelsShow(args []string) error {
 	if fs.NArg() != 1 {
 		return fmt.Errorf("%w: models show <id>", errUsage)
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -508,7 +497,7 @@ func modelsInstall(args []string, use bool) error {
 	if fs.NArg() == 0 {
 		return fmt.Errorf("%w: falta el id del modelo", errUsage)
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -609,7 +598,7 @@ func modelsRemove(args []string) error {
 	if fs.NArg() != 1 {
 		return fmt.Errorf("%w: models remove <id>", errUsage)
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -655,7 +644,7 @@ func modelsVerify(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -699,7 +688,7 @@ func modelsSync(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -842,7 +831,7 @@ func cmdDoctor(args []string) error {
 		fmt.Printf("vault    ✓ %s\n", cfg.Paths.Vault)
 	}
 
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		fmt.Printf("catálogo ✗ %v\n", err)
 		ok = false
@@ -1196,7 +1185,7 @@ func setKey(cfg *config.Config, key, value string) error {
 func warnDimsMismatch(cfg config.Config) {
 	want := cfg.Index.Dims
 	if want == 0 {
-		if cat, err := openCatalog(); err == nil {
+		if cat, err := registry.LoadEffective(); err == nil {
 			if m, err := cat.Get(cfg.Defaults.Embedding); err == nil {
 				want = m.EffectiveDims()
 			}
@@ -1443,7 +1432,7 @@ func cmdIndex(args []string) error {
 
 // runIndex wires the real pipeline: model, Qdrant, manifest and ingest.
 func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunking, full bool, manifestPath string, partial bool) error {
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -1648,7 +1637,7 @@ type chunkSummary struct {
 // chunkStats parses and chunks the selected files with the real tokenizer of
 // the default embedding model, so the numbers match what indexing would do.
 func chunkStats(cfg config.Config, files []vault.File, chunkCfg config.Chunking) (chunkSummary, error) {
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return chunkSummary{}, err
 	}
@@ -1806,7 +1795,7 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	if len(positional) != 1 {
 		return fmt.Errorf("%w: db create <carpeta> [--name N] [--model M]", errUsage)
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -2079,7 +2068,7 @@ func hybridEnabled(cfg config.Config, mode string) bool {
 // same engine as the daemon, so fusion and filters cannot drift between the
 // two paths.
 func localEngineSearch(cfg config.Config, db, modelFilter, excludeDB, query string, k, maxPerFile int, minScore float64, rerankMode, mode string, depth int, asJSON, explain bool, filter map[string]string) error {
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}
@@ -2717,7 +2706,7 @@ func dbReindex(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	if newModel != "" {
 		model = newModel
 	}
-	cat, err := openCatalog()
+	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
 	}

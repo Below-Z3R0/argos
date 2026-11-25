@@ -43,7 +43,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("argosd: %v", err)
 	}
-	catalog, err := registry.Load()
+	catalog, err := registry.LoadEffective()
 	if err != nil {
 		log.Fatalf("argosd: %v", err)
 	}

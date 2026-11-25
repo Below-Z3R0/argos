@@ -103,13 +103,14 @@ Medida con ventanas de tokens sobre el código; el detalle está en
 | Qué | Dónde | Consecuencia |
 |---|---|---|
 | El motor se arma dos veces | `argosd/main.go` y `argosctl` (`localEngineSearch`) | 66 líneas gemelas que ya divergieron en un detalle |
-| El catálogo se carga distinto | `registry.Load()` en el daemon vs `openCatalog()` en el CLI | **el daemon ignora el catálogo del usuario** |
 | Qdrant se abre en 9 lugares | 8 en `argosctl`, 1 en `argosd` | 9 copias del mismo `SplitHostPort` |
 | `embed` y `rerank` repiten el ciclo ONNX | `NewORT`/`New`, `runGroup`/`runBatch` | 52 y 133 ventanas compartidas |
 | `parse` repite el armado de secciones | `docx`, `html`, `markdown` | 126 ventanas |
 
-El destino de las tres primeras es un `internal/wiring` (composition root compartido). Las otras dos
+El destino de las dos primeras es un `internal/wiring` (composition root compartido). Las otras dos
 son las fases F2 y F5 del plan de refactors.
+
+El catálogo ya no está en la lista: las dos entradas cargan el mismo con `registry.LoadEffective()`.
 
 ## Lo que falta
 

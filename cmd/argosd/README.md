@@ -19,6 +19,10 @@ La frontera es deliberada:
 - Este binario solo arma el motor (`internal/service`) y le pone un servidor
   HTTP encima (`internal/api`).
 
+El daemon carga el catálogo con `registry.LoadEffective()`, o sea el embebido con el overlay del
+usuario aplicado: el servicio y el CLI tienen que ver el mismo catálogo, o indexás con uno y
+servís búsquedas con otro.
+
 ## Qué NO hace
 
 - **No indexa.** `argosctl index` escribe en Qdrant; el servicio solo lee.
@@ -96,7 +100,7 @@ flags se corre.
 | Dependencia | Para qué |
 |---|---|
 | `internal/config` | `config.FilePath` y `config.Load`: el home, Qdrant y los recursos |
-| `internal/registry` | `registry.Load`: el catálogo de modelos |
+| `internal/registry` | `registry.LoadEffective`: el catálogo de modelos (el embebido con el overlay del usuario) |
 | `internal/models` | `models.New`: dónde están los modelos instalados |
 | `internal/embed` | `embed.NewORT` y `embed.DiscoverRuntime`: el embedder y la biblioteca de ONNX |
 | `internal/rerank` | `rerank.New`: el reranker |

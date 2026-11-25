@@ -21,20 +21,24 @@ Hay dos catálogos y son cosas distintas:
    (`catalog.go:19`). Viaja con el ejecutable: no se puede perder ni corromper en disco.
 2. **Catálogo del usuario** — `models.yaml` en la raíz de estado, el override opcional.
 
-Lo que **no** existe es una función que cargue ambos a la vez. Hay dos:
+Hay tres funciones de carga:
 
 | Función | Qué carga | Mergea el del usuario |
 |---|---|---|
 | `Load()` | Sólo el embebido | No |
 | `LoadFile(path)` | El embebido **más** el archivo de `path` | Sí |
+| `LoadEffective()` | El embebido **más** el archivo del usuario, si existe | Sí |
 
 `LoadFile` lee el archivo, parsea el embebido, aplica el merge sobre el resultado y **revalida**
 el catálogo entero. `Load()` no toca el disco: re-parsea el YAML embebido en cada llamada.
 
-Quién usa cuál es decisión del cliente, no del módulo: `cmd/argosctl/main.go:149` hace `os.Stat`
-sobre `UserCatalogPath()` y elige `LoadFile` si el archivo existe, `Load` si no.
-`cmd/argosd/main.go:46` llama `Load()` y por lo tanto **el daemon nunca ve el catálogo del
-usuario**.
+`LoadEffective()` compone las dos: hace `os.Stat` sobre `UserCatalogPath()`, y si el archivo
+existe va por `LoadFile`; si no existe —el caso normal— devuelve `Load()`.
+
+**Las dos entradas usan `LoadEffective()`**: `cmd/argosd/main.go:46` y las 14 llamadas de
+`cmd/argosctl/main.go`. Antes el daemon llamaba `Load()` y el CLI elegía por su cuenta:
+indexabas con un catálogo y servías búsquedas con otro, y los overrides del usuario los ignoraba
+en silencio el servicio que contestaba.
 
 ### La regla de merge, exacta
 
@@ -199,7 +203,7 @@ mezcladas.
 
 ### Qué valida `Validate()` y qué no
 
-`Validate` (`catalog.go:263-304`) chequea, en este orden: `id` no vacío, `id` sin duplicados,
+`Validate` (`catalog.go:284-325`) chequea, en este orden: `id` no vacío, `id` sin duplicados,
 `task` conocido (`embedding` o `reranker`), `name` no vacío, al menos un archivo, `tier` dentro
 de `tierOrder`, URL de archivo `https://` y `dest` no vacío. Después, las dims: un modelo de
 `task: embedding` **tiene que declarar `specs.dims`**, y `default_dims` no puede ser negativo ni
@@ -252,8 +256,9 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 - **No valida contra el disco.** Verificar que los bytes del modelo estén son los hashes es
   `models.Store.Verify`; el catálogo sólo valida sus propias reglas (ids, task, tier, URLs,
   dims, defaults).
-- **No lee el archivo del usuario por su cuenta.** `Load()` no lo lee: la decisión de stat-ear el
-  archivo y elegir `LoadFile` es del cliente (`cmd/argosctl/main.go:149`).
+- **No decide cuál de los dos catálogos usa el proceso.** `Load()` sólo sirve el embebido y
+  `LoadFile` exige una ruta: elige el que arma el proceso. `LoadEffective()` es la que compone
+  los dos, y es la que tienen que llamar las dos entradas.
 
 ## Features
 
@@ -272,6 +277,14 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 - **Errores:** si el archivo **no existe**, `LoadFile` devuelve el error de lectura (quien pidió
   esa ruta tiene derecho a saberlo). Si existe pero está roto, **no es fatal**: se avisa, se
   ignora el archivo y se sirve el catálogo embebido.
+
+### Catálogo efectivo
+
+- **Entrada:** nada — la ruta del archivo del usuario sale de `UserCatalogPath()`.
+- **Salida:** el catálogo embebido con el overlay del usuario aplicado; si no hay archivo, el
+  embebido y nada más.
+- **Errores:** los de `UserCatalogPath()` (no hay home resoluble) y los de `Load()`. Un archivo
+  roto **no** es fatal: sale el aviso por stderr y se sirve el catálogo embebido.
 
 ### Consulta por id, por task y por default
 
@@ -302,6 +315,7 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 ```go
 func Load() (*Catalog, error)
 func LoadFile(path string) (*Catalog, error)
+func LoadEffective() (*Catalog, error)
 func Marshal(c Catalog) ([]byte, error)
 func (c *Catalog) Get(id string) (Model, error)
 func (c *Catalog) Default(task string) (Model, error)
@@ -321,7 +335,9 @@ Tipos: `Catalog`, `Model`, `Specs`, `Prefixes`, `File`. Constantes: `TaskEmbeddi
 
 - **Qué recibe y qué devuelve:** `Load` no recibe nada y devuelve el catálogo embebido validado.
   `LoadFile` recibe una ruta y devuelve el catálogo mergeado (o el embebido con un aviso si el
-  archivo está roto). `Get` y `Default` devuelven una copia del `Model` encontrado.
+  archivo está roto). `LoadEffective` no recibe nada y devuelve el catálogo que el proceso tiene
+  que usar: el embebido con el overlay aplicado, o el embebido solo si no hay archivo. `Get` y
+  `Default` devuelven una copia del `Model` encontrado.
 - **Qué errores puede devolver y cuándo:** `ErrNotFound` envuelto cuando el `id` no existe o la
   tarea no tiene default; errores de validación del catálogo; error de lectura si la ruta del
   archivo del usuario no existe.
@@ -332,8 +348,8 @@ Quién lo consume:
 
 | Consumidor | Qué pide |
 |---|---|
-| `cmd/argosctl` | `UserCatalogPath`, `Load`, `LoadFile`, `Marshal` (escribe el override en `models sync`), `Get`, `ByTask` |
-| `cmd/argosd` | `Load` (el daemon no ve el catálogo del usuario) y `Model` para construir embedders y rerankers |
+| `cmd/argosctl` | `LoadEffective`, `UserCatalogPath`, `Marshal` (escribe el override en `models sync`), `Get`, `ByTask` |
+| `cmd/argosd` | `LoadEffective` (el daemon ve el catálogo del usuario) y `Model` para construir embedders y rerankers |
 | `internal/service` | `Get`, `Default`, `EffectiveDims`, `Model`, `ErrNotFound` |
 | `internal/models` | `StoreDir` (dónde va cada modelo), `Model`, `File` (qué descargar y con qué pin) |
 | `internal/embed` | `Prefixes` (los prefijos asimétricos de E5 y Gemma) |
@@ -345,7 +361,7 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `catalog.go` | 399 | Tipos del catálogo, carga y validación del YAML embebido, merge, consultas por id y por task | `Catalog`, `Model`, `Specs`, `Prefixes`, `File`, `Load`, `LoadFile`, `Marshal`, `StoreDir`, `TaskEmbedding`, `TaskReranker`, `ErrNotFound` | — |
+| `catalog.go` | 420 | Tipos del catálogo, carga y validación del YAML embebido, merge, el catálogo efectivo, consultas por id y por task | `Catalog`, `Model`, `Specs`, `Prefixes`, `File`, `Load`, `LoadFile`, `LoadEffective`, `Marshal`, `StoreDir`, `TaskEmbedding`, `TaskReranker`, `ErrNotFound` | — |
 | `user.go` | 282 | Parsea el archivo del usuario (`models:` y `overrides:`), descarta las entradas inservibles y avisa de lo que no se aplicó | — (todo privado) | — |
 | `override.go` | 207 | Aplica la sección `overrides:` sobre modelos que ya existen, con campos puntero para distinguir "no lo escribí" de "lo escribí en cero" | — (todo privado) | — |
 | `defaults.go` | 203 | Arbitra quién queda como default de cada tarea entre las dos secciones del archivo del usuario | — (todo privado) | — |
@@ -360,6 +376,7 @@ valores citados arriba. `yaml.v3` es la única dependencia externa, y sólo para
 |---|---|
 | `Load` | Parsea el YAML embebido y lo valida. No toca el disco. |
 | `LoadFile` | Parsea el archivo del usuario, lo mergea sobre el embebido y revalida el catálogo entero. |
+| `LoadEffective` | El catálogo que el proceso tiene que usar: el embebido con el overlay del usuario aplicado, si el archivo existe. |
 | `Marshal` | Renderiza un catálogo a YAML: es lo que usa `argosctl models sync` para escribir el override. |
 | `Catalog.Merge` | Aplica el archivo del usuario: sólo pines para ids existentes, entrada completa para ids nuevos. |
 | `Catalog.Validate` | Las reglas del catálogo: ids, task, tier, archivos, dims y un único default por task. |
@@ -380,6 +397,7 @@ No son filas de código de producción, pero son parte del paquete:
 | `defaults_test.go` | 170 | Arbitraje del default entre las dos secciones del archivo |
 | `dims_test.go` | 189 | Un modelo de embedding tiene que declarar dims; un reranker no |
 | `effective_dims_test.go` | 122 | `EffectiveDims` y `ProducesVectors` |
+| `effective_test.go` | 158 | `LoadEffective`: sin overlay, con overlay, con archivo roto y sin home |
 | `override_test.go` | 211 | La sección `overrides:` y sus campos puntero |
 | `path_test.go` | 90 | `UserCatalogPath` y `UserCatalogPathIn` |
 
@@ -427,7 +445,17 @@ No son filas de código de producción, pero son parte del paquete:
   ahorraría unos microsegundos y complicaría el caso de un catálogo editado entre llamadas.
 - **Alternativa descartada:** una función única que cargara ambos y un cache. Ocultaría el
   archivo del usuario detrás de un nombre que no lo dice.
-- **Costo:** el daemon nunca ve el catálogo del usuario, y el cliente tiene que elegir.
+- **Costo:** el que carga tiene que elegir; `LoadEffective()` es la que compone los dos y la
+  que usan las dos entradas.
+
+### Las dos entradas cargan el mismo catálogo
+
+- **Por qué:** el daemon que responde las búsquedas y el CLI que indexa tienen que ver el mismo
+  catálogo. Con dos funciones distintas, indexabas con uno y servías con otro.
+- **Alternativa descartada:** que cada entrada elija por su cuenta (`Load` en el daemon,
+  `LoadFile` en el CLI).
+- **Costo:** `LoadEffective()` es la que decide, y un overlay roto se avisa en vez de cortar el
+  servicio.
 
 ### El directorio del store lo decide el task
 
