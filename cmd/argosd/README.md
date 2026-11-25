@@ -1,6 +1,6 @@
 # cmd/argosd — el servicio de búsqueda
 
-> 174 líneas en un solo archivo (`main.go`). Es el proceso de larga vida de
+> 98 líneas en un solo archivo (`main.go`). Es el proceso de larga vida de
 > Argos: mantiene los modelos cargados y sirve búsquedas por HTTP.
 
 ## Qué es y por qué existe
@@ -16,12 +16,12 @@ La frontera es deliberada:
 - El **CLI** es la fuente de verdad de validación, configuración y formatos de
   salida.
 - El **servicio** es la fuente de verdad de los modelos residentes.
-- Este binario solo arma el motor (`internal/service`) y le pone un servidor
+- Este binario pide el motor armado a `internal/wiring` y le pone un servidor
   HTTP encima (`internal/api`).
 
-El daemon carga el catálogo con `registry.LoadEffective()`, o sea el embebido con el overlay del
-usuario aplicado: el servicio y el CLI tienen que ver el mismo catálogo, o indexás con uno y
-servís búsquedas con otro.
+El catálogo lo carga `internal/wiring` con `registry.LoadEffective()`, o sea el embebido con el
+overlay del usuario aplicado: el servicio y el CLI tienen que ver el mismo catálogo, o indexás con
+uno y servís búsquedas con otro.
 
 ## Qué NO hace
 
@@ -100,13 +100,8 @@ flags se corre.
 | Dependencia | Para qué |
 |---|---|
 | `internal/config` | `config.FilePath` y `config.Load`: el home, Qdrant y los recursos |
-| `internal/registry` | `registry.LoadEffective`: el catálogo de modelos (el embebido con el overlay del usuario) |
-| `internal/models` | `models.New`: dónde están los modelos instalados |
-| `internal/embed` | `embed.NewORT` y `embed.DiscoverRuntime`: el embedder y la biblioteca de ONNX |
-| `internal/rerank` | `rerank.New`: el reranker |
-| `internal/service` | `service.New` y `service.Factories`: el motor y las fábricas de embedder/reranker |
+| `internal/wiring` | `wiring.Open` y `wiring.App.Close`: el motor armado (catálogo, Qdrant y fábricas) y su cierre |
 | `internal/api` | `api.New(engine).Handler()`: el servidor HTTP |
-| `internal/store/qdrant` | `qstore.NewWithREST`: el acceso a Qdrant |
 | `internal/runtime` | `runtime.String`: la versión en el log de arranque |
 
 ### Con qué flags se corre
@@ -135,7 +130,7 @@ argosd --addr 0.0.0.0:7712 --preload all
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `main.go` | 174 | Arranca el daemon: carga config y catálogo, abre Qdrant, arma las fábricas de embedder/reranker, precarga si se pide y sirve la API HTTP hasta que llegue una señal | El binario `argosd`; nada importable (`package main`) | `internal/api`, `internal/config`, `internal/embed`, `internal/models`, `internal/registry`, `internal/rerank`, `internal/runtime`, `internal/service`, `internal/store/qdrant` |
+| `main.go` | 98 | Arranca el daemon: carga la config, pide el motor armado a `internal/wiring`, precarga si se pide y sirve la API HTTP hasta que llegue una señal | El binario `argosd`; nada importable (`package main`) | `internal/api`, `internal/config`, `internal/runtime`, `internal/wiring` |
 
 ## Decisiones
 
@@ -148,14 +143,14 @@ argosd --addr 0.0.0.0:7712 --preload all
 - **Costo:** el proceso queda vivo con un modelo que el operador no pidió; el
   error se ve en el log y en `/v1/status`, no en el arranque.
 
-### Las fábricas se construyen en el binario, no en el motor
+### Las fábricas se construyen en `internal/wiring`, no en el motor
 
 - **Por qué:** `internal/service` define las interfaces `Embedder` y
-  `Reranker` para no depender de ONNX. Quien arma el motor es el binario, que
-  sí conoce `internal/embed` y `internal/rerank`.
+  `Reranker` para no depender de ONNX. Quien arma el motor es
+  `internal/wiring`, que sí conoce `internal/embed` y `internal/rerank`.
 - **Alternativa descartada:** que el motor construyera los adaptadores.
-- **Costo:** el mismo cableado existe en `cmd/argosctl` (el camino local de
-  `search`). Las dos copias pueden divergir.
+- **Costo:** ninguno observable: el daemon y el CLI arman el mismo motor, así
+  que ya no hay dos copias del cableado que puedan divergir.
 
 ### `WriteTimeout` de 10 minutos
 
