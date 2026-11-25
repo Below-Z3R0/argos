@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,9 +16,8 @@ import (
 	"github.com/Below-Z3R0/argos/internal/config"
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
 	"github.com/Below-Z3R0/argos/internal/manifest"
-	"github.com/Below-Z3R0/argos/internal/models"
 	"github.com/Below-Z3R0/argos/internal/registry"
-	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 )
 
 func state(m registry.Model, installed bool, cfg config.Config) string {
@@ -103,7 +102,7 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	if err != nil {
 		return err
 	}
-	modelStore := models.New(filepath.Join(cfg.Paths.Home, "models"))
+	modelStore := wiring.OpenModels(cfg)
 	if _, ok := modelStore.Status(m.Task, m.ID); !ok {
 		return fmt.Errorf("%s no está instalado (argosctl models install %s)", m.ID, m.ID)
 	}
@@ -120,15 +119,7 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 		return err
 	}
 
-	host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL)
-	if err != nil {
-		return fmt.Errorf("qdrant.url debe ser host:puerto: %w", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return err
-	}
-	st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
+	st, err := wiring.OpenStore(cfg)
 	if err != nil {
 		return err
 	}
@@ -224,16 +215,13 @@ func dbRemove(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	if !force {
 		return fmt.Errorf("esto borra la base %s y su colección; repetí con --force", meta.Name)
 	}
-	host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL)
+	st, err := wiring.OpenStore(cfg)
 	if err != nil {
-		return fmt.Errorf("qdrant.url debe ser host:puerto: %w", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return err
-	}
-	st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
-	if err != nil {
+		// Una URL mal formada no es "Qdrant caído": es un error de
+		// configuración, y no se sigue de largo como el store caído.
+		if errors.Is(err, wiring.ErrInvalidURL) {
+			return err
+		}
 		if !corrupt {
 			return fmt.Errorf("qdrant no disponible: %w (la base no se borró)", err)
 		}
@@ -462,7 +450,7 @@ func dbReindex(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 		dims = effectiveDims(m, cfg.Index.Dims)
 		warnTruncation(m, dims)
 	}
-	modelStore := models.New(filepath.Join(cfg.Paths.Home, "models"))
+	modelStore := wiring.OpenModels(cfg)
 	if _, ok := modelStore.Status(m.Task, m.ID); !ok {
 		return fmt.Errorf("%s no está instalado (argosctl models install %s)", m.ID, m.ID)
 	}

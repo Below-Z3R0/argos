@@ -5,18 +5,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Below-Z3R0/argos/internal/embed"
 	"github.com/Below-Z3R0/argos/internal/registry"
 	"github.com/Below-Z3R0/argos/internal/resources"
-	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 )
 
 func cmdDoctor(args []string) error {
@@ -81,28 +79,26 @@ func cmdDoctor(args []string) error {
 	}
 
 	// Qdrant: reachable and consistent with the configured dimension.
-	if host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL); err == nil {
-		if port, perr := strconv.Atoi(portStr); perr == nil {
-			if st, serr := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath); serr == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				dim, derr := st.CollectionDim(ctx, cfg.Index.Collection)
-				cancel()
-				st.Close()
-				switch {
-				case derr != nil:
-					// A missing collection is normal before the first index.
-					fmt.Printf("qdrant   · %s: colección %s todavía no existe\n", cfg.Qdrant.URL, cfg.Index.Collection)
-				case cfg.Index.Dims > 0 && dim != cfg.Index.Dims:
-					fmt.Printf("qdrant   ✗ %s tiene %d dims y la config %d\n", cfg.Index.Collection, dim, cfg.Index.Dims)
-					ok = false
-				default:
-					fmt.Printf("qdrant   ✓ %s · %s (%d dims, quant %s)\n", cfg.Qdrant.URL, cfg.Index.Collection, dim, orNone(cfg.Index.Quantization))
-				}
-			} else {
-				fmt.Printf("qdrant   ✗ %v\n", serr)
-				ok = false
-			}
+	if st, serr := wiring.OpenStore(cfg); serr == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		dim, derr := st.CollectionDim(ctx, cfg.Index.Collection)
+		cancel()
+		st.Close()
+		switch {
+		case derr != nil:
+			// A missing collection is normal before the first index.
+			fmt.Printf("qdrant   · %s: colección %s todavía no existe\n", cfg.Qdrant.URL, cfg.Index.Collection)
+		case cfg.Index.Dims > 0 && dim != cfg.Index.Dims:
+			fmt.Printf("qdrant   ✗ %s tiene %d dims y la config %d\n", cfg.Index.Collection, dim, cfg.Index.Dims)
+			ok = false
+		default:
+			fmt.Printf("qdrant   ✓ %s · %s (%d dims, quant %s)\n", cfg.Qdrant.URL, cfg.Index.Collection, dim, orNone(cfg.Index.Quantization))
 		}
+	} else if !errors.Is(serr, wiring.ErrInvalidURL) {
+		// Una URL mal formada no se reportaba antes (el parseo estaba
+		// aparte y su error se ignoraba): el doctor sigue en silencio.
+		fmt.Printf("qdrant   ✗ %v\n", serr)
+		ok = false
 	}
 
 	// Docling is optional: it is reported, not required.

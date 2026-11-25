@@ -3,10 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,8 +12,8 @@ import (
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
 	"github.com/Below-Z3R0/argos/internal/embed"
 	"github.com/Below-Z3R0/argos/internal/registry"
-	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
 	"github.com/Below-Z3R0/argos/internal/vault"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 )
 
 func warnDimsMismatch(cfg config.Config) {
@@ -27,18 +25,14 @@ func warnDimsMismatch(cfg config.Config) {
 			}
 		}
 	}
-	if host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL); err == nil {
-		if port, err := strconv.Atoi(portStr); err == nil {
-			if st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath); err == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				dim, derr := st.CollectionDim(ctx, cfg.Index.Collection)
-				cancel()
-				st.Close()
-				if derr == nil && dim != 0 && want != 0 && dim != want {
-					fmt.Fprintf(os.Stderr, "aviso: la colección default %s usa %d dims; index.dims=%d solo aplica a bases nuevas\n",
-						cfg.Index.Collection, dim, want)
-				}
-			}
+	if st, err := wiring.OpenStore(cfg); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		dim, derr := st.CollectionDim(ctx, cfg.Index.Collection)
+		cancel()
+		defer st.Close()
+		if derr == nil && dim != 0 && want != 0 && dim != want {
+			fmt.Fprintf(os.Stderr, "aviso: la colección default %s usa %d dims; index.dims=%d solo aplica a bases nuevas\n",
+				cfg.Index.Collection, dim, want)
 		}
 	}
 	mgr := dbpkg.New(filepath.Join(cfg.Paths.Home, "dbs"))
@@ -72,15 +66,7 @@ func warnDefaultDims(cfg config.Config, dims int) {
 	if dims <= 0 {
 		return
 	}
-	host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL)
-	if err != nil {
-		return
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return
-	}
-	st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
+	st, err := wiring.OpenStore(cfg)
 	if err != nil {
 		return
 	}

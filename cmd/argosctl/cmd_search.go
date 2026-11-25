@@ -6,22 +6,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/Below-Z3R0/argos/internal/config"
-	"github.com/Below-Z3R0/argos/internal/embed"
-	"github.com/Below-Z3R0/argos/internal/models"
-	"github.com/Below-Z3R0/argos/internal/registry"
-	"github.com/Below-Z3R0/argos/internal/rerank"
 	"github.com/Below-Z3R0/argos/internal/service"
-	qstore "github.com/Below-Z3R0/argos/internal/store/qdrant"
+	"github.com/Below-Z3R0/argos/internal/wiring"
 )
 
 func cmdSearch(args []string) error {
@@ -117,73 +110,12 @@ func hybridEnabled(cfg config.Config, mode string) bool {
 // same engine as the daemon, so fusion and filters cannot drift between the
 // two paths.
 func localEngineSearch(cfg config.Config, db, modelFilter, excludeDB, query string, k, maxPerFile int, minScore float64, rerankMode, mode string, depth int, asJSON, explain bool, filter map[string]string) error {
-	cat, err := registry.LoadEffective()
+	app, err := wiring.Open(cfg)
 	if err != nil {
 		return err
 	}
-	host, portStr, err := net.SplitHostPort(cfg.Qdrant.URL)
-	if err != nil {
-		return fmt.Errorf("qdrant.url debe ser host:puerto: %w", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return err
-	}
-	st, err := qstore.NewWithREST(host, port, cfg.Qdrant.RESTURL, cfg.Qdrant.SnapshotsPath)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	modelStore := models.New(filepath.Join(cfg.Paths.Home, "models"))
-	lib := ortLib(cfg)
-	factories := service.Factories{
-		Embedder: func(m registry.Model, dims int) (service.Embedder, error) {
-			dir, err := modelStore.Dir(m.Task, m.ID)
-			if err != nil {
-				return nil, err
-			}
-			if _, ok := modelStore.Status(m.Task, m.ID); !ok {
-				return nil, fmt.Errorf("%s no está instalado (argosctl models install %s)", m.ID, m.ID)
-			}
-			return embed.NewORT(embed.ORTOptions{
-				ModelPath:     filepath.Join(dir, "model.onnx"),
-				TokenizerPath: filepath.Join(dir, "tokenizer.json"),
-				LibraryPath:   lib,
-				Name:          m.ID,
-				Dims:          dims,
-				MaxTokens:     m.Specs.MaxTokens,
-				Pooling:       m.Specs.Pooling,
-				QueryInstruct: m.QueryInstruction,
-				Prefixes:      m.Prefixes,
-				Threads:       cfg.Resources.Threads,
-				BatchSize:     cfg.Resources.Batch,
-				Device:        cfg.Resources.Devices.Embed,
-				GPUIndex:      -1,
-			})
-		},
-		Reranker: func(m registry.Model) (service.Reranker, error) {
-			dir, err := modelStore.Dir(m.Task, m.ID)
-			if err != nil {
-				return nil, err
-			}
-			if _, ok := modelStore.Status(m.Task, m.ID); !ok {
-				return nil, fmt.Errorf("%s no está instalado (argosctl models install %s)", m.ID, m.ID)
-			}
-			return rerank.New(rerank.Options{
-				ModelPath:     filepath.Join(dir, "model.onnx"),
-				TokenizerPath: filepath.Join(dir, "tokenizer.json"),
-				LibraryPath:   lib,
-				Device:        cfg.Resources.Devices.Rerank,
-				GPUIndex:      -1,
-				Threads:       cfg.Resources.Threads,
-				Format:        m.RerankFormat,
-				Instruction:   m.QueryInstruction,
-			})
-		},
-	}
-	eng := service.New(cfg, cat, st, factories)
-	defer eng.Close()
+	defer app.Close()
+	eng := app.Engine
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	resp, err := eng.Search(ctx, service.SearchRequest{
