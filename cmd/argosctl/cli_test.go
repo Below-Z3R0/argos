@@ -85,6 +85,9 @@ func installModel(t *testing.T, home, task, id string) {
 
 // captureOutput runs fn with stdout and stderr redirected to pipes and
 // returns what each of them received.
+//
+// The restoration of the streams is deferred: a command that panics must
+// not leave the test binary writing into a pipe nobody reads.
 func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
 	t.Helper()
 	outR, outW, err := os.Pipe()
@@ -97,17 +100,21 @@ func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
 	}
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = outW, errW
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
 
 	var outBuf, errBuf bytes.Buffer
 	done := make(chan struct{}, 2)
 	go func() { _, _ = io.Copy(&outBuf, outR); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(&errBuf, errR); done <- struct{}{} }()
 
-	fn()
+	func() {
+		defer func() {
+			_ = outW.Close()
+			_ = errW.Close()
+		}()
+		fn()
+	}()
 
-	os.Stdout, os.Stderr = oldOut, oldErr
-	_ = outW.Close()
-	_ = errW.Close()
 	<-done
 	<-done
 	_ = outR.Close()
