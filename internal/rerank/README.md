@@ -15,6 +15,11 @@ se parecen mucho en significado pero no en forma. Un cross-encoder lee la
 query y el pasaje **juntos**, así que puede volver a mirar lo que el primer
 embedding aplastó.
 
+Instalación: no hay nada que instalar — el módulo abre el modelo y el tokenizer
+que ya están en `$ARGOS_HOME/models`, y usa el runtime de `$ARGOS_HOME/runtime`
+o el del sistema; quien instala los modelos es `argosctl install` y quien
+descarga el runtime es el compose o el paquete.
+
 ## Qué NO hace
 
 - No ordena, no corta y no decide cuántos resultados entran al rerank: eso es
@@ -313,22 +318,3 @@ corta. El módulo devuelve los scores en el orden de entrada, sin tocar.
   sesión.
 - **Costo:** una función más (`Provider`) que no scorea, y que existe para que
   el consumidor pueda informar de dónde salían los scores.
-
-## Instalación y actualización
-
-No hay nada que instalar: el módulo abre el modelo y el tokenizer que ya
-están en `$ARGOS_HOME/models`, y usa el runtime de `$ARGOS_HOME/runtime` o el
-del sistema. Quien instala los modelos es `argosctl install`; quien descarga
-el runtime es el compose o el paquete.
-
-## Tests
-
-`tests.md` tiene el detalle. La línea de comando:
-
-```bash
-go test ./internal/rerank/ -cover -count=1
-```
-
-Los tests del camino real corren contra el stub ONNX de `testdata/`, no contra
-el modelo de 570 MB. El stub está commiteado (319 bytes) y el script que lo
-genera también, así que el fixture es reproducible.
