@@ -89,6 +89,10 @@ type ORT struct {
 	kvInputs  []string
 	kvShape   ort.Shape
 	kvTensors map[int][]ort.Value
+	// kvOrder keeps the batch sizes in use order, oldest first, so the
+	// cache stays bounded: every distinct batch size holds one tensor
+	// per layer and a long index run can pick many sizes.
+	kvOrder   []int
 	modelDims int
 	dims      int
 	indexLast int
@@ -225,11 +229,9 @@ func NewORT(opts ORTOptions) (*ORT, error) {
 
 // Close releases the session and the tokenizer.
 func (o *ORT) Close() error {
-	for _, batch := range o.kvTensors {
-		for _, kv := range batch {
-			_ = kv.Destroy()
-		}
-	}
+	kvDestroyAll(o.kvTensors)
+	o.kvTensors = map[int][]ort.Value{}
+	o.kvOrder = nil
 	_ = o.tok.Close()
 	return o.session.Destroy()
 }
@@ -338,8 +340,19 @@ func (o *ORT) encode(text, label string, index int) ([]int64, error) {
 }
 
 // kvFor returns one empty KV tensor per layer, cached by batch size.
+//
+// The cache is bounded: it keeps at most kvCacheCap sizes alive and frees
+// the least recently used one to make room for a new one.
+//
+// The tensors of the batch in flight are never among the freed ones, for
+// two reasons: the size being asked for enters the cache after the
+// eviction, and every call happens under o.mu (or during construction,
+// before the session is shared), which also covers the session run that
+// reads them. Destroying a tensor the session still holds would be a
+// segfault.
 func (o *ORT) kvFor(batch int) ([]ort.Value, error) {
 	if v, ok := o.kvTensors[batch]; ok {
+		o.kvOrder = kvTouch(o.kvOrder, batch)
 		return v, nil
 	}
 	shape := ort.NewShape(int64(batch), o.kvShape[1], 0, o.kvShape[3])
@@ -354,7 +367,9 @@ func (o *ORT) kvFor(batch int) ([]ort.Value, error) {
 		}
 		out = append(out, kv)
 	}
+	o.kvOrder = kvEvict(o.kvTensors, o.kvOrder, kvCacheCap)
 	o.kvTensors[batch] = out
+	o.kvOrder = append(o.kvOrder, batch)
 	return out, nil
 }
 

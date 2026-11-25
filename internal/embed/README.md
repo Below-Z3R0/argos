@@ -111,7 +111,10 @@ func NewORT(opts ORTOptions) (*ORT, error)
 - `CountTokens` cuenta los tokens de un texto con el mismo tokenizer, para
   que el indexador no cargue un segundo tokenizer sólo para trocear.
 - Estado propio: ninguno en disco. La sesión vive en memoria y los tensores
-  de la caché KV se liberan en `Close`.
+  de la caché KV se liberan en `Close`. La caché tiene un tope de **4**
+  tamaños de lote: el que se desaloja es el menos usado recientemente y
+  sus tensores se destruyen (esa memoria vive fuera del heap de Go, así
+  que el guard de RAM no la ve).
 
 Los que lo usan hoy: `cmd/argosd`, `cmd/argosctl` y `cmd/embedspike`.
 
