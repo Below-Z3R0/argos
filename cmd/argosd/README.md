@@ -85,10 +85,11 @@ timeout de 30 s y después se cierran el motor y el store.
 | `WriteTimeout` | 10 min | Cargar un modelo puede tardar 5 min y una búsqueda 2 |
 | `IdleTimeout` | 2 min | Conexiones ociosas |
 
-## De qué depende y con qué flags se corre
+## Cómo lo consume otro módulo
 
-Este paquete no es importable: es `package main`. Nadie lo consume, así que
-esta sección dice de qué depende y con qué flags se corre.
+Nadie lo importa: es la entrada. El servicio se levanta desde la terminal, así
+que en vez de la firma de una API esta sección dice de qué depende y con qué
+flags se corre.
 
 ### Depende de
 
