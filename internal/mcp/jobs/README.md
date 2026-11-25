@@ -125,27 +125,20 @@ type Job struct {
   de inserción y el `context.CancelFunc` de cada uno. Con un `sync.Mutex` que
   protege las tres.
 
+### Instalación y flags
+
+No hay instalación propia: el paquete va dentro del binario `argos-mcp`. El
+gestor se arma en `cmd/argos-mcp/main.go` con `jobs.New(jobRunner, 20)`, y el runner de jobs con `runner.New(bin, *jobTimeout, 256<<10)` — el flag
+`--job-timeout` en vez de `--timeout`, porque el timeout de las tools
+interactivas (60 s) mataría una indexación a mitad.
+
+Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
+
 ## Archivos
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
 | `jobs.go` | 201 | Ciclo de vida de un job en segundo plano: lanzar, consultar, paginar, cancelar y expulsar los viejos | `Job`, `Manager`, `New`, `Start`, `Cancel`, `Get`, `GetWindow`, `List` | `internal/mcp/runner` |
-
-### Bloques de `jobs.go`
-
-| Bloque | Líneas | Qué resuelve |
-|---|---|---|
-| `Job` | 18–33 | El estado de una invocación: identidad, tiempos, resultado y los campos de la ventana de salida |
-| `Manager` | 36–43 | El estado del gestor: mapa de jobs, orden de inserción, canceladores y el tope |
-| `New` | 46–51 | El gestor con su tope (20 por defecto si `max ≤ 0`) |
-| `Start` | 54–94 | Lanza el comando: arma el job, lo registra, y lanza la goroutine que espera el resultado y lo escribe |
-| `Cancel` | 98–111 | Cancela el contexto del job vivo; `false` si no existe o ya terminó |
-| `Get` | 114–122 | Copia del job |
-| `GetWindow` | 126–154 | Recorta la salida a un rango de bytes y arma `offset`, `limit`, `total_bytes` y `more` |
-| `List` | 157–167 | Todos los jobs vivos, del más nuevo al más viejo |
-| `evictLocked` | 170–183 | Expulsa los jobs terminados más viejos que el tope |
-| `randomID` | 185–191 | El id del job: 4 bytes de `crypto/rand` en hex |
-| `join` | 193–199 | La línea de comando que se muestra en el job |
 
 ## Decisiones
 
@@ -195,12 +188,3 @@ vivos que el tope (ver `bugs.md`, BUG-03).
 - **Costo:** el contenido del job deja de ser JSON válido si el CLI escribió un
   aviso (bug del árbol, BUG-03).
 
-## Instalación y actualización
-
-No hay instalación propia: el paquete va dentro del binario `argos-mcp`. El
-gestor se arma en `cmd/argos-mcp/main.go` con `jobs.New(jobRunner, 20)`, y el
-El runner de jobs con `runner.New(bin, *jobTimeout, 256<<10)` — el flag
-`--job-timeout` en vez de `--timeout`, porque el timeout de las tools
-interactivas (60 s) mataría una indexación a mitad.
-
-Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.

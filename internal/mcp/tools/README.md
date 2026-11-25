@@ -153,6 +153,26 @@ Cada struct lleva el schema en el tag `jsonschema`, que es lo que el cliente MCP
 `SearchInput` es el único con 12 campos: `filter` es un `map[string]string` y se
 convierte en un `--filter clave=valor` por entrada.
 
+### Instalación y flags
+
+Va dentro del binario `argos-mcp`, que se publica en la imagen de Docker
+(`ghcr.io/below-z3r0/argos:<variante>`). No hay paso de instalación propio: el servicio
+corre `argos-mcp --argosctl=/usr/local/bin/argosctl --argosd=http://argosd:7712` (ver
+`compose.yaml`).
+
+Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
+
+Los flags que le importan a este paquete:
+
+| Flag | Default | Efecto |
+|---|---|---|
+| `--argosctl` | `PATH` o el repo hermano | Binario que ejecuta el runner |
+| `--argosd` | `http://127.0.0.1:7712` | URL del daemon; **vacío** desactiva el daemon y deja solo el CLI |
+| `--read-only` | `false` | Bloquea las tools que escriben |
+| `--timeout` | `60s` | Timeout por llamada al CLI |
+| `--job-timeout` | `0` (sin límite) | Timeout por job de `index`/`eval` |
+| `--addr` | `127.0.0.1:7711` | Dirección de escucha |
+
 ## Archivos
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
@@ -216,22 +236,3 @@ por eso el bloque grew sin necesidad de un archivo por familia.
 - **Costo:** la salida deja de ser JSON válido cuando el CLI escribe avisos por stderr
   (ver `bugs.md`).
 
-## Instalación y actualización
-
-Va dentro del binario `argos-mcp`, que se publica en la imagen de Docker
-(`ghcr.io/below-z3r0/argos:<variante>`). No hay paso de instalación propio: el servicio
-corre `argos-mcp --argosctl=/usr/local/bin/argosctl --argosd=http://argosd:7712` (ver
-`compose.yaml`).
-
-Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
-
-Los flags que le importan a este paquete:
-
-| Flag | Default | Efecto |
-|---|---|---|
-| `--argosctl` | `PATH` o el repo hermano | Binario que ejecuta el runner |
-| `--argosd` | `http://127.0.0.1:7712` | URL del daemon; **vacío** desactiva el daemon y deja solo el CLI |
-| `--read-only` | `false` | Bloquea las tools que escriben |
-| `--timeout` | `60s` | Timeout por llamada al CLI |
-| `--job-timeout` | `0` (sin límite) | Timeout por job de `index`/`eval` |
-| `--addr` | `127.0.0.1:7711` | Dirección de escucha |

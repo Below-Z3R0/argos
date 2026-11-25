@@ -78,6 +78,9 @@ El proceso hijo **no** se entera: el buffer acepta y descarta en silencio, así
 que el comando sigue escribiendo hasta terminar. Es deliberado: matar al
 productor por escribir de más sería otra forma de cortar el trabajo.
 
+El buffer es `limitedBuffer`: su `Write` acepta y descarta en silencio, y su
+`String` devuelve lo que quedó más el marcador.
+
 ### `New`: el runner y sus topes
 
 ```go
@@ -119,21 +122,20 @@ type Result struct {
 - **Estado propio:** ninguno. El runner es reentrante: se puede usar desde
   varias goroutines a la vez (es lo que hace `internal/mcp/jobs`).
 
+### Instalación y flags
+
+No hay instalación propia: el paquete va dentro del binario `argos-mcp`. El
+runner se arma en `cmd/argos-mcp/main.go` con `runner.New(bin, *timeout,
+256<<10)`, y hay **dos**: uno con el timeout de las tools (`--timeout`, 60 s) y
+otro sin límite para los jobs (`--job-timeout`, 0 por defecto).
+
+Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
+
 ## Archivos
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
 | `runner.go` | 115 | Ejecuta el binario con timeout y tope de salida por stream, y devuelve stdout, stderr, código de salida y duración | `Result`, `Runner`, `New`, `Run` | — (solo biblioteca estándar) |
-
-### Bloques de `runner.go`
-
-| Bloque | Líneas | Qué resuelve |
-|---|---|---|
-| `Result` | 19–25 | La salida de una invocación: los dos streams, el código de salida, cuánto tardó y si venció el timeout |
-| `Runner` | 28–32 | La configuración: binario, timeout (0 = sin límite) y tope de bytes por stream |
-| `New` | 35–40 | El runner con el tope por defecto de 256 KiB |
-| `Run` | 43–80 | La ejecución: contexto con deadline, proceso con buffers acotados, y el mapeo del error de `exec` (exit code vs. fallo de arranque) y del timeout |
-| `limitedBuffer` | 83–112 | El buffer que **descarta** lo que excede el tope y marca la truncación al final: `Write` acepta y tira lo que sobra, `String` arma el texto con el marcador |
 
 ## Decisiones
 
@@ -196,11 +198,3 @@ proceso.
   señal y el `Result` queda con `exit_code: -1`. Solo `TimedOut` los separa, y
   es el único que marca el deadline.
 
-## Instalación y actualización
-
-No hay instalación propia: el paquete va dentro del binario `argos-mcp`. El
-runner se arma en `cmd/argos-mcp/main.go` con `runner.New(bin, *timeout,
-256<<10)`, y hay **dos**: uno con el timeout de las tools (`--timeout`, 60 s) y
-otro sin límite para los jobs (`--job-timeout`, 0 por defecto).
-
-Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
