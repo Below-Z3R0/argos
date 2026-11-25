@@ -1,0 +1,119 @@
+# Arquitectura de Argos
+
+> Nivel "país": dónde está lo que hace X y qué puede importar qué.
+> El nivel "estado" (qué hace cada módulo, archivo por archivo) vive en el `README.md` de cada
+> paquete. El nivel cross-file ("qué rompe si cambio esto") es el grafo de `docs/graph/`.
+> Medido el 2026-11-25 sobre `integracion-test`: 28 paquetes, 14.223 líneas de código y 25.906 de
+> test (ratio 1,8), sin ciclos de import.
+
+## Las tres entradas
+
+| Binario | Qué es | Regla |
+|---|---|---|
+| `cmd/argosctl` | el CLI de administración: `db`, `models`, `index`, `search`, `doctor` | parsea flags, llama al dominio, imprime |
+| `cmd/argosd` | el servicio HTTP que mantiene los modelos cargados | arma el motor una vez y sirve |
+| `cmd/argos-mcp` | el servidor MCP para clientes LLM | traduce tools a CLI/daemon |
+
+Las tres son entradas: **ninguna importa a otra** y nadie las importa a ellas.
+
+## Las dos cadenas
+
+```text
+INDEXAR
+  vault ──► parse ──► chunk ──► ingest ──► store/qdrant
+              │                   │
+              └─ layout           ├─► manifest   (qué se indexó)
+                                  └─► embed      (texto → vector)
+
+BUSCAR
+  service ──► store/qdrant  (candidatos)
+     │  └───► rerank        (reordena)
+     └──────► sparse        (BM25, fusión)
+  api ◄── service            (HTTP)
+```
+
+## Los paquetes
+
+### Dominio del documento
+| Paquete | Concepto |
+|---|---|
+| `internal/vault` | qué archivos hay en el corpus |
+| `internal/parse` | documento (MD, HTML, DOCX, EPUB, PDF) → estructura con headings |
+| `internal/parse/layout` | resuelve columnas de un PDF |
+| `internal/chunk` | estructura → pedazos con heading e `ID` estable |
+
+### Dominio de los vectores
+| Paquete | Concepto |
+|---|---|
+| `internal/embed` | texto → vector, vía ONNX |
+| `internal/rerank` | par (consulta, documento) → score, vía ONNX |
+| `internal/sparse` | texto → vector disperso (BM25) |
+| `internal/store/qdrant` | vectores → colección, por gRPC |
+
+### Dominio del indexado
+| Paquete | Concepto |
+|---|---|
+| `internal/ingest` | archivos → Qdrant; define los puertos `Embedder` y `Store` |
+| `internal/manifest` | qué se indexó y con qué hash |
+
+### Dominio de la búsqueda
+| Paquete | Concepto |
+|---|---|
+| `internal/service` | consulta → hits; resuelve target, fusiona, reordena; define `Embedder`, `Store`, `Reranker` |
+| `internal/api` | la misma consulta por HTTP |
+
+### Catálogo y modelos
+| Paquete | Concepto |
+|---|---|
+| `internal/registry` | qué modelos existen: catálogo embebido, overrides del usuario, defaults |
+| `internal/models` | qué modelos están instalados: descarga, verificación, pin |
+
+### Estado local
+| Paquete | Concepto |
+|---|---|
+| `internal/config` | la configuración del usuario |
+| `internal/db` | qué bases y generaciones hay, y su metadata |
+| `internal/resources` | qué hardware hay: RAM, GPU, disco |
+| `internal/runtime` | versión, métricas e init de ONNX (**instrumentación, no dominio**) |
+
+### MCP
+| Paquete | Concepto |
+|---|---|
+| `internal/mcp/tools` | las 12 tools del servidor |
+| `internal/mcp/daemon` | cliente del servicio |
+| `internal/mcp/jobs` | trabajos largos en background |
+| `internal/mcp/runner` | ejecuta `argosctl` |
+
+## Reglas de dependencia
+
+1. **Ningún dominio importa a otro para pedirle datos**: se pasa por parámetro o se define un puerto
+   en el consumidor.
+2. **Los puertos viven en el dominio; los adapters afuera.** `ingest.Embedder`, `ingest.Store`,
+   `service.Embedder`, `service.Store`, `service.Reranker` son interfaces; `embed`, `rerank` y
+   `store/qdrant` las implementan.
+3. **`cmd/` no contiene reglas de negocio.** Parsea, llama e imprime.
+4. **`internal/runtime` lo importan todos y no importa a nadie**: es técnico y transversal.
+5. **Sin ciclos.** Si aparece uno, el límite está mal puesto.
+
+## Duplicación conocida (2026-11-25)
+
+Medida con ventanas de tokens sobre el código; el detalle está en
+`../docs/plans/architecture-map.md` (capa agente).
+
+| Qué | Dónde | Consecuencia |
+|---|---|---|
+| El motor se arma dos veces | `argosd/main.go` y `argosctl` (`localEngineSearch`) | 66 líneas gemelas que ya divergieron en un detalle |
+| El catálogo se carga distinto | `registry.Load()` en el daemon vs `openCatalog()` en el CLI | **el daemon ignora el catálogo del usuario** |
+| Qdrant se abre en 9 lugares | 8 en `argosctl`, 1 en `argosd` | 9 copias del mismo `SplitHostPort` |
+| `embed` y `rerank` repiten el ciclo ONNX | `NewORT`/`New`, `runGroup`/`runBatch` | 52 y 133 ventanas compartidas |
+| `parse` repite el armado de secciones | `docx`, `html`, `markdown` | 126 ventanas |
+
+El destino de las tres primeras es un `internal/wiring` (composition root compartido). Las otras dos
+son las fases F2 y F5 del plan de refactors.
+
+## Lo que falta
+
+- **Grafo cross-file**: `docs/graph/graphify-out/` no refleja el estado actual. Regenerar con
+  `graphify extract . --out docs/graph/` antes de tocar código que cruce paquetes.
+- **`internal/wiring`**: no existe todavía. Hoy cada entrada arma sus dependencias.
+- **`internal/doctor`**: el diagnóstico del entorno vive en `cmd/argosctl`.
