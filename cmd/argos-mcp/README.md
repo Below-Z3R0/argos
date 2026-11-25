@@ -87,10 +87,11 @@ responde** —error de transporte—, cae al CLI local, que carga el modelo en e
 proceso. Si el daemon **responde con un error**, ese error se propaga: el
 fallback es solo para el daemon caído.
 
-## De qué depende y con qué flags se corre
+## Cómo lo consume otro módulo
 
-Este paquete no es importable: es `package main`. Nadie lo consume, así que
-esta sección dice de qué depende y con qué flags se corre.
+Nadie lo importa: es la entrada. El servidor se levanta desde la terminal, así
+que en vez de la firma de una API esta sección dice de qué depende y con qué
+flags se corre.
 
 ### Depende de
 
