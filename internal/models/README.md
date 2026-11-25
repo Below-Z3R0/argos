@@ -17,6 +17,8 @@ Hace tres cosas y ninguna más:
 Su única dependencia interna es `internal/registry`: de ahí salen el task, el `id`, la lista de
 archivos y los pines (`registry.File.SHA256`, `registry.File.SizeBytes`).
 
+Ver también: `bugs.md` — los defectos verificados de este módulo y su estado final; `tests.md` — qué cubre cada test y qué falta.
+
 ## Qué NO hace
 
 - **No sabe qué modelo instalar.** El default por task lo decide `internal/registry`
@@ -335,8 +337,3 @@ cortar la descarga a mitad de camino.
   se hace por `context`.
 - **Alternativa descartada:** un timeout fijo en el cliente.
 - **Costo:** una descarga colgada depende de que el llamador cancele el `context`.
-
-## Documentos relacionados
-
-- `bugs.md` — los defectos verificados de este módulo y su estado final.
-- `tests.md` — qué cubre cada test y qué falta.
