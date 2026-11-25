@@ -40,10 +40,19 @@ func loadUserFile(path string) (*Catalog, []string, error) {
 	if err != nil {
 		return nil, warns, err
 	}
+	// An entry the catalogue cannot use is dropped with a warning instead of
+	// taking the whole file down: the user's other pins keep working.
+	kept, dropped := dropUnusableModels(user.Models, base)
+	user.Models = kept
+	for _, w := range dropped {
+		warns = append(warns, fmt.Sprintf("%s: %s", path, w))
+	}
 	claims := newDefaultClaims()
 	base.merge(*user, claims)
 	mergeWarns, err := base.mergeOverrides(ovs, claims)
-	warns = append(warns, mergeWarns...)
+	for _, w := range mergeWarns {
+		warns = append(warns, fmt.Sprintf("%s: %s", path, w))
+	}
 	if err != nil {
 		return nil, warns, fmt.Errorf("%s: %w", path, err)
 	}
@@ -57,6 +66,41 @@ func loadUserFile(path string) (*Catalog, []string, error) {
 		return nil, warns, fmt.Errorf("%s: %w", path, err)
 	}
 	return base, warns, nil
+}
+
+// dropUnusableModels removes the entries of the user's "models" section that
+// the catalogue cannot use.
+//
+// An embedding model without dims cannot produce vectors: the entry would
+// end up in the catalogue with EffectiveDims() == 0 and the error would
+// surface in the embedder. The entry is dropped with a warning and the rest
+// of the file keeps working: an unusable entry must not cost the user the
+// pins of the other models.
+//
+// Only the entries that are otherwise fine are dropped. An entry with
+// another mistake (no name, an unknown task) stays: the file is ignored as
+// a whole, which is what has always happened with a broken entry.
+//
+// The ids the catalogue already has are left alone: their metadata is not
+// taken (see BUG-2), so their dims are the catalogue's.
+func dropUnusableModels(models []Model, base *Catalog) ([]Model, []string) {
+	out := make([]Model, 0, len(models))
+	var warns []string
+	for _, m := range models {
+		if _, err := base.Get(m.ID); err == nil {
+			// An id the catalogue already has: only its pins are taken.
+			out = append(out, m)
+			continue
+		}
+		if checkModel(m) == nil && missingDims(m) {
+			warns = append(warns, fmt.Sprintf(
+				"el modelo %q no declara specs.dims y no se puede agregar: un modelo de embedding necesita sus dims",
+				m.ID))
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, warns
 }
 
 // parseUserFile parses a user catalogue: a "models" list of entries and an
