@@ -434,19 +434,48 @@ y recompilar, que es justo lo que el override del usuario promete evitar.
 
 ## BUG-11 — `EffectiveDims()` devuelve 0 para los rerankers (baja)
 
-**`internal/registry/catalog.go:89-94`** + **`internal/registry/catalog.yaml:133-156`** y
-**`internal/registry/catalog.yaml:158-183`**
+**Estado:** ✅ **arreglado** — el `0` ya no significa dos cosas. Con BUG-12 cerrado, un
+modelo de embedding **siempre** declara sus dims, así que `EffectiveDims() == 0` significa
+exactamente una cosa: *este modelo no produce vectores*. Y hay una pregunta explícita para
+eso: `Model.ProducesVectors()`.
+**`internal/registry/catalog.go`** (`EffectiveDims`, `ProducesVectors`)
 
 Ni `bge-reranker-v2-m3-int8` ni `qwen3-reranker-0.6b` declaran `dims` ni `default_dims`
 en `specs`, así que `EffectiveDims()` devuelve **0** para los dos.
 
-**Qué se rompe:** `cmd/argosctl/main.go:401` arma el tamaño mostrado con
+**Qué se rompía:** `cmd/argosctl/main.go:401` arma el tamaño mostrado con
 `fmt.Sprintf("%dx%d", m.EffectiveDims(), m.Specs.MaxTokens)` → `0x8192` en vez de
 `0x0` con sentido. Hoy es cosmético porque un reranker no produce vectores.
 
 **Por qué importa:** `0` es un valor peligroso por defecto en cualquier consumidor futuro
 que use `EffectiveDims()` para decidir una dimensión de colección. Un `if dims > 0` en
 medio del camino es más barato que un `0` silencioso.
+
+**Lo que ya no está (verificado en este commit):** el `0x8192` de `argosctl` **no existe
+más**. `cmd/argosctl/main.go:403-407` ya special-casea los rerankeros:
+`size = fmt.Sprintf("%d capas", m.Specs.DecoderLayers)`. Ese cambio es de `cmd/`, fuera del
+alcance de este encargo, y ya está en `main`.
+
+**Qué se hizo (en `internal/registry`, el alcance de este encargo):**
+
+1. **El `0` dejó de ser ambiguo.** Con BUG-12 (`Validate` rechaza un modelo de embedding
+   sin `specs.dims`), un `0` en un catálogo válido **sólo** puede ser un reranker. El
+   `0` pasó de "no lo sé" a "no produce vectores".
+2. **`Model.ProducesVectors()` responde la pregunta sin parsear el `0`.** Es la forma
+   explícita de lo que el `0` significaba a medias: un reranker puntúa pares y no emite
+   vectores; un modelo de embedding siempre tiene dims. Un consumidor que tiene que
+   decidir una dimensión de colección pregunta esto.
+3. **La firma de `EffectiveDims()` no cambió.** Sigue siendo `EffectiveDims() int` y sigue
+   devolviendo `0` para un reranker: eso es la verdad, no un dato que falta. Lo que cambió
+   es que el `0` ya no puede significar dos cosas distintas.
+
+**Lo que se pierde:** nada. Un reranker sigue reportando `0` y sus consumidores siguen
+usando `m.Specs.DecoderLayers` para mostrarlo.
+
+**Verificación:** `TestEveryEmbeddingModelHasDims`, `TestRerankersReportNoVectorDims`,
+`TestZeroDimsMeansNoVectors`, `TestAValidatedCatalogueHasNoAmbiguousZero`,
+`TestProducesVectorsIsTheExplicitQuestion` y `TestProducesVectorsOnAHandBuiltModel`
+(`internal/registry/effective_dims_test.go`).
 
 ---
 

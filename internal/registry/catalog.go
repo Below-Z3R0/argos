@@ -84,6 +84,11 @@ type Specs struct {
 
 // EffectiveDims is the vector size a new collection should use when the user
 // did not override index.dims.
+//
+// It returns 0 for a model that does not produce vectors: the rerankers
+// score pairs and emit none. Every embedding model of a validated catalogue
+// declares its dims, so a 0 means "this model produces no vectors" and never
+// "the catalogue does not know".
 func (m Model) EffectiveDims() int {
 	if m.Specs.DefaultDims > 0 {
 		return m.Specs.DefaultDims
@@ -98,6 +103,16 @@ func (m Model) EffectiveDims() int {
 // where that is discovered.
 func missingDims(m Model) bool {
 	return m.Task == TaskEmbedding && m.Specs.Dims <= 0
+}
+
+// ProducesVectors reports whether the model emits vectors.
+//
+// It is the explicit form of the question that EffectiveDims() == 0 used to
+// answer ambiguously: a reranker scores pairs and emits none, and an
+// embedding model always has dims. A consumer that has to decide a
+// collection dimension asks this instead of parsing a 0.
+func (m Model) ProducesVectors() bool {
+	return m.Task == TaskEmbedding
 }
 
 // File is one downloadable artifact.
