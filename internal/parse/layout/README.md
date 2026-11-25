@@ -211,7 +211,4 @@ El módulo no se instala: es parte del binario de Argos. Lo que hay que instalar
 configuración de Argos (`cmd/argosctl`), y el modo, en `layout.mode`. Si no hay URL, este módulo
 no se usa: el pipeline sigue con `pdftotext`.
 
-## Bugs y tests
-
-- `bugs.md`: los riesgos conocidos de este cliente, con lo que ya está arreglado y lo que no.
-- `tests.md`: qué prueba cada test del paquete.
+Los riesgos conocidos de este cliente están en `bugs.md`, y qué prueba cada test, en `tests.md`.
