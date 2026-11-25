@@ -297,27 +297,6 @@ aparecer en `bge-m3` (8192) y en `embeddinggemma-300m` (2048), que
 tienen el mismo tipo de export int8. No los probé: no están instalados
 en esta máquina. Queda anotado para cuando se los instale.
 
-## BAJO — La caché KV mantiene un juego de tensores por cada tamaño de lote usado
-
-**Dónde:** `internal/embed/ort.go:227-237` (`Close`) y `:341-362`
-(`kvFor`).
-
-**Qué se rompe:** `Close` **sí** destruye los tensores de `kvTensors` y la
-sesión. Lo que no hay es un tope: `kvFor` cachea por tamaño de lote, así
-que durante la vida del proceso queda un juego de tensores vivo por cada
-tamaño de grupo que se usó. No es una fuga grave (los tensores están
-vacíos, con largo de secuencia 0), pero se pueden liberar antes.
-
-**Medido el 2026-11-19:** con `qwen3-embed-0.6b`, `kvTensors` tiene 2
-juegos (batch=1 y batch=2) de **56 tensores** cada uno. Con `e5-base`, que
-no exporta `past_key_values`, los juegos se crean **vacíos** (0 tensores
-por grupo) pero el mapa igual crece.
-
-**Impacto:** ninguno observable hoy. Queda anotado para cuando el modelo
-cambie.
-
----
-
 ## BAJO — `Provider` no distingue "CPU pedido" de "CPU por fallback"
 
 **Dónde:** `internal/embed/ort.go:238-242` (`Provider`).
@@ -334,6 +313,47 @@ no se sabe si se pidió o si cayó.
 ---
 
 ## Resueltos
+
+### La caché KV no tenía tope de tamaños de lote (BAJO)
+
+- **Causa:** `kvFor` cacheaba un juego de tensores KV por cada tamaño de
+  lote que se usaba, y **no los soltaba hasta `Close`**. El mapa crecía
+  con la cantidad de tamaños distintos que tocaba la corrida, y esa
+  memoria vive fuera del heap de Go (es memoria del runtime de ONNX), así
+  que el guard de RAM no la veía.
+- **Por qué importa:** un indexado de 6.700 archivos con `resources.batch`
+  variable crea un juego por cada tamaño distinto. Con 114.000 chunks y
+  lotes de 1 a 16 eso son decenas de MB que nadie liberaba.
+- **Comportamiento anterior:** `kvTensors` guardaba un juego por tamaño
+  para siempre. Medido el 2026-11-19 con `qwen3-embed-0.6b`: 2 juegos
+  (batch=1 y batch=2) de **56 tensores** cada uno.
+- **Comportamiento nuevo:** la caché tiene un tope de **4** tamaños y el
+  que se desaloja es el **menos usado recientemente** (LRU), no el más
+  viejo por inserción: un indexado que vuelve siempre al mismo tamaño no
+  lo pierde por uno que se usó una vez. Los tensores desalojados se
+  **destruyen** (no se sacan del mapa y se dejan vivos) y `Close` sigue
+  destruyendo lo que queda.
+- **Por qué 4:** los lotes reales son pocos (el de `resources.batch`, el 1
+  del camino secuencial y los restos de cada tanda). Cuatro cubre el caso
+  normal sin crecer sin control. Si un perfil usa más, el costo es
+  reconstruir un tensor vacío, que es barato comparado con retener
+  memoria que nadie ve.
+- **La seguridad del lote en vuelo:** la expulsión ocurre **antes** de que
+  el tamaño pedido entre en la caché, así que el juego de tensores que la
+  sesión está por usar nunca es uno de los que se destruyen. Destruir un
+  tensor en uso es un segfault.
+- **Test que lo cubre:** `TestKVCacheKeepsAtMostFourSizes` (el que falla
+  contra el código viejo: la caché veía 8 tamaños en vez de 4),
+  `TestKVCacheKeepsTheSizeThatWasJustUsed` (el LRU),
+  `TestKVCacheReusesTheTensorsOfASize`,
+  `TestKVEvictionDestroysTheFreedTensors`,
+  `TestKVEvictionNeverFreesTheBatchInFlight`,
+  `TestKVDestroyAllFreesEveryTensorOnce` y `TestKVTouchMovesTheSizeToTheEnd`
+  (los tres últimos con un tensor falso que cuenta las destrucciones:
+  el tipo real del runtime es un valor de cgo que no se puede armar a
+  mano). Todos corren sin modelo y sin runtime de ONNX.
+- **Arreglado en:** `fix(embed): la caché KV tiene tope de tamaños de lote`
+  (rama `mod/embed-kvcap`).
 
 ### Dos pasajes distintos que sólo difieren después del corte producen el mismo vector (ALTO)
 
@@ -484,8 +504,13 @@ división por cero ni índice fuera de rango en el camino batched.
 Después de 8 embeddings con 8 tamaños de grupo distintos, `kvTensors`
 tiene **2** juegos alive (`batch=1` y `batch=3`), no 8. El mapa está
 indexado por tamaño de lote, así que sólo se acumulan los tamaños que de
-verdad se usaron. Queda anotado porque el `BAJO` de arriba (que `Close`
-no los destruye) es el mismo mecanismo.
+verdad se usaron.
+
+**Actualizado el 2026-11-24:** la observación era cierta pero la conclusión
+era incompleta. Que el mapa crezca con la cantidad de **tamaños usados**
+sí es un problema cuando la corrida toca muchos: ahora la caché tiene un
+tope de 4 tamaños y desaloja el menos usado recientemente. Ver el BAJO
+resuelto más arriba.
 
 ### El modelo "se equivoca" al truncar (no es un error del modelo)
 

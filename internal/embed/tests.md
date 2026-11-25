@@ -57,6 +57,36 @@ Con el modelo, la cobertura sube a **75.4 %**.
 | `TestEmbedPassagesWithoutTokenizerFails` | Sin tokenizer, un error y no un panic | `ORT` sin `tok` | Error de tokenización |
 | `TestEmbedBatchWithoutTokenizerFails` | Y lo mismo en el camino batched | `ORT` sin `tok` | Error de tokenización |
 
+### La capa del tope de la caché KV
+
+`ort_kvcap_test.go` cubre el bug de `bugs.md`: la caché de tensores KV
+guardaba un juego por cada tamaño de lote y no los soltaba hasta
+`Close`. Ahora tiene un tope de 4 tamaños y desaloja el menos usado
+recientemente.
+
+Los tests no cargan nada: el embedder se arma a mano sin entradas de KV,
+así que cada "juego" está vacío y no se crea ningún tensor.
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestKVCacheKeepsAtMostFourSizes` | La caché no crece más allá del tope | 8 tamaños distintos | Como mucho 4 tamaños; quedan los 4 más nuevos |
+| `TestKVCacheKeepsTheSizeThatWasJustUsed` | El desalojo es por uso, no por inserción: el tamaño recién usado sobrevive | Se llenan 4, se vuelve al 1, se pide un 5º | El 1 sigue, el 2 (el más viejo) se va |
+| `TestKVCacheReusesTheTensorsOfASize` | Pedir dos veces el mismo tamaño no arma un segundo juego | `kvFor(3)` dos veces | 1 tamaño en la caché |
+| `TestKVEvictionDestroysTheFreedTensors` | Los tensores desalojados se **destruyen**, no se dejan vivos | Tensor falso con contador | 1 destrucción, el más viejo fuera del mapa |
+| `TestKVEvictionNeverFreesTheBatchInFlight` | La expulsión nunca toca el lote en vuelo (destruirlo sería un segfault) | Tope de 2 con 2 tamaños | El tamaño nuevo sigue intacto |
+| `TestKVDestroyAllFreesEveryTensorOnce` | `Close` destruye lo que queda, cada tensor una vez | 3 tensores falsos | 3 destrucciones |
+| `TestKVTouchMovesTheSizeToTheEnd` | El uso de un tamaño lo manda al final del orden | `kvTouch([1 2 3], 1)` | `[2 3 1]` |
+
+El tensor del runtime de ONNX es un valor de cgo que no se puede armar a
+mano, así que los tres tests de destrucción usan un tensor falso que
+cuenta las llamadas a `Destroy`. Esa es la costura que permite observar
+el desalojo sin el runtime.
+
+**El RED:** contra el código viejo (sin tope), `TestKVCacheKeepsAtMostFourSizes`
+falla con `the KV cache holds 8 batch sizes, want at most 4` y
+`TestKVCacheKeepsTheSizeThatWasJustUsed` falla con `batch 2 is still
+cached, want it evicted`.
+
 ### La capa del rechazo (el ALTO del truncado)
 
 `ort_truncation_test.go` cubre el bug de `bugs.md`: el embedder cortaba la
