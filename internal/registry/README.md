@@ -162,8 +162,9 @@ Todas las firmas, copiadas de `catalog.go`:
 | `func (c *Catalog) ByTask(task string) []Model` | Los modelos de una tarea, ordenados para mostrar. `task` vacío devuelve todos. |
 | `func (c *Catalog) Tasks() []string` | Los tasks presentes en el catálogo, sin repetir y ordenados alfabéticamente. |
 | `func (c *Catalog) Merge(other Catalog)` | Aplica los overrides del usuario. Sólo pines para ids existentes; entrada completa para ids nuevos. |
-| `func (c *Catalog) Validate() error` | Chequea el catálogo: id, duplicados, task, name, files, tier, URL https, `dest`. |
-| `func (m Model) EffectiveDims() int` | Las dims con las que se indexa ese modelo si el usuario no configuró otras. |
+| `func (c *Catalog) Validate() error` | Chequea el catálogo: id, duplicados, task, name, files, tier, URL https, `dest`, dims y un default por tarea. |
+| `func (m Model) EffectiveDims() int` | Las dims con las que se indexa ese modelo si el usuario no configuró otras. `0` si el modelo no produce vectores. |
+| `func (m Model) ProducesVectors() bool` | Si el modelo emite vectores. La forma explícita de preguntar lo que un `0` de `EffectiveDims()` significa. |
 | `StoreDir(task string) (string, error)` | Mapea un task al subdirectorio del store: `embeddings` o `rerankers`. |
 | `UserCatalogPath() (string, error)` | La ruta del override: `config.Home()/models.yaml`. |
 
@@ -190,6 +191,19 @@ Es la dimensión que Argos pide cuando `index.dims` no está configurado. Para
 
 **No confundir `Specs.Dims` con `EffectiveDims()`.** `Specs.Dims` es lo que el encoder puede
 producir (dimensión nativa); `EffectiveDims()` es lo que Argos pide.
+
+**El `0` de un reranker no es un dato que falta.** Un reranker puntúa pares y no produce
+vectores, así que `EffectiveDims()` devuelve `0` y eso es la verdad. Como todo modelo de
+embedding declara sus dims (`Validate` lo rechaza si no), en un catálogo validado el `0`
+significa **una sola cosa**: este modelo no produce vectores. Para preguntar eso sin
+interpretar un número hay `Model.ProducesVectors()`:
+
+```go
+func (m Model) ProducesVectors() bool { return m.Task == TaskEmbedding }
+```
+
+Un consumidor que tiene que decidir una dimensión de colección pregunta eso, en vez de
+adivinar qué significa un `0`.
 
 El truncado es MRL (Matryoshka Representation Learning): los modelos entrenados con MRL son
 *prefix-consistent*, así que las primeras 512 dimensiones conservan la mayor parte de la señal.
