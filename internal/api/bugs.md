@@ -21,7 +21,7 @@ antes/después, sin aplicar).
 | BUG-001 | MED | ✅ arreglado | `d8b6954` | Un panic en un handler responde **500** con mensaje neutro (antes: sin respuesta, error de transporte). El panic se loguea con método, ruta y stack |
 | BUG-002 | MED | ✅ arreglado | `6a752f4` | `ErrInvalidRequest` en `/v1/models/load` → **400** (antes: 503). El resto de los errores de load siguen en 503 |
 | BUG-003 | LOW | ✅ arreglado | `03df01b` | Un body demasiado grande dice `cuerpo demasiado grande: ...`, no `JSON inválido: ...`. El status sigue siendo 400 |
-| BUG-004 | MED | 📝 **propuesto**, no aplicado | `60615b6` | `/v1/status` devuelve 200 con el motor caído. Cambiarlo a 503 **rompe `argosctl status` y el tool MCP**: queda con la tabla de las dos opciones |
+| BUG-004 | MED | ✅ arreglado | `60615b6` | `/v1/status` sigue en 200 pero el cuerpo dice si el motor está **degradado** (`degraded` + `degraded_reason`): Qdrant responde y no hay embedder cargado |
 | BUG-005 | LOW | ✅ aceptado | `c815e44` | `/healthz` es liveness y `/readyz` es readiness: es la convención, no un bug. Lo que se pierde está escrito |
 | BUG-006 | LOW | ✅ arreglado | `fd58616` | El body tiene que ser **un** valor JSON: la basura o un segundo objeto ahora son 400 (antes: 200 y se perdían) |
 | BUG-007 | LOW | arreglado | `d14110b` | Las cuatro rutas de lectura validan el método: POST/PUT/DELETE → **405** (antes: 200). El 405 ahora manda `Allow` |
@@ -193,12 +193,11 @@ código.
 ## BUG-004 — `/v1/status` devuelve 200 aunque el motor esté caído
 
 **Severidad:** MED
-**Archivo:** `server.go` — handler `status`
-**Estado:** 📝 **PROPUESTO** — **no aplicado**. El arreglo cambia el **código de
-estado** que ve el cliente, así que es una decisión de producto, no un fix. La
-opción y su tabla están abajo. El comportamiento actual está fijado por
-`TestStatusStays200WhenEngineIsNotReady` (200 + `ready:false` en el cuerpo, y
-`/readyz` → 503).
+**Archivo:** `server.go` — handler `status`; `internal/service/engine.go` — `Status`
+**Estado:** ✅ **ARREGLADO** — el **código HTTP no cambia** (200) y el cuerpo gana
+`degraded` + `degraded_reason`. Es la opción que el encargo llama **opción B**; la
+503 (la "opción B" del bug original) queda **descartada**: rompe `argosctl status` y
+el tool MCP.
 
 **Qué se rompía.** `service.Status` no es `(v, error)`: es una struct. El handler la
 serializa tal cual. Cuando Qdrant está caído, `engine.Status` igual devuelve
@@ -212,28 +211,44 @@ correcta (`ready: false`) está en el JSON, pero hay que saber que está ahí.
 documentado como tal en el README. El `healthcheck` de Docker del daemon ya apunta
 a `/readyz` (`compose.yaml:70`), no a `/v1/status`.
 
-**Opción (no aplicada).** Dos variantes, de menor a mayor:
+**Lo que se aplicó.** `service.Status` gana dos campos:
 
-| | opción A: `?strict=1` | opción B: siempre 503 si no está listo |
-|---|---|---|
-| `GET /v1/status` con el store caído | **200** (como hoy) + `ready:false` | **503** + `ready:false` en el cuerpo |
-| `GET /v1/status?strict=1` con el store caído | **503** + `ready:false` | **503** + `ready:false` |
-| `GET /v1/status` con el store sano | 200 | 200 |
-| `argosctl status` (`main.go:2315`) | sigue funcionando: usa la ruta sin `strict` | **se rompe**: `StatusCode != 200` → error, y el JSON del estado no se imprime |
-| tool MCP `Status` (`internal/mcp/daemon/client.go:88`) | sigue funcionando | **se rompe**: `do()` devuelve `StatusError` en cualquier != 200 |
-| `argosctl` memory states (`main.go:2454`) | sigue funcionando | **se rompe**: no decodifica el cuerpo de un 503 |
+| campo | qué dice |
+|---|---|
+| `degraded` | `true` cuando Qdrant responde **y** no hay ningún embedder cargado: el motor está vivo pero no tiene con qué buscar |
+| `degraded_reason` | el motivo en palabras (`"embedder no cargado"`); **solo aparece** cuando hay degradación (`omitempty`) |
 
-**Por qué no se aplicó.** La opción B rompe los dos clientes que leen esta ruta
-(`argosctl status` deja de mostrar el estado justo cuando hay que diagnosing;
-el tool MCP deja de poder leer el snapshot). La opción A no rompe nada, pero
-cambia la forma de la URL y un cliente que no la conoce sigue con el 200: deja el
-problema abierto para el cliente que importa. Ninguna de las dos es "el arreglo",
-son dos decisions de producto con distinto costo.
+`ready` **no** cambia de significado: sigue siendo «Qdrant responde». La degradación
+es de otro eje: el store está sano pero falta el embedder. Por eso `degraded` es
+`ready && len(embedders) == 0`: con el store caído el motor no está degradado, está
+**caído**, y `/readyz` es el que contesta 503.
 
-**Qué se acepta mientras tanto.** El contrato actual: `/v1/status` **siempre** 200 y
-el readiness viaja en el cuerpo (`ready`); `/readyz` es el que contesta 503. Un
-cliente que quiere "¿puedo consultar?" tiene que usar `/readyz` o leer `ready` del
-JSON. Está escrito en el README y ahora también en un test.
+**Por qué no se cambió el código HTTP.** Las dos opciones de siempre y la elegida:
+
+| | opción A: `?strict=1` | opción B: siempre 503 si no está listo | **la elegida: 200 + `degraded`** |
+|---|---|---|---|
+| `GET /v1/status` con el store caído | **200** (como hoy) + `ready:false` | **503** + `ready:false` en el cuerpo | **200** + `ready:false` + `degraded:false` |
+| `GET /v1/status?strict=1` con el store caído | **503** + `ready:false` | **503** + `ready:false` | **200** (la query no cambia el contrato) |
+| `GET /v1/status` con el store sano | 200 | 200 | 200 |
+| `argosctl status` (`cmd_misc.go:129`) | sigue funcionando: usa la ruta sin `strict` | **se rompe**: `StatusCode != 200` → error, y el JSON del estado no se imprime | **sigue funcionando**: el JSON ahora trae `degraded` |
+| tool MCP `Status` (`internal/mcp/daemon/client.go:88`) | sigue funcionando | **se rompe**: `do()` devuelve `StatusError` en cualquier != 200 | **sigue funcionando** |
+| `argosctl` memory states (`cmd_misc.go:262`) | sigue funcionando | **se rompe**: no decodifica el cuerpo de un 503 | **sigue funcionando** |
+
+La opción B (503 siempre) rompe los dos clientes que leen esta ruta: `argosctl status`
+deja de mostrar el estado justo cuando hay que diagnosticar; el tool MCP deja de poder
+leer el snapshot. La opción A no rompe nada, pero cambia la forma de la URL y un cliente
+que no la conoce sigue con el 200: deja el problema abierto para el cliente que importa.
+Ninguna de las dos era "el arreglo": eran dos decisiones de producto con distinto costo.
+
+**La opción elegida.** El código HTTP no se toca (el usuario lo decidió así) y en su
+lugar el cuerpo dice si el motor sirve para buscar. `/v1/status` sigue siendo 200
+siempre; lo que cambia es que ahora el cliente **puede saber** que el motor está
+degradado sin tener que adivinarlo por la lista de embedders.
+
+**Qué queda.** Un cliente que quiere "¿puedo consultar?" sigue teniendo `/readyz` (503)
+para el store y ahora `degraded` para el embedder. Un cliente que solo mira el
+código HTTP sigue sin ver la diferencia: es el costo asumido de no romper los dos
+clientes que leen esta ruta.
 
 ---
 
