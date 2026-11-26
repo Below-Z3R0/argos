@@ -1151,6 +1151,13 @@ cae a cero sin ningún error visible.
 `Embedder`, y `ingest` es el único que conoce a la vez la dimensión
 declarada y los vectores recibidos.
 
+**Sigue abierto (2026-11-26).** El chequeo nuevo de `Options.Dims` es
+**otra** cosa: contrasta la dimensión **declarada** por el embedder contra
+la que la base espera, antes de embeber. No mira la **longitud** de los
+vectores que llegan, así que BUG-17 sigue tal cual y su test
+(`TestAVectorWithTheWrongDimensionIsAccepted`) sigue afirmando el
+comportamiento de hoy.
+
 ### Lo que NO se rompió
 
 - **Un archivo ilegible en el medio del corpus**
