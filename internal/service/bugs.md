@@ -520,6 +520,23 @@ prefiere "pedido demasiado grande para esta máquina". Los fallos de catálogo d
 
 ---
 
+### BUG-19 — El timeout del embedder se ve distinto según dónde falle (MEDIUM)
+
+**Dónde:** `internal/service/engine.go:305` y `engine.go:740`.
+**Qué se rompe:** el camino del embed envuelve con `%w: %v`, así que descarta el error original: un
+`context.DeadlineExceeded` se convierte en `ErrModelUnavailable` y el llamador ya no puede distinguir
+"el modelo no está" de "tardó demasiado". El camino de la fábrica (`engine.go:740`) sí usa `%w: %w` y
+conserva el sentinel. **El mismo timeout se reporta distinto según el punto de falla.**
+**Cómo se reproduce:** `Factories.Embedder` que devuelve `context.DeadlineExceeded` → `errors.Is(err,
+context.DeadlineExceeded)` es true; el embed de una consulta que expira → es false.
+**Impacto:** la capa HTTP decide con `errors.Is`. Como chequea `ErrModelUnavailable` antes que los
+sentinelas de contexto (`api/server.go:134-139`), un timeout puede responder 503 en vez de 504. Es
+cosmético para el operador y relevante para un cliente que reintenta: 503 invita a reintentar ya, 504
+invita a esperar.
+**Fix propuesto:** usar `%w: %w` en los tres wraps del motor y ordenar el `switch` del API para mirar
+los sentinelas de contexto primero. Test que lo cubre: `TestSearchEmbedErrorDoesNotCarryTheContextSentinel`
+(documenta hoy el camino que sí conserva el sentinel).
+
 ## Refactors propuestos (no aplicados)
 
 Ninguno se hizo en este ciclo — el encargo es explícito: no tocar código de producción.
