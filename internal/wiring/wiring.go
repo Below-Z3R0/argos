@@ -69,6 +69,9 @@ func Open(cfg config.Config) (*App, error) {
 	}
 	modelStore := OpenModels(cfg)
 	lib := runtime.DiscoverRuntime(cfg.Paths.Home)
+	// The arena setting is read when a session is created, not when the
+	// daemon starts: changing it applies to the next model load.
+	cpuArena := cpuArenaProvider(cfg)
 
 	factories := service.Factories{
 		Embedder: func(m registry.Model, dims int) (service.Embedder, error) {
@@ -93,6 +96,7 @@ func Open(cfg config.Config) (*App, error) {
 				BatchSize:     cfg.Resources.Batch,
 				Device:        cfg.Resources.Devices.Embed,
 				GPUIndex:      -1,
+				CPUArena:      cpuArena(),
 			})
 		},
 		Reranker: func(m registry.Model) (service.Reranker, error) {
@@ -126,4 +130,23 @@ func (a *App) Close() error {
 	}
 	a.Engine.Close()
 	return a.Store.Close()
+}
+
+// cpuArenaProvider returns the arena setting of the config file at call time.
+// A missing or broken file keeps the last good value: a bad YAML must not take
+// the daemon down when the next model loads.
+func cpuArenaProvider(cfg config.Config) func() bool {
+	last := cfg.Resources.CpuArena
+	return func() bool {
+		path, err := config.FilePath()
+		if err != nil {
+			return last
+		}
+		fresh, err := config.Load(path)
+		if err != nil {
+			return last
+		}
+		last = fresh.Resources.CpuArena
+		return last
+	}
 }

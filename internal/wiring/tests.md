@@ -65,3 +65,10 @@ cambió— está cubierto por `TestTheMissingModelMessageNamesTheCommand`.
 - **Que la tienda de modelos y el store se cierren.** `Close` está probado
   contra el store (`Health` deja de contestar); el motor no carga ningún modelo
   en los tests, así que `Engine.Close` no tiene nada que soltar.
+
+## `arena_test.go` (2026-11-26)
+
+| Test | Qué fija |
+|---|---|
+| `TestCpuArenaProviderFollowsTheFile` | el valor de `resources.cpu_arena` se relee en cada llamada: cambiarlo aplica sin reiniciar |
+| `TestCpuArenaProviderKeepsTheLastGoodValue` | un YAML roto no cambia el valor: se conserva el último bueno |

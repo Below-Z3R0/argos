@@ -142,6 +142,7 @@ El valor que se valida es el **efectivo**: el override de `index.dims` si está,
 
 `getKey`, `setKey` y `resetKey` trabajan sobre claves con punto
 (`paths.home`, `index.dims`, `index.upsert_batch`, `chunking.max_tokens`, `resources.batch`,
+`resources.cpu_arena` (true/false, se aplica en la próxima carga del modelo),
 `search.hybrid`, `layout.url`…). `setKey` valida el tipo y vuelve a validar la
 config completa; `resetKey` edita el YAML crudo para que **una sola** clave
 vuelva al default del código y no se materialicen los demás.
