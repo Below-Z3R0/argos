@@ -1,10 +1,87 @@
 # Bugs y refactors — cmd/argosctl
 
-> Hallazgos verificados contra `cmd/argosctl/main.go` (2.881 líneas) en la rama
-> `docs/readmes-5`. Severidades: HIGH = resultado incorrecto o pérdida de datos;
-> MEDIUM = UX confusa o comportamiento surprising; LOW = ruido o ergonomía.
+> Hallazgos verificados contra `cmd/argosctl/` (10 archivos de producción) en la
+> rama `mod/test-argosctl`. Severidades: **CRÍTICO** = el comando pierde datos o
+> deja el sistema en un estado que hay que reparar a mano; **ALTO** = el comando
+> se cae o devuelve un resultado incorrecto; **MEDIO** = UX confusa o
+> comportamiento sorprendente; **BAJO** = ruido o ergonomía.
 
-## MEDIUM — La ruta local de `search` carga el modelo en el cliente
+## ALTO
+
+### BUG-2 — `db docs` entra en panic cuando la ventana desborda el int
+
+- **Dónde:** `cmd_db.go` (`dbDocs`): `end := offset + limit` y el slice
+  `all[offset:end]`.
+- **Qué se rompe:** los dos flags se validan como enteros `>= 0`, pero la
+  suma no. Con `--offset 1 --limit 9223372036854775807` (el int64 más
+  grande) la suma desborda y `end` queda negativo: el slice entra en panic
+  con "slice bounds out of range". Con `--json` el panic es el del `make`:
+  "makeslice: cap out of range".
+- **Cómo se reproduce:**
+  `argosctl db docs <base> --offset 1 --limit 9223372036854775807`.
+  El offset tiene que ser al menos 1: con offset 0 la suma es el límite y
+  el slice queda vacío.
+- **Impacto:** el operador pierde la terminal y lee un stack trace. Es el
+  mismo borde que BUG-1 dejó abierto: se validaron los valores, no la
+  aritmética.
+- **Fix propuesto:** validar `offset+limit` (o acotar el `--limit` a un
+  máximo) antes de cortar la ventana.
+- **Test que lo cubre:** `TestDBDocsPanicsWhenTheWindowOverflows`
+  (`panic_test.go`), más `TestDBDocsDoesNotPanicWhenTheWindowIsInRange`
+  para el borde que sí tiene que funcionar.
+
+### BUG-4 — `index --db all` se recursiona si hay una base llamada "all"
+
+- **Dónde:** `cmd_index.go` (`cmdIndex`): la rama `if *dbName == "all"`.
+- **Qué se rompe:** `--db all` recorre las bases y se llama a sí mismo una
+  vez por base con `--db <nombre>`. El nombre "all" está reservado para la
+  recursión, pero nada impide que una base se llame "all":
+  `db create --name all` es un nombre legal. El comando vuelve a entrar con
+  `--db all`, imprime "== all ==" una vez por nivel y no termina: la
+  recursión acaba con un desbordamiento de la pila, que es un error fatal.
+- **Cómo se reproduce:** crear una base llamada "all" y correr
+  `argosctl index --db all --dry-run`.
+- **Impacto:** el CLI no termina. Llena la terminal y hay que cortarlo; con
+  un indexado real reindexaría el mismo corpus una y otra vez.
+- **Fix propuesto:** distinguir el "all" de la recursión del nombre de la
+  base (por ejemplo, con un parámetro interno en vez de con el nombre) o
+  rechazar el nombre "all" al crear la base.
+- **Test que lo cubre:** `TestIndexWithABaseNamedAllLoopsOverItself`
+  (`panic_test.go`): corre el binario real en un subproceso y lee la salida
+  mientras corre, porque un desbordamiento de pila dentro del binario de
+  test se llevaría la suite entera.
+
+## MEDIO
+
+### BUG-3 — `models show` entra en panic con un pin de sha256 corto
+### BUG-3 — `models show` entra en panic con un pin de sha256 corto
+
+- **Dónde:** `cmd_models.go` (`modelsShow`): `pin = f.SHA256[:12]`.
+- **Qué se rompe:** el comando imprime los primeros 12 caracteres del sha256
+  de cada archivo y el slice no mira la longitud. Los pins vienen del
+  catálogo del usuario (el archivo que escribe `models sync`) y nada
+  valida su largo, así que un pin de menos de 12 caracteres rompe el
+  comando con "slice bounds out of range [:12] with length 4".
+- **Cómo se reproduce:** en `$ARGOS_HOME/models.yaml`:
+  ```yaml
+  models:
+    - id: qwen3-embed-0.6b
+      files:
+        - dest: model.onnx
+          sha256: "cafe"
+  ```
+  y después `argosctl models show qwen3-embed-0.6b`.
+- **Impacto:** el operador no puede inspeccionar el modelo. El comando que
+  tenía que explicar el estado de la instalación es el que se cae.
+- **Fix propuesto:** imprimir el pin entero cuando sea más corto que 12
+  caracteres (o un placeholder), y validar el largo de los pins al cargar
+  el catálogo.
+- **Test que lo cubre:** `TestModelsShowPanicsWithAShortPin` y
+  `TestModelsShowPanicsWithAShortPinInAnOverride` (`panic_test.go`), más
+  `TestModelsShowWithAWholePinDoesNotPanic` para el camino sano.
+
+
+## MEDIO — La ruta local de `search` carga el modelo en el cliente
 
 **Dónde:** `main.go:2081` (`localEngineSearch`)
 **Qué se rompe:** si `argosd` no responde, `search` cae al motor local y carga
