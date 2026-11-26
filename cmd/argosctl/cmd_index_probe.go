@@ -91,6 +91,25 @@ func effectiveDims(m registry.Model, configured int) int {
 	return m.EffectiveDims()
 }
 
+// validateDims checks the effective dims against the catalogue entry: the
+// collection is created with this width and it never changes, so a width the
+// model cannot produce leaves a base that cannot be indexed.
+func validateDims(m registry.Model, dims int) error {
+	if !m.ProducesVectors() {
+		return fmt.Errorf("%w: el modelo %s no produce vectores", errUsage, m.ID)
+	}
+	if dims <= 0 {
+		return fmt.Errorf("%w: las dims tienen que ser mayores que cero", errUsage)
+	}
+	if dims > m.Specs.Dims {
+		return fmt.Errorf("las dims %d no entran: el modelo %s produce hasta %d", dims, m.ID, m.Specs.Dims)
+	}
+	if !m.Specs.MRL && dims != m.Specs.Dims {
+		return fmt.Errorf("las dims %d no son las del modelo %s (%d): no es MRL y no soporta truncado", dims, m.ID, m.Specs.Dims)
+	}
+	return nil
+}
+
 // safeName keeps a collection name usable as a directory.
 func safeName(s string) string {
 	clean := strings.Map(func(r rune) rune {

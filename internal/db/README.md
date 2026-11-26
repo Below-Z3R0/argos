@@ -515,3 +515,17 @@ No son filas de código de producción, pero son parte del paquete:
   es la clase de bucle que se copia mal: el CLI lo hacía de 3 a 99 y no estaba testeado.
 - **Alternativa descartada:** dejarlo en el CLI como un `for` sobre `Get`.
 - **Costo:** ninguno: `NextGenerationName` es un método del `Manager`.
+
+### La medida de la base la fija la base, no el store
+
+- **Por qué:** Qdrant fija la medida de la colección cuando la crea y no la cambia nunca. El
+  `Meta.Dims` que se escribe en el `meta.json` es la promesa de qué medida va a tener la
+  colección; por eso el CLI la valida contra el modelo **antes** de crear la base y el pipeline
+  la vuelve a contrastar antes de escribir. Si el `Meta` dijera una medida y la colección
+  otra, el desajuste se descubre tarde: el error de Qdrant, o búsquedas que no devuelven nada.
+- **Alternativa descartada:** dejar que el store rechace el vector de otra medida. El error llega
+  después de abierta la sesión y nombra la colección (el síntoma), no la causa (el modelo no
+  produce esa medida).
+- **Costo:** `internal/db` guarda la medida pero no la valida: el `Meta` puede llevar una medida
+  que su modelo no produce si alguien lo escribe a mano. La validación vive en la CLI
+  (`validateDims`) y en el pipeline (`ingest.Options.Dims`).
