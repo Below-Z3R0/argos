@@ -918,6 +918,8 @@ número viene del host. Lo que queda abierto es que ese número del host puede *
 límite del cgroup, que es justo el dato que se perdió.
 **Archivo:** `internal/resources/detect.go:163-166` y `detect.go:170-173`
 
+**Decisión del usuario (2026-11-26): se acepta por ahora.** El módulo ya distingue «no pude medir» (`-1`) de «agotado» (`0`); reconstruir el límite del cgroup leyendo `memory.max` queda como trabajo futuro junto con la medición por componente.
+
 ```go
 used, useOK := readBytes(cg2Current)
 if !useOK {

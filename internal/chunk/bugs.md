@@ -533,6 +533,8 @@ palabra de más; y un token suelto más largo que el presupuesto (una URL, un
 base64) pasaba entero. Ahora el chequeo va antes de agregar y el token
 desmedido se corta por clusters de grafemas (`cutRunes`). Tests: `TestChunkNeverExceedsMaxTokensWithARealisticCounter` y `TestSingleHugeTokenIsCutToFit`.
 
+**Decisión del usuario (2026-11-26): se acepta y se cierra.** El contrato del paquete es el corte por palabras; un tokenizer real acoplaría `chunk` al modelo y la ganancia medida es marginal para el cambio de modelo.
+
 ✅ **Las cuatro vías de la revisión 2026-11-19 están cerradas** (2026-11-24):
 **B-11** (el overlap se reinyectaba sin volver a contrastarlo — 821 tokens con
 los defaults de producción), **B-12** (el chunk fusionado excedía el tope y

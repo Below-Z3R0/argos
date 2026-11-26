@@ -432,6 +432,8 @@ pide. Un daemon con el embedder de otra base cargado y no el del default reporta
 
 ### BUG-15 — El guard de RAM falla abierto (LOW)
 
+**Decisión del usuario (2026-11-26): se acepta por ahora.** El fail-open es explícito y sólo aplica al camino sin medición; cerrarlo dejaría sin poder cargar modelos a cualquier host sin cgroup legible. La medición por componente queda como trabajo futuro.
+
 **Estado:** ⚠️ **arreglado a medias** — el *fail-open* ahora es **explícito** y solo aplica al
 caso "no pude medir". El caso "no hay memoria" (`available = 0`) **bloquea**.
 
