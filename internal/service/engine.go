@@ -434,6 +434,11 @@ type Status struct {
 	Provider   string        `json:"provider"`
 	Models     []ModelStatus `json:"models"`
 	Ready      bool          `json:"ready"`
+	// Degraded says that the store answers but there is no embedder
+	// loaded, so a search has none to use.
+	Degraded bool `json:"degraded"`
+	// DegradedReason explains the degradation in words.
+	DegradedReason string `json:"degraded_reason,omitempty"`
 }
 
 // Status reports the live state. The health probe runs after releasing the
@@ -469,6 +474,11 @@ func (e *Engine) Status(ctx context.Context) Status {
 	sort.Strings(st.Rerankers)
 	sort.Slice(st.Models, func(i, j int) bool { return st.Models[i].Key < st.Models[j].Key })
 	st.Ready = e.store.Health(ctx) == nil
+	// The store answers but there is no embedder: a search has none to use.
+	if st.Ready && len(st.Embedders) == 0 {
+		st.Degraded = true
+		st.DegradedReason = "embedder no cargado"
+	}
 	return st
 }
 

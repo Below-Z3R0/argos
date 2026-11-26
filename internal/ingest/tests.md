@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **73 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **76 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -242,6 +242,17 @@ y `TestReusedChunksKeepTheOldChunkIndex`) se **invirtieron** y se movieron acá.
 | `TestThePayloadRewriteHappensAfterTheUpsert` | El **orden**: el upsert va antes de la reescritura del payload. |
 | `TestTheDryRunDoesNotRewriteThePayload` | El `--dry-run` no escribe nada: ni el upsert ni el payload. |
 | `TestTheReusedChunkKeepsItsVector` | La reescritura del payload **no toca el vector**: el chunk reusado conserva el suyo. |
+
+## 2 quinquies. Las dims contra la base (`ingest_dims_test.go`)
+
+Estos tests fijan el contrato nuevo de `Options.Dims`: la medida que la base espera y la que
+el modelo produce tienen que ser la misma.
+
+| test | qué fija |
+|---|---|
+| `TestTheRunRefusesToIndexAVectorOfAnotherWidth` | un embedder de 768 contra una base de 512 → la corrida se corta con `ingest: la base espera 512 dims y el modelo dims-model produce 768`, y **el store no se toca**: no hay ni un punto escrito |
+| `TestTheRunIndexesWhenTheWidthMatches` | 512 contra 512 → la corrida sigue y escribe los puntos: el chequeo no rompe el camino normal |
+| `TestTheRunWithoutAKnownWidthDoesNotCheck` | `Options.Dims` en 0 → el chequeo se saltea: el que no dice qué medida espera, no rompe |
 
 ---
 

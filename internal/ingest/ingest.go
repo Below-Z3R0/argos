@@ -52,6 +52,10 @@ type Options struct {
 	LayoutMode   string // auto | always | never
 	Progress     func(Event)
 
+	// Dims is the width of the collection the run writes to. Zero means
+	// "unknown": the check against the embedder is skipped.
+	Dims int
+
 	// Partial marks a list that is not the whole corpus (--path, --limit or
 	// custom filters). The prune is skipped: anything absent from a partial
 	// list is still on disk.
@@ -93,6 +97,12 @@ func Run(
 	man *manifest.Manifest,
 	opts Options,
 ) (Stats, error) {
+	// The collection of a base has a fixed width: a vector of another size
+	// is rejected by Qdrant, or worse, stored where nothing can find it.
+	// The check is before the store is touched.
+	if opts.Dims > 0 && emb.Dim() != opts.Dims {
+		return Stats{}, fmt.Errorf("ingest: la base espera %d dims y el modelo %s produce %d", opts.Dims, emb.Name(), emb.Dim())
+	}
 	if opts.BatchSize <= 0 {
 		opts.BatchSize = 128
 	}

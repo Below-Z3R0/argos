@@ -74,7 +74,7 @@ memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda *
 | `Target` | resolución de una base → `(Name, Collection, ModelID, Dims)` |
 | `SearchRequest` / `SearchResponse` / `Hit` | contrato HTTP (tags JSON) |
 | `ModelStatus` | ciclo de vida de **un** modelo: `not_loaded \| loading \| ready \| error` |
-| `Status` | foto del motor: `collection`, `model`, `embedders_loaded`, `rerankers_loaded`, `provider`, `models`, `ready` |
+| `Status` | foto del motor: `collection`, `model`, `embedders_loaded`, `rerankers_loaded`, `provider`, `models`, `ready`, `degraded`, `degraded_reason` |
 | `Engine` | el motor. `New(cfg, catalog, store, factories)` |
 
 `SearchRequest` acepta: `query`, `db` (nombre o lista `a,b` o `"all"`), `dbs` (lista),
@@ -462,13 +462,17 @@ termine. Es una limitación, no un bug.
   "rerankers_loaded": ["bge-reranker-v2-m3"],
   "provider": "CUDA",
   "models": [{"key": "embed:.../768", "state": "ready", "provider": "CUDA", "load_ms": 14712}],
-  "ready": true
+  "ready": true,
+  "degraded": false
 }
 ```
 
 - `provider` es el del embedder si hay uno solo, `"mixed"` si hay varios proveedores distintos,
   vacío si no hay ninguno.
 - `ready` = `store.Health(ctx) == nil` (Qdrant responde).
+- `degraded` = `ready && len(embedders_loaded) == 0`: Qdrant responde pero no hay embedder
+  cargado, así que una búsqueda no tiene con qué trabajar. `degraded_reason` dice por qué
+  (`"embedder no cargado"`) y **solo aparece** cuando hay degradación.
 - El health check corre **después** de liberar `e.mu`: un Qdrant lento no bloquea una carga.
 
 ### Métricas
@@ -549,7 +553,7 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `engine.go` | 878 | El motor: mantiene los modelos pesados vivos, resuelve el selector de bases, arma la búsqueda híbrida, fusiona los resultados, reranquea, expone el estado y las métricas | `Embedder`, `Store`, `Reranker`, `Factories`, `SearchRequest`, `Hit`, `SearchResponse`, `Target`, `Engine`, `ModelStatus`, `Status`, `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrInsufficientRAM`, `New`, `Resolve`, `Search`, `Status`, `Load`, `LoadModel`, `Unload`, `UnloadModel`, `Metrics`, `Ready`, `Close` | `internal/config`, `internal/db`, `internal/registry`, `internal/resources`, `internal/runtime`, `internal/sparse` |
+| `engine.go` | 888 | El motor: mantiene los modelos pesados vivos, resuelve el selector de bases, arma la búsqueda híbrida, fusiona los resultados, reranquea, expone el estado y las métricas | `Embedder`, `Store`, `Reranker`, `Factories`, `SearchRequest`, `Hit`, `SearchResponse`, `Target`, `Engine`, `ModelStatus`, `Status`, `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrInsufficientRAM`, `New`, `Resolve`, `Search`, `Status`, `Load`, `LoadModel`, `Unload`, `UnloadModel`, `Metrics`, `Ready`, `Close` | `internal/config`, `internal/db`, `internal/registry`, `internal/resources`, `internal/runtime`, `internal/sparse` |
 | `trim_linux.go` | 12 | Devuelve las arenas libres de glibc al kernel con `malloc_trim`, para que descargar un modelo baje el RSS | — (privado: `trimHeap`) | — (solo cgo) |
 | `trim_other.go` | 5 | El stub de `trimHeap` para los sistemas sin cgo o sin Linux: no hace nada | — (privado: `trimHeap`) | — (sin dependencias) |
 
@@ -619,6 +623,19 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 - **Costo:** un centinela más en la API pública del motor. Como también satisface
   `errors.Is(err, ErrModelUnavailable)`, la capa HTTP no necesitó cambiar para seguir
   respondiendo 503.
+
+### El status dice que está degradado, no contesta 503
+
+- **Por qué:** el store puede responder y el motor no tener ningún embedder cargado: está vivo
+  pero no sirve para buscar. Un cliente que solo mira el código HTTP no lo puede ver, y un
+  cliente que mira `ready` tampoco (`ready` sigue significando «Qdrant responde»). Por eso el
+  estado lleva su propio campo: `degraded`, con `degraded_reason` explicando el motivo.
+- **Alternativa descartada:** cambiar `/v1/status` a 503 cuando el motor no sirve. Se descartó
+  porque rompe los dos clientes que leen esa ruta (`argosctl status` deja de mostrar el estado
+  justo cuando hay que diagnosticar; el tool MCP deja de poder leer el snapshot). Ver
+  `internal/api/bugs.md`, BUG-004.
+- **Costo:** un campo más en el JSON del estado y un `omitempty` para que `degraded_reason`
+  no aparezca cuando no hay degradación. El código HTTP queda como estaba.
 
 ### La RAM desconocida y la RAM agotada son números distintos
 

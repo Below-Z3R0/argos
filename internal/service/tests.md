@@ -1,6 +1,6 @@
 # Tests — `internal/service`
 
-> 74 tests, 2.089 líneas, **cobertura 100,0 %** de las sentencias de `internal/service`.
+> 88 tests, 2.663 líneas, **cobertura 98,9 %** de las sentencias de `internal/service`.
 > Todo es determinista: **sin red, sin Qdrant, sin `argosd`, sin modelo ONNX, sin `argosd`**.
 > La suite corre en ~0,5 s.
 
@@ -17,6 +17,8 @@ go test ./internal/service/... -race -count=1
 | `lifecycle_test.go` | 29 | **Nuevo.** Ciclo de vida: `Load`/`Unload`/`Close`, `LoadModel`/`UnloadModel`, `Status`, `Metrics`, `Ready`, `Resolve`/`targets`, el guard de RAM y la caché de embedders |
 | `search_test.go` | 24 | **Nuevo.** El pipeline de `Search`: errores centinela, modo, pool, filtros, rerank y conversión de payload |
 | `concurrency_test.go` | 7 | **Nuevo.** Cargas concurrentes, deduplicación, `Status` durante una carga y carreras controladas |
+| `adversarial_test.go` | 10 | La pasada adversarial: K enorme, K negativo, query vacía, timeouts, cierre en uso, carreras y bases con el mismo modelo y dims distintas |
+| `status_degraded_test.go` | 3 | **Nuevo** (`mod/dims-status`). El `degraded` del estado: sin embedder hay degradación y motivo; con embedder no la hay; con el store caído tampoco |
 
 ---
 
@@ -201,6 +203,14 @@ factory (`Factories.Embedder`) es la costura. Ningún test la exercise con ONNX.
 | `TestFailedRerankerLoadIsRetriedOnEveryCall` | Idem para el reranker |
 | `TestConcurrentSearchesAreSafe` | 8 búsquedas en paralelo → 8 llamadas al store y **una** sesión (corre limpio con `-race`) |
 | `TestConcurrentStatusDuringLoadDoesNotDeadlock` | `Status` durante una carga devuelve `"loading"` sin deadlock |
+
+### 2.6 `status_degraded_test.go` (nuevo, 3 tests — `mod/dims-status`)
+
+| Test | Qué prueba |
+|---|---|
+| `TestStatusIsDegradedWhenTheStoreAnswersWithoutAnEmbedder` | **BUG-14 (parcial)**: Qdrant responde (`ready: true`) y no hay embedder → `degraded: true` y `degraded_reason: "embedder no cargado"` |
+| `TestStatusIsNotDegradedWithAnEmbedderLoaded` | Con el embedder cargado: `degraded: false` y `degraded_reason` vacío |
+| `TestStatusIsNotDegradedWhenTheStoreIsDown` | Con el store caído: `ready: false` y **no** degradado — la degradación es del embedder, no del store |
 
 ---
 

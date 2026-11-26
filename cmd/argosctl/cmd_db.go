@@ -107,6 +107,11 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 		return fmt.Errorf("%s no está instalado (argosctl models install %s)", m.ID, m.ID)
 	}
 	dims := effectiveDims(m, cfg.Index.Dims)
+	// The dims de la base van a la colección y no se pueden cambiar: una
+	// base con una medida que el modelo no produce queda sin indexar.
+	if err := validateDims(m, dims); err != nil {
+		return err
+	}
 	warnTruncation(m, dims)
 
 	st, err := wiring.OpenStore(cfg)
@@ -445,6 +450,11 @@ func dbReindex(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	dims := meta.Dims
 	if model != meta.Model {
 		dims = effectiveDims(m, cfg.Index.Dims)
+		// La generación nueva tiene su propia colección: sus dims tienen
+		// que ser las que el modelo nuevo produce.
+		if err := validateDims(m, dims); err != nil {
+			return err
+		}
 		warnTruncation(m, dims)
 	}
 	modelStore := wiring.OpenModels(cfg)
