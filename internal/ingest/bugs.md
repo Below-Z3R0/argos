@@ -301,8 +301,8 @@ Efecto colateral: un upsert fallido cuesta un `DeleteByIDs` extra.
 ## BUG-9 — `resources.batch` no controla el tamaño del lote de upsert
 
 **Severidad:** LOW
-**Estado:** ✅ **arreglado** — commit `feat(config): el lote del upsert sale de la config`
-(el hash exacto va en el mensaje del commit). La clave nueva es `index.upsert_batch`.
+**Estado:** ✅ **arreglado** — commit `196cadc` `feat(config): el lote del upsert sale de la
+config`. La clave nueva es `index.upsert_batch`.
 **Dónde:** `internal/config/config.go` (`Index.UpsertBatch`), `cmd/argosctl/cmd_config.go`
 (`getKey`/`setKey`) y `cmd/argosctl/cmd_index.go` (el `BatchSize` de `ingest.Options`)
 
@@ -640,9 +640,8 @@ se movieron al archivo nuevo.
 ## BUG-13 — Un chunk reusado conserva el payload viejo: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados
 
 **Severidad:** MEDIUM
-**Estado:** ✅ **arreglado** — commit `fix(ingest): el payload del chunk reusado se reescribe
-entero` (el hash exacto va en el mensaje del commit). La operación nueva es `SetPayload` en el
-store.
+**Estado:** ✅ **arreglado** — commit `5b9e8ac` `fix(ingest): el payload del chunk reusado se
+reescribe entero`. La operación nueva es `SetPayload` en el store.
 **Dónde:** `internal/ingest/ingest.go` (el reuso y `payloadFor`) y
 `internal/store/qdrant/store.go` (`SetPayload`)
 
@@ -1092,10 +1091,10 @@ estado.**
 | entrada | estado | commit |
 |---|---|---|
 | BUG-8 | ✅ arreglado | `1db5017` — la corrida fallida no deja puntos sin rastrear |
-| BUG-9 | ✅ arreglado | `feat(config): el lote del upsert sale de la config` — `index.upsert_batch` (default 64) |
+| BUG-9 | ✅ arreglado | `196cadc` — `index.upsert_batch` (default 64) |
 | BUG-10 | ✅ arreglado | `44cc074` — un error del manifiesto no deja puntos sin estado |
 | BUG-11 | ✅ arreglado | `d0428b5` — la corrida fallida no deja puntos sin rastrear |
-| BUG-13 | ✅ arreglado | `fix(ingest): el payload del chunk reusado se reescribe entero` — `SetPayload` en el store |
+| BUG-13 | ✅ arreglado | `5b9e8ac` — el payload del chunk reusado se reescribe entero (`SetPayload` en el store) |
 | BUG-14 | ✅ arreglado | `6d45c75` — la ruta de archivo vacío reporta el error del manifiesto |
 | BUG-15 | ✅ arreglado | `3b48d88` — vaciar un archivo se reporta como updated |
 | BUG-16 | ✅ arreglado | `cbada73` — el hash del contenido es el único criterio de skip |
@@ -1117,8 +1116,8 @@ BUG-9 y BUG-13 se cerraron en dos commits separados:
 
 | entrada | estado | commit |
 |---|---|---|
-| BUG-9 | ✅ arreglado | `feat(config): el lote del upsert sale de la config` — la clave nueva es `index.upsert_batch` (default 64) |
-| BUG-13 | ✅ arreglado | `fix(ingest): el payload del chunk reusado se reescribe entero` — `SetPayload` en `internal/store/qdrant` |
+| BUG-9 | ✅ arreglado | `196cadc` — la clave nueva es `index.upsert_batch` (default 64) |
+| BUG-13 | ✅ arreglado | `5b9e8ac` — `SetPayload` en `internal/store/qdrant` |
 
 Los tests de BUG-13 se invirtieron y se movieron a `ingest_payload_test.go`:
 `TestReusedChunksKeepTheOldPayload` → `TestReusedChunksGetTheNewPayload` y
