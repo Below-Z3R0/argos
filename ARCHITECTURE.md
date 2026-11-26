@@ -127,9 +127,11 @@ El catálogo tampoco: las dos entradas cargan el mismo con `registry.LoadEffecti
 
 ## Lo que falta
 
-- **Grafo cross-file**: regenerado el 2026-11-26 sobre **código de producción** (989 nodos, 2.583
-  aristas, 56 comunidades). Los `_test.go` quedan afuera con `--exclude '*_test.go'`: incluidos, los
-  hubs del reporte son archivos de test y el mapa de arquitectura se pierde. Sin etiquetas semánticas
-  (los nombres son `Community N`); se consulta con
+- **Grafo cross-file**: regenerado el 2026-11-26 sobre **código de producción** (995 nodos, 2.589
+  aristas, 47 comunidades). Los `_test.go` quedan afuera con `--exclude '*_test.go'`: incluidos, los
+  hubs del reporte son archivos de test y el mapa de arquitectura se pierde. Las comunidades están
+  **nombradas** (`tools/graph-community-names.json`); `graphify cluster-only --no-label` borra los
+  nombres, así que después de re-clusterizar se corre `python3 tools/apply-graph-names.py`, que
+  verifica la huella de cada cluster antes de aplicarlo. Se consulta con
   `graphify explain "<símbolo>" --graph docs/graph/graphify-out/graph.json`.
 - **Nada más de arquitectura**: `wiring` y `doctor` existen y `db` tiene el caso de uso de creación.
