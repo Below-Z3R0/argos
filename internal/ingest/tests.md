@@ -295,3 +295,19 @@ Estas cosas **no** se cubren aquí, y no es un agujero de cobertura sino de alca
 - Los archivos se modifican con `os.WriteFile` / `os.Chtimes` sobre el archivo real, y después
   se vuelve a correr `vault.Walk` para obtener el `vault.File` actualizado. El `mtime` y el
   `size` que ve el pipeline son los de verdad.
+
+
+---
+
+## `adversarial_test.go` (nuevo, `mod/test-documento`)
+
+Ataque al pipeline con el corpus roto del encargo.
+
+| Test | Qué afirma |
+|---|---|
+| `TestAVectorWithTheWrongDimensionIsAccepted` | **BUG-17**: un embedder que entrega la dimensión equivocada pasa el control y los puntos se escriben con esa dimensión |
+| `TestTheCorpusContinuesAfterAnUnreadableFileInTheMiddle` | un archivo que no se puede parsear no aborta la corrida: los otros se indexan y el error queda en `stats.Errors` |
+| `TestTheEmbedderThatFailsOnOneChunkKeepsThePointsOfTheFile` | un embedder que falla a mitad de camino deja los puntos anteriores del archivo en el store |
+| `TestAPartialWalkDoesNotDeleteThePointsOfTheFilesItDidNotSee` | con `Partial: true` el prune no borra los archivos que la lista no vio |
+
+Cobertura del paquete: **100,0 %** (mismo piso que antes de la tanda).
