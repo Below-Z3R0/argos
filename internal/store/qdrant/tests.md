@@ -164,3 +164,78 @@ go test ./internal/store/qdrant/ -v   # 48 pasan, 6 skipean
 QDRANT_HOST=127.0.0.1 go test ./internal/store/qdrant/ -v   # los 6 también
 ```
 
+---
+
+## La tanda adversarial (2026-11-26)
+
+### `adversarial_test.go` — las entradas raras y la concurrencia
+
+| Test | Qué afirma |
+|---|---|
+| `TestEnsureCollectionWithAnUnknownQuantizationIsCreatedWithoutIt` | Una cuantización desconocida crea la colección **sin** cuantizar (comportamiento actual; ver `bugs.md`) |
+| `TestEnsureCollectionOnAMissingCollectionIsCreated` | Una colección que no existe se crea; la segunda llamada no la vuelve a crear |
+| `TestEnsureCollectionWithANegativeDimension` | Una dimensión negativa llega envuelta al servidor (comportamiento actual; ver `bugs.md`) |
+| `TestEnsureCollectionOnACollectionThatDoesNotExistFailsToBeRead` | La dimensión de una colección inexistente es un error, no un 0 |
+| `TestUpsertWithAPointIdTheServerRejects` | Un id de punto que no es UUID da error y el mensaje nombra la colección |
+| `TestUpsertWithAnEmptyVector` | Un punto sin vector se sube sin error |
+| `TestSearchWithALimitOfZeroOrNegative` | Un límite de cero pide cero puntos; uno negativo llega envuelto al servidor (comportamiento actual; ver `bugs.md`) |
+| `TestSearchHybridWithALimitOfZeroOrNegative` | El híbrido manda el límite a los dos prefetch y a la fusión |
+| `TestSearchWithACancelledContext` | Un contexto cancelado corta la búsqueda |
+| `TestSearchWithADeadline` | Un deadline vencido corta la búsqueda |
+| `TestCloseTwiceIsSafe` | Cerrar dos veces no falla ni libera dos veces |
+| `TestCountAndDeleteOnACollectionThatDoesNotExist` | Contar y borrar una colección inexistente no son errores |
+| `TestPayloadOfDropsTheKindsTheStoreCannotRepresent` | Los tipos que el store no representa desaparecen del hit (comportamiento actual; ver `bugs.md`) |
+| `TestPayloadOfKeepsAStruct` | Un payload de tipo struct conserva su forma |
+| `TestPayloadOfDropsTheUnsupportedValuesInsideAList` | Una lista con un elemento no representable sale más corta, sin error |
+| `TestDeleteByPayloadWithAnEmptyFieldName` | Un filtro con el nombre de campo vacío llega al servidor tal cual |
+| `TestFilterForWithAnEmptyMapSendsNoFilter` | Un filtro vacío **no** se manda como conjunción vacía |
+| `TestFilterForWithTwoFieldsIsAConjunction` | Dos campos son dos condiciones, no una |
+| `TestFilterForWithAValueThatIsNotAnIntegerForAnIntegerField` | Un valor no numérico para un campo entero es un error |
+| `TestNewWithRESTKeepsTheConventionalDefaults` | Los defaults del constructor: host, puerto de gRPC, path de snapshots, URL REST |
+| `TestNewWithRESTTrimsTheTrailingSlash` | Las URLs y los paths no llevan barra final |
+
+### Los snapshots, por REST
+
+Los snapshots son el único camino del `Store` que **no** va por gRPC: van por la API REST de
+Qdrant. Estos tests levantan un `httptest.Server` que habla el protocolo de snapshots y miran lo
+que el `Store` pidió:
+
+| Test | Qué afirma |
+|---|---|
+| `TestCreateSnapshotAsksTheRESTAPI` | El snapshot se crea por `POST /collections/{col}/snapshots` y el nombre, el tamaño y el checksum se leen |
+| `TestListSnapshotsAsksTheRESTAPI` | El listado va por `GET` y devuelve las instantáneas |
+| `TestDeleteSnapshotAsksTheRESTAPI` | El borrado va por `DELETE /collections/{col}/snapshots/{snap}` |
+| `TestRestoreSnapshotAsksTheRESTAPI` | El restore va por `PUT /collections/{col}/snapshots/recover` y manda **la ubicación del archivo del nodo** primero |
+| `TestRestoreSnapshotFallsBackToTheURLOfTheCollection` | Si el archivo del nodo falla, se prueba la URL de la colección: dos intentos, en ese orden |
+| `TestSnapshotCallsReportTheFailureOfTheServer` | Un 500 del servidor llega al caller con el estado en el mensaje |
+| `TestSnapshotCallsWithACancelledContext` | Un contexto cancelado corta la llamada REST |
+| `TestSnapshotCallsWithAMalformedAnswer` | Una respuesta que no es el JSON esperado es un error, no un snapshot vacío |
+
+### La concurrencia
+
+| Test | Qué afirma |
+|---|---|
+| `TestConcurrentUpsertsAndSearchesAreSerialized` | 8 goroutines suben 25 puntos cada una: no se pierde ninguno |
+| `TestConcurrentDeletesDoNotLosePoints` | 4 goroutines borran 10 puntos cada una: quedan exactamente los que no se borraron |
+
+Los ids de punto los construye `uuidOf`, un generador determinista (nada de `rand`): los tests
+repeten igual en cualquier máquina.
+
+### Un arreglo en el falso
+
+El `Query` del falso en proceso comparaba el límite con `int(lim) < len(out)`. Con un límite que
+llega envuelto (un `uint64` enorme) la conversión a `int` da un número negativo y `out[:lim]` corta
+el slice con un índice negativo: **panic** en el servidor del falso. Ahora la comparación es
+unsigned, que es la cuenta que el protocolo usa. Lo encontró esta tanda, con un límite negativo;
+ver `bugs.md`.
+
+### Cobertura
+
+```
+antes de la tanda:   69.5 %
+después:             93.4 %
+```
+
+Lo que sigue fuera: `QueryBatch` (el falso no lo implementa, a propósito) y los caminos de error
+del cliente de Qdrant cuando el servidor se cae a mitad de una llamada.
+
