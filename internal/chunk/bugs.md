@@ -862,3 +862,90 @@ configuración de corte.
   no de acá.
 - El reuso por `ID` en `ingest` y el índice mixto ante cambio de modelo: es bug
   de `ingest` (documentado en `internal/ingest/bugs.md`), no de `chunk`.
+
+
+---
+
+## Tanda adversarial `mod/test-documento` (2026-11-26)
+
+Se atacó el corte con los bordes que el encargo pedía: texto más corto que
+`min_tokens`, heading vacío, `overlap` mayor que `max_tokens`, documento sin
+headings y un bloque de 100 k tokens. Los tests viven en
+`adversarial_test.go` y **afirman el comportamiento actual**: cuando se
+arregle, hay que invertir el test.
+
+| ID | `archivo:línea` | Sev. | Qué se rompe |
+|---|---|---|---|
+| B-17 | `chunk.go:89-109` | **media** | la fusión cruza el límite de la sección: el chunk lleva el texto de B con el `Heading` de A |
+| B-18 | `chunk.go:114-121` | **media** | la fusión con el preámbulo deja el `Heading` del chunk VACÍO: el payload queda sin `heading` |
+| B-19 | `chunk.go:157-171` | **media** | la miga usa `" > "` y un heading que lo contiene genera un `Heading` que no es ninguna sección |
+
+### B-17 · `chunk.go:89-109` · la fusión cruza el límite de la sección · **media**
+
+**Dónde:** `internal/chunk/chunk.go:89-109`, `mergeShort`.
+
+**Qué se rompe:** `mergeShort` trabaja sobre la lista de chunkscrudos, sin
+saber de qué sección vino cada uno. Cuando el chunk de la sección A queda
+por debajo de `MinTokens`, se fusiona con el **primer** chunk de la sección
+B, aunque no tengan ninguna relación. El chunk fusionado hereda el `path` de
+A.
+
+**Cómo se reproduce:** `TestMergedChunkAcrossUnrelatedSectionsCarriesOnlyTheFirstPath`
+— dos secciones de nivel 1 (`A` y `B`) con tres y dos palabras, `MinTokens`
+100: sale **un** chunk cuyo `Heading` es `"A"` y cuyo texto incluye
+`"cuatro cinco"`, que es de B.
+
+**Impacto:** el campo `heading` del payload de Qdrant dice `"A"` para un
+texto que es de B. Un filtro por heading (el payload los tiene para
+filtrar) deja de encontrar el contenido de B, y el modelo recibe dos
+secciones metidas en un vector.
+
+**Nota:** es la contrapartida de B-6, que arregló el `Heading` del chunk
+fusionado para que fuera "el camino común de las secciones". Cuando las
+secciones no tienen camino común (son hermanas de nivel 1), el "camino
+común" es el de A y el resultado miente.
+
+### B-18 · `chunk.go:114-121` · la fusión con el preámbulo deja el `Heading` vacío · **media**
+
+**Dónde:** `internal/chunk/chunk.go:114-121`, `concat` y `commonPath`.
+
+**Qué se rompe:** el preámbulo (nivel 0) tiene `Path` vacío. Si el chunk
+del preámbulo se fusiona con el de la primera sección, `commonPath("", "B")`
+devuelve `""` y el `path` del chunk fusionado queda vacío.
+
+**Cómo se reproduce:** `TestAMergedChunkFromThePreambleLosesThePathOfTheSection`
+— el chunk sale con `Heading` `""` y su texto incluye el cuerpo de `"B"`.
+
+**Impacto:** el payload del chunk no tiene `heading`. Un filtro por heading
+no lo encuentra nunca, y el texto de la sección `"B"` ya no dice de dónde
+salió: el chunk dice que es del documento entero.
+
+### B-19 · `chunk.go:157-171` · la miga `" > "` es ambigua con el texto del heading · **media**
+
+**Dónde:** `internal/chunk/chunk.go:157-171`, `commonPath`, y
+`internal/parse/markdown.go:161-171`, `start()`.
+
+**Qué se rompe:** la miga de una sección es `path := stack[last].Path + " > " + heading`.
+Si el autor puso un `" > "` **dentro** del texto de un heading, la miga y
+el texto se confunden: `"A > B"` como heading de nivel 1 produce la misma
+miga que un `"A"` de nivel 1 con un `"B"` de nivel 2 adentro.
+
+**Cómo se reproduce:** `TestAHeadingWithTheBreadcrumbSeparatorIsAmbiguous`
+— dos secciones de nivel 1 con los headings `"A > B"` y `"A > C"` se
+fusionan y el `Heading` del chunk sale `"A"`: **una sección que no existe
+en el documento**. El texto del chunk arranca con `"Doc > A"`.
+
+**Impacto:** el encabezado del chunk nombra una sección inexistente, así que
+el `heading` del payload no corresponde a nada del documento. Y al
+fusionarse, el contenido de `"A > B"` y el de `"A > C"` quedan en un vector
+con un encabezado que no describe a ninguno de los dos.
+
+### Lo que NO se rompió
+
+- **`overlap` mayor que `max_tokens`** (`TestAnOverlapBiggerThanTheBudgetDoesNotOverflowTheChunk`):
+  el overlap se recorta al espacio que queda y ningún chunk pasa el tope.
+- **Un bloque de 100 k tokens** (`TestAHundredThousandTokenBlockIsCutWithoutLosingAWord`):
+  sale en 1031 chunks, todos de 100 tokens, y no se pierde ni una de las
+  100 000 palabras.
+- **Una fusión que no entra en el tope** (`TestAMergeThatWouldExceedMaxTokensDoesNotHappen`):
+  no fusiona.
