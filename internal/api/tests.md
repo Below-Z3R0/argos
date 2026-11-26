@@ -4,7 +4,7 @@
 
 ```
 Cobertura:  41.3%  →  100.0%   de statements del paquete
-Tests:      5 test funs (antes) → 34 (ahora)  = 55 casos, con subtests
+Tests:      5 test funs (antes) → 36 (ahora)  = 57 casos, con subtests
 Comando:    go test ./internal/api/... -cover -count=1
 ```
 
@@ -35,6 +35,18 @@ se borró y no se agregó ningún `t.Skip`.
 | `TestReadOnlyEndpointsRejectWriteMethods` | **BUG-007** (invierte `TestReadOnlyEndpointsAcceptAnyMethod`): las rutas de lectura rechazan los métodos de escritura con 405 |
 | `TestModelLoadDefaultsToAll` | **BUG-010** (invierte la aserción): un modelo de solo espacios → `all` |
 | `TestModelLoadTrimsTheModelID` | **BUG-010**: un id con padding llega al catálogo recortado |
+
+## `status_degraded_test.go` — los 2 tests del `degraded` (`mod/dims-status`)
+
+| Test | Qué prueba |
+|---|---|
+| `TestStatusCarriesTheDegradedFlag` | **BUG-004**: `/v1/status` sigue en **200** y el cuerpo trae `degraded: true` y `degraded_reason: "embedder no cargado"` |
+| `TestStatusSaysWhenItIsNotDegraded` | Sin degradación: `degraded: false` y `degraded_reason` **no** está en el JSON (`omitempty`) |
+
+El código HTTP no se toca: el 200 sigue siendo el de `TestStatusStays200WhenEngineIsNotReady`.
+Lo que se agrega es el par de campos del cuerpo, y la lectura cruda del JSON (a un
+`map[string]any`) es la que verifica que `degraded_reason` **no** aparece cuando no
+hay degradación.
 
 ## El doble de test
 
