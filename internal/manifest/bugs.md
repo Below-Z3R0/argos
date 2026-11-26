@@ -117,6 +117,8 @@ tumba el prune ni deja el archivo muerto.
 `internal/ingest/ingest.go:188-195`
 **Estado:** ⚠️ **degradado a contrato del llamador** — `ingest` ya borra los ids antes del `Put` (`0a5cbfb`). El manifiesto no puede rechazar un `Chunks` vacío sin romper ese camino: la entrada vieja se conservaría y volvería BUG-7. Queda documentado como obligación del llamador.
 
+**Decisión del usuario (2026-11-26): se acepta y se cierra.** Es una obligación escrita del llamador (`ingest` borra antes del `Put`); fusionar en el manifiesto rompería el caso legítimo «este archivo ya no tiene chunks».
+
 `Put` **reemplaza** el registro entero. No fusiona:
 
 ```go
@@ -277,6 +279,8 @@ cambió de nombre" y "el contenido se borró".
 **Archivo:** `internal/manifest/manifest.go:46` (el `bolt.Open`), que es donde
 se decide en qué se confía
 **Estado:** ⚠️ **limitación aceptada** — bbolt solo hashea las páginas `meta`. Cerrarlo exige otro motor; queda documentado con la sonda que lo demuestra.
+
+**Decisión del usuario (2026-11-26): se acepta y se cierra.** bbolt sólo hashea las páginas `meta`; cerrarlo exige otro motor, y la sonda que lo demuestra queda documentada.
 
 La garantía de atomicidad de bbolt es real, pero es **más angosta** de lo que
 parece: bbolt **no** hashea las páginas de datos. Solo las dos páginas `meta`

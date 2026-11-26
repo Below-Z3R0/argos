@@ -21,7 +21,7 @@ antes/después, sin aplicar).
 | BUG-001 | MED | ✅ arreglado | `d8b6954` | Un panic en un handler responde **500** con mensaje neutro (antes: sin respuesta, error de transporte). El panic se loguea con método, ruta y stack |
 | BUG-002 | MED | ✅ arreglado | `6a752f4` | `ErrInvalidRequest` en `/v1/models/load` → **400** (antes: 503). El resto de los errores de load siguen en 503 |
 | BUG-003 | LOW | ✅ arreglado | `03df01b` | Un body demasiado grande dice `cuerpo demasiado grande: ...`, no `JSON inválido: ...`. El status sigue siendo 400 |
-| BUG-004 | MED | ✅ arreglado | `60615b6` | `/v1/status` sigue en 200 pero el cuerpo dice si el motor está **degradado** (`degraded` + `degraded_reason`): Qdrant responde y no hay embedder cargado |
+| BUG-004 | MED | ✅ arreglado | `e606549` | `/v1/status` sigue en 200 pero el cuerpo dice si el motor está **degradado** (`degraded` + `degraded_reason`): Qdrant responde y no hay embedder cargado |
 | BUG-005 | LOW | ✅ aceptado | `c815e44` | `/healthz` es liveness y `/readyz` es readiness: es la convención, no un bug. Lo que se pierde está escrito |
 | BUG-006 | LOW | ✅ arreglado | `fd58616` | El body tiene que ser **un** valor JSON: la basura o un segundo objeto ahora son 400 (antes: 200 y se perdían) |
 | BUG-007 | LOW | arreglado | `d14110b` | Las cuatro rutas de lectura validan el método: POST/PUT/DELETE → **405** (antes: 200). El 405 ahora manda `Allow` |
@@ -37,7 +37,7 @@ antes/después, sin aplicar).
 | `ErrInvalidRequest` en load | `6a752f4` | 503 | **400** | aplicado — el error es del cliente; reintentar un id inválido es inútil |
 | Body con basura | `fd58616` | 200 (basura ignorada) | **400** | aplicado — el body tiene que ser un valor JSON |
 | Método inválido en lectura | `d14110b` | 200 | **405** | aplicado — una ruta acepta un método, el del README |
-| `/v1/status` con el motor caído | `60615b6` | 200 | 503 | **no aplicado** — rompe dos clientes |
+| `/v1/status` con el motor caído | `e606549` | 200 | 200 + `degraded` | **aplicado** — opción B del usuario: no rompe a los dos clientes |
 | Errores en JSON | `b9097bf` | `text/plain` | `application/json` | **no aplicado** — cambia el cuerpo de todos los errores |
 
 **Verificación.** `go test ./internal/api/ -count=1` en verde, **100.0%** de
