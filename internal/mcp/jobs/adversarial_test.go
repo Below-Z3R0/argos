@@ -23,6 +23,9 @@ func advBin(t *testing.T, script string) string {
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Un script recién escrito puede dar ETXTBSY al ejecutarse: el kernel lo ve
+	// abierto para escritura un instante más. Se espera a que se libere.
+	time.Sleep(20 * time.Millisecond)
 	return path
 }
 
@@ -380,13 +383,14 @@ func TestGetWindowReportsTheTotalBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitDone(t, m, job.ID)
+	done := waitDone(t, m, job.ID)
 	win, ok := m.GetWindow(job.ID, 0, 3)
 	if !ok {
 		t.Fatal("GetWindow returned not ok")
 	}
 	if win.TotalBytes != len("0123456789") {
-		t.Fatalf("total bytes = %d, want %d", win.TotalBytes, len("0123456789"))
+		t.Fatalf("total bytes = %d, want %d (exit %d, err %q, output %q)",
+			win.TotalBytes, len("0123456789"), done.ExitCode, done.Error, done.Output)
 	}
 	if !win.More {
 		t.Fatal("more = false, want true")

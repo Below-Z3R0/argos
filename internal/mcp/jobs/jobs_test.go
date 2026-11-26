@@ -19,6 +19,8 @@ func fakeRunner(t *testing.T) *runner.Runner {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Ver el comentario de advBin: ETXTBSY sobre un script recién escrito.
+	time.Sleep(20 * time.Millisecond)
 	return runner.New(bin, 10*time.Second, 1<<20)
 }
 

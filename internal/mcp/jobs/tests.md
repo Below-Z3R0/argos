@@ -3,7 +3,7 @@
 ## Cómo correrlos
 
 ```bash
-cd /home/b3low-z3r0/Documents/Github/Argos/branches/docs-readmes-6
+cd <repo>/argos
 go test ./internal/mcp/jobs/ -v -count=1
 go test ./internal/mcp/jobs/ -cover -count=1
 go test ./internal/mcp/jobs/ -race -count=1
@@ -17,8 +17,8 @@ sirve para el job largo y el corto.
 ## Estado
 
 ```
-Cobertura: 91.8% de statements del paquete
-Tests:     6 test funs
+Cobertura: 96.9 % de statements del paquete
+Tests:     26 funciones (6 originales + 20 adversariales)
 ```
 
 ## Casos
@@ -31,6 +31,34 @@ Tests:     6 test funs
 | `TestUnknownJob` | Un id inexistente no existe | `Get("nope")` | `ok` es `false` |
 | `TestGetWindowPaginatesOutput` | La salida se pagina por bytes | salida de 10 bytes | Ventana completa: `TotalBytes` 10, `Output` completa, `More` false. Ventana de 4: `Output` "0123", `More` true. Cola: "456789", `More` false |
 | `TestGetWindowClampsOffsetAndLimit` | Un rango inválido se acota y no entra en panic | `GetWindow(id, -5, -1)` | `ok` true, `Offset` 0; un id inexistente devuelve `ok` false |
+
+## Los adversariales (`adversarial_test.go`)
+
+Llegaron con la pasada adversarial del 2026-11-26 y atacan lo que los de arriba dan por sano:
+
+| Test | Qué rompe a propósito |
+|---|---|
+| `TestCancelOnAFinishedJobReturnsFalse`, `TestCancelTwiceOnTheSameRunningJob`, `TestCancelOnAnUnknownJobReturnsFalse` | cancelar lo que ya no está |
+| `TestCanceledJobIsNotMarkedAsCanceled` | el flag `Canceled` cuando el proceso ya arrancó (BUG-02) |
+| `TestListWithTenThousandJobsDoesNotBlowUp` | `List` con 10 000 jobs |
+| `TestEvictionNeverDropsARunningJob` | el tope con jobs corriendo (BUG-03: el tope es blando) |
+| `TestJobWithOneMegabyteOfOutputIsCapped` | 1 MB de salida contra el tope del runner |
+| `TestJobOutputKeepsStdoutAndStderr` | stdout y stderr pegados, en ese orden |
+| `TestJobCommandIsTheJoinedArgv`, `TestStartWithNoArgumentsJoinsToTheBareBinary` | cómo se arma `Command` |
+| `TestFailedJobKeepsTheExitCode` | el código de salida se propaga |
+| `TestGetWindow*` (cinco) | offset negativo, offset más allá del final, límite negativo, id desconocido, `TotalBytes` |
+| `TestNewWithANonPositiveMaxUsesTwenty` | `max <= 0` cae al default |
+| `TestJobsAreEvictedOnceTheyFinish`, `TestGetOnAnUnknownJobReturnsFalse`, `TestListIsEmptyForAFreshManager` | los bordes del manager |
+
+## `ETXTBSY`: por qué los helpers esperan 20 ms
+
+Los tests escriben un script en `t.TempDir()` y lo ejecutan. En Linux, un archivo recién escrito puede
+devolver `fork/exec …: text file busy` durante unos milisegundos: el kernel todavía lo ve abierto para
+escritura. No es un bug del manager —el job termina con `Error` y salida vacía, correctamente— sino una
+ventana del arnés, y aparecía 1 de cada 5 corridas con `-count=5`.
+
+`advBin` y `fakeRunner` esperan 20 ms después de escribir. Si vuelve a aparecer en otro paquete, el
+arreglo va en el helper que crea el script, no en el runner.
 
 ## Qué NO está cubierto
 
