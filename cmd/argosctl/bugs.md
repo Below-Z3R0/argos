@@ -6,80 +6,10 @@
 > se cae o devuelve un resultado incorrecto; **MEDIO** = UX confusa o
 > comportamiento sorprendente; **BAJO** = ruido o ergonomía.
 
-No hay CRÍTICOS abiertos.
-
-## ALTO
-
-### BUG-2 — `db docs` entra en panic cuando la ventana desborda el int
-
-- **Dónde:** `cmd_db.go` (`dbDocs`): `end := offset + limit` y el slice
-  `all[offset:end]`.
-- **Qué se rompe:** los dos flags se validan como enteros `>= 0`, pero la
-  suma no. Con `--offset 1 --limit 9223372036854775807` (el int64 más
-  grande) la suma desborda y `end` queda negativo: el slice entra en panic
-  con "slice bounds out of range". Con `--json` el panic es el del `make`:
-  "makeslice: cap out of range".
-- **Cómo se reproduce:**
-  `argosctl db docs <base> --offset 1 --limit 9223372036854775807`.
-  El offset tiene que ser al menos 1: con offset 0 la suma es el límite y
-  el slice queda vacío.
-- **Impacto:** el operador pierde la terminal y lee un stack trace. Es el
-  mismo borde que BUG-1 dejó abierto: se validaron los valores, no la
-  aritmética.
-- **Fix propuesto:** validar `offset+limit` (o acotar el `--limit` a un
-  máximo) antes de cortar la ventana.
-- **Test que lo cubre:** `TestDBDocsPanicsWhenTheWindowOverflows`
-  (`panic_test.go`), más `TestDBDocsDoesNotPanicWhenTheWindowIsInRange`
-  para el borde que sí tiene que funcionar.
-
-### BUG-4 — `index --db all` se recursiona si hay una base llamada "all"
-
-- **Dónde:** `cmd_index.go` (`cmdIndex`): la rama `if *dbName == "all"`.
-- **Qué se rompe:** `--db all` recorre las bases y se llama a sí mismo una
-  vez por base con `--db <nombre>`. El nombre "all" está reservado para la
-  recursión, pero nada impide que una base se llame "all":
-  `db create --name all` es un nombre legal. El comando vuelve a entrar con
-  `--db all`, imprime "== all ==" una vez por nivel y no termina: la
-  recursión acaba con un desbordamiento de la pila, que es un error fatal.
-- **Cómo se reproduce:** crear una base llamada "all" y correr
-  `argosctl index --db all --dry-run`.
-- **Impacto:** el CLI no termina. Llena la terminal y hay que cortarlo; con
-  un indexado real reindexaría el mismo corpus una y otra vez.
-- **Fix propuesto:** distinguir el "all" de la recursión del nombre de la
-  base (por ejemplo, con un parámetro interno en vez de con el nombre) o
-  rechazar el nombre "all" al crear la base.
-- **Test que lo cubre:** `TestIndexWithABaseNamedAllLoopsOverItself`
-  (`panic_test.go`): corre el binario real en un subproceso y lee la salida
-  mientras corre, porque un desbordamiento de pila dentro del binario de
-  test se llevaría la suite entera.
+No hay CRÍTICOS ni ALTOS abiertos: los tres ALTOS de la tanda adversarial se
+cerraron en `dab88fa` (ver Resueltos).
 
 ## MEDIO
-
-### BUG-3 — `models show` entra en panic con un pin de sha256 corto
-
-- **Dónde:** `cmd_models.go` (`modelsShow`): `pin = f.SHA256[:12]`.
-- **Qué se rompe:** el comando imprime los primeros 12 caracteres del sha256
-  de cada archivo y el slice no mira la longitud. Los pins vienen del
-  catálogo del usuario (el archivo que escribe `models sync`) y nada
-  valida su largo, así que un pin de menos de 12 caracteres rompe el
-  comando con "slice bounds out of range [:12] with length 4".
-- **Cómo se reproduce:** en `$ARGOS_HOME/models.yaml`:
-  ```yaml
-  models:
-    - id: qwen3-embed-0.6b
-      files:
-        - dest: model.onnx
-          sha256: "cafe"
-  ```
-  y después `argosctl models show qwen3-embed-0.6b`.
-- **Impacto:** el operador no puede inspeccionar el modelo. El comando que
-  tenía que explicar el estado de la instalación es el que se cae.
-- **Fix propuesto:** imprimir el pin entero cuando sea más corto que 12
-  caracteres (o un placeholder), y validar el largo de los pins al cargar
-  el catálogo.
-- **Test que lo cubre:** `TestModelsShowPanicsWithAShortPin` y
-  `TestModelsShowPanicsWithAShortPinInAnOverride` (`panic_test.go`), más
-  `TestModelsShowWithAWholePinDoesNotPanic` para el camino sano.
 
 ### BUG-5 — Los errores del parser de la stdlib no son errores de uso
 
@@ -282,3 +212,39 @@ catálogo del usuario
 - **Fix:** `cmd_db.go` (`dbRemove`) — commit `0e60e24`.
 - **Test que lo cubre:** `TestDBRemoveDeletesABaseWithCorruptMetadata`
   (`db_remove_test.go`).
+
+### BUG-2 — `db docs` entraba en panic cuando la ventana desbordaba el int
+
+- **Causa:** `end = offset + limit` sin mirar el desborde; con `--limit` en el
+  máximo int64 y `--offset` mayor que 0 la suma envolvía a negativo y el slice
+  `all[offset:end]` paniqueaba. BUG-1 validó los valores y dejó la aritmética
+  sin validar.
+- **Comportamiento nuevo:** si la ventana pasa del final, el fin es `len(all)`
+  y no se suma; el comando lista el corpus entero.
+- **Fix:** `cmd_db.go` (`dbDocs`) — commit `dab88fa`.
+- **Tests:** `TestDBDocsDoesNotPanicWhenTheWindowOverflows` (texto y JSON),
+  `TestDBDocsDoesNotPanicWhenTheWindowIsInRange`.
+
+### BUG-3 — `models show` entraba en panic con un pin de sha256 corto
+
+- **Causa:** `pin = f.SHA256[:12]` no miraba el largo, y el catálogo del usuario
+  (`models.yaml`, el que escribe `models sync`) no valida el tamaño del sha256.
+- **Comportamiento nuevo:** un pin de 12 caracteres o menos se imprime entero;
+  el más largo se corta y lleva `…`.
+- **Fix:** `cmd_models.go` (`modelsShow`) — commit `dab88fa`.
+- **Tests:** `TestModelsShowDoesNotPanicWithAShortPin`,
+  `TestModelsShowDoesNotPanicWithAShortPinInAnOverride`,
+  `TestModelsShowWithAWholePinDoesNotPanic`.
+
+### BUG-4 — `index --db all` se recursionaba con una base llamada «all»
+
+- **Causa:** «all» era a la vez la palabra que recorre todas las bases y un
+  nombre legal para una base; con esa base el comando se llamaba a sí mismo
+  hasta desbordar la pila.
+- **Comportamiento nuevo:** `db.Create` rechaza el nombre reservado —cubre
+  `--name` y el nombre de la carpeta— e `index --db all` se niega a recorrer
+  una base llamada «all» en vez de recursar, para las que ya existen.
+- **Fix:** `internal/db/db.go` (`create`), `cmd_index.go` (`cmdIndex`) —
+  commit `dab88fa`.
+- **Test:** `TestIndexWithABaseNamedAllFailsInsteadOfRecursing` (binario real
+  en subproceso: la recursión sin fin se llevaba la suite).

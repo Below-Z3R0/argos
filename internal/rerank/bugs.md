@@ -503,7 +503,11 @@ el tokenizer (que es de Rust).
 Cuatro hallazgos, fijados por tests que afirman el comportamiento actual (llevan el comentario
 `// BUG:` con la inversión pendiente). Ningún código de producción se tocó.
 
-## ALTO — `Close` libera el tokenizer mientras `Score` todavía está codificando
+## ✅ ALTO — `Close` liberaba el tokenizer mientras `Score` todavía estaba codificando
+
+> **Estado: ✅ ARREGLADO** en `dab88fa`. `Score` tokeniza dentro de `r.mu`
+> (`buildPairs`), así que `Close` espera a que termine la codificación; el test
+> se invirtió a `TestCloseWaitsForTheEncoding`.
 
 **Dónde:** `internal/rerank/rerank.go:198-216` (`Close`) contra `:222-249` (`Score`).
 
@@ -517,7 +521,7 @@ tokenizer cerrado es un `SIGSEGV` o una corrupción de memoria, no un error. Es 
 problema que el ALTO de `internal/embed` (`Close` sin `o.mu`), pero acá el hueco es más ancho:
 toda la codificación de los pasajes queda fuera del lock.
 
-**Test:** `TestCloseIsNotSerializedWithTheEncoding`
+**Test:** `TestCloseWaitsForTheEncoding`
 (`internal/rerank/adversarial_test.go`). El test exige que `Close` **no** espere a la codificación:
 eso es lo que hace hoy. Cuando se arregle, invertirlo: `Close` tiene que serializarse con el
 encoding.
