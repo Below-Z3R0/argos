@@ -79,6 +79,10 @@ para probar que los errores del servidor llegan al caller envueltos.
 | `TestDeleteByIDs` | Borra los ids indicados, deja los demás |
 | `TestDeleteByIDsEmptyIsNoop` | Sin ids → ninguna petición |
 | `TestDeleteByIDsChunksLargeLists` | 600 ids → 3 peticiones (256+256+88). El límite de gRPC |
+| `TestSetPayloadOverwritesThePayload` | El payload se **sobrescribe** entero (un tag que desaparece, se desaparece), el vector no se toca, y la petición selecciona el punto pedido |
+| `TestSetPayloadWithAnEmptyIDIsNoop` | Sin id no hay punto que reescribir: ninguna petición |
+| `TestSetPayloadPropagatesTheServerError` | Un error del servidor llega al caller y conserva la causa |
+| `TestSetPayloadReturnsErrorOnUnsupportedPayloadType` | Un payload con un tipo que Qdrant no codifica da error, no panic, y no manda nada |
 | `TestCountAppliesTheFilter` | El count manda el filtro y devuelve el número |
 | `TestDeleteCollectionDropsIt` | La colección y sus puntos desaparecen |
 | `TestDeleteCollectionMissingIsNotAnError` | Colección ausente → nil. El base puede haberse borrado fuera de banda |
@@ -154,10 +158,15 @@ correcto.
 ## Los RPC que implementa el falso
 
 El falso en proceso implementa sólo los RPC que el Store usa: `Get`, `Create`,
-`List`, `Delete`, `CollectionExists`, `Upsert`, `Count`, `Query` y
-`CreateFieldIndex`. El resto queda `Unimplemented` a propósito: si el código de
+`List`, `Delete`, `CollectionExists`, `Upsert`, `Count`, `Query`, `CreateFieldIndex` y
+`OverwritePayload`. El resto queda `Unimplemented` a propósito: si el código de
 producción empieza a llamar un RPC nuevo, el test falla en voz alta en vez de
 pasar en silencio contra un stub.
+
+`OverwritePayload` reemplaza el payload del punto: las claves que no están en
+el payload nuevo desaparecen, que es lo que significa un overwrite. El falso lo
+implementa así a propósito — un `SetPayload` que mezclara en vez de reemplazar
+dejaría el tag viejo pegado y el test de contrato no lo vería.
 
 ```bash
 go test ./internal/store/qdrant/ -v   # 48 pasan, 6 skipean

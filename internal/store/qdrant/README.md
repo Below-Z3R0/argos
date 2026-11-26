@@ -66,6 +66,7 @@ sobrevivan al reinicio del contenedor.
 | `SearchHybrid(ctx, collection, dense, sparseIdx, sparseVal, limit, filter)` | Dense + sparse con RRF | Cae a dense si no hay sparse |
 | `DeleteByPayload(ctx, collection, field, value)` | Borra por coincidencia exacta | Lo usa el prune |
 | `DeleteByIDs(ctx, collection, ids)` | Borra ids concretos | Lotes de 256 |
+| `SetPayload(ctx, collection, id, payload)` | Sobrescribe el payload de un punto | No toca el vector |
 | `Count(ctx, collection, filter)` | Cuenta con filtro exacto | |
 | `DeleteCollection(ctx, name)` | Borra la colección | Idempotente |
 | `CreateSnapshot(ctx, collection)` | Snapshot consistente | Vía REST |
@@ -240,8 +241,24 @@ lleva el proceso entero abajo.
 - **Errores:** `qdrant: delete ids from <coleccion>: <error>` si el borrado de un lote falla; el
   método corta en el primer lote fallido y no sigue con los demás.
 
-`DeleteByIDs` parte en lotes de 256 ids (`store.go:341-356`). gRPC rechaza mensajes grandes; 256
+`DeleteByIDs` parte en lotes de 256 ids (`store.go`). gRPC rechaza mensajes grandes; 256
 ids están muy por debajo del límite. El error de "message too large" salta si ese número sube.
+
+### Reescribir el payload de un punto
+
+- **Entrada:** la colección, el id del punto y el payload completo.
+- **Salida:** nada: el punto queda con el payload nuevo y **el mismo vector**.
+- **Errores:** `qdrant: set payload in <coleccion>: <error>` si el servidor rechaza la escritura;
+  `qdrant: set payload in <coleccion>: <error>` si el payload tiene un tipo que Qdrant no puede
+  codificar (y en ese caso no se manda nada).
+
+La escritura es un **overwrite**, no una mezcla: `OverwritePayload` reemplaza el payload entero
+del punto. Es lo que hace que un tag que se sacó del frontmatter desaparezca del índice — con una
+mezcla seguiría ahí. Por eso el payload que hay que mandar es el **completo**: si se mandara
+sólo una parte, el resto se perdería.
+
+El vector no se toca: es la operación que usa el indexador para actualizar la metadata de un
+chunk reusado, cuyo vector sigue siendo válido (mismo texto, mismo modelo).
 
 ### Snapshots
 
@@ -296,7 +313,7 @@ Los que lo usan hoy: `cmd/argosd` y `cmd/argosctl`, más `internal/ingest` a tra
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `store.go` | 540 | La capa gRPC: colección, índices de payload, escritura, búsqueda dense e híbrida, borrado y conteo. | `Store`, `Point`, `Hit`, `New`, `NewWithREST`, `EnsureCollection`, `Health`, `CollectionDim`, `EnsurePayloadIndexes`, `Upsert`, `UpsertWithWait`, `Search`, `SearchHybrid`, `DeleteByPayload`, `DeleteByIDs`, `Count`, `DeleteCollection`, `ErrCollectionNotFound`, `ErrCollectionSchema` | `internal/runtime` |
+| `store.go` | 569 | La capa gRPC: colección, índices de payload, escritura, búsqueda dense e híbrida, borrado, reescritura de payload y conteo. | `Store`, `Point`, `Hit`, `New`, `NewWithREST`, `EnsureCollection`, `Health`, `CollectionDim`, `EnsurePayloadIndexes`, `Upsert`, `UpsertWithWait`, `SetPayload`, `Search`, `SearchHybrid`, `DeleteByPayload`, `DeleteByIDs`, `Count`, `DeleteCollection`, `ErrCollectionNotFound`, `ErrCollectionSchema` | `internal/runtime` |
 | `snapshots.go` | 117 | Los snapshots por la API REST: crear, listar, borrar y restaurar, con la ruta del nodo como primer intento de restauración. | `Snapshot`, `CreateSnapshot`, `ListSnapshots`, `DeleteSnapshot`, `RestoreSnapshot` | — (sólo stdlib) |
 
 ### Bloques de `store.go`
@@ -309,6 +326,7 @@ Los que lo usan hoy: `cmd/argosd` y `cmd/argosctl`, más `internal/ingest` a tra
 | `CollectionDim` | Lee la dimensión de una colección existente y distingue los tres fallos: no está, tiene otro esquema o reporta dimensión 0. |
 | `EnsurePayloadIndexes` | Los seis índices de payload, idempotente y decidiendo por el código gRPC. |
 | `Upsert` / `UpsertWithWait` | La escritura, con el control de `wait` y el payload armado sin possibility de panic. |
+| `SetPayload` | La reescritura del payload de un punto sin tocar su vector: es un *overwrite*, así que un tag que salió del frontmatter desaparece del índice. |
 | `Search` | La búsqueda dense con filtro y payload de vuelta. |
 | `SearchHybrid` | Los dos prefetches y la fusión RRF, con el filtro en los tres lugares y el fallback a dense. |
 | `DeleteByPayload` | El borrado por coincidencia exacta de un campo, que es lo que usa el prune. |

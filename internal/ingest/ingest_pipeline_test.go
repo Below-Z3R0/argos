@@ -34,6 +34,7 @@ type stubStore struct {
 	deleteByIDSCalls    int
 	failDeleteByIDsCall int
 	deleteByPayloadErr  error
+	setPayloadErr       error
 	deletedIDs          []string
 	calls               []string
 	onDeleteByPayload   func()
@@ -104,6 +105,14 @@ func (s *stubStore) DeleteByPayload(ctx context.Context, c, field, value string)
 	return s.fakeStore.DeleteByPayload(ctx, c, field, value)
 }
 
+func (s *stubStore) SetPayload(ctx context.Context, c string, id string, payload map[string]any) error {
+	s.calls = append(s.calls, "setPayload")
+	if s.setPayloadErr != nil {
+		return s.setPayloadErr
+	}
+	return s.fakeStore.SetPayload(ctx, c, id, payload)
+}
+
 // batchStore solo recuerda los lotes que recibió.
 type batchStore struct {
 	batches []int
@@ -121,6 +130,9 @@ func (b *batchStore) UpsertWithWait(_ context.Context, _ string, points []runtim
 }
 func (b *batchStore) DeleteByIDs(context.Context, string, []string) error { return nil }
 func (b *batchStore) DeleteByPayload(context.Context, string, string, string) error {
+	return nil
+}
+func (b *batchStore) SetPayload(context.Context, string, string, map[string]any) error {
 	return nil
 }
 

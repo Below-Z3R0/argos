@@ -150,6 +150,8 @@ func getKey(cfg config.Config, key string) (string, error) {
 		return fmt.Sprint(cfg.Index.Dims), nil
 	case "index.quantization":
 		return cfg.Index.Quantization, nil
+	case "index.upsert_batch":
+		return fmt.Sprint(cfg.Index.UpsertBatch), nil
 	case "layout.url":
 		return cfg.Layout.URL, nil
 	case "layout.mode":
@@ -227,6 +229,15 @@ func setKey(cfg *config.Config, key, value string) error {
 		cfg.Index.Dims = n
 	case "index.quantization":
 		cfg.Index.Quantization = value
+	case "index.upsert_batch":
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("index.upsert_batch debe ser un número")
+		}
+		if n <= 0 {
+			return fmt.Errorf("index.upsert_batch debe ser mayor que 0")
+		}
+		cfg.Index.UpsertBatch = n
 	case "layout.url":
 		cfg.Layout.URL = value
 	case "layout.mode":

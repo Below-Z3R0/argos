@@ -63,7 +63,7 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestGetKeyRejectsAnUnknownKey` | clave inexistente | `clave.inventada` | error de uso |
 | `TestSetKeyWritesEveryDocumentedKey` | `setKey` cubre cada clave | config completa | el valor escrito y releído |
 | `TestSetKeyTreatsAutoAsTheModelDefault` | `index.dims auto` | `auto` | dims 0 |
-| `TestSetKeyRejectsWhatCannotBeParsed` | valor no parseable | `"abc"` en `chunking.max_tokens` | error |
+| `TestSetKeyRejectsWhatCannotBeParsed` | valor no parseable o no positivo | `"abc"`, `0` y `-8` en `index.upsert_batch` | error |
 | `TestSetKeyRejectsAnUnknownKey` | clave inexistente | `clave.inventada` | error de uso |
 | `TestSetKeyRejectsAValueThatDoesNotValidate` | el valor no valida la config | ruta inválida | error |
 | `TestConfigWithoutArgumentsIsAUsageError` | `config` sin subcomando | `config` | error de uso |

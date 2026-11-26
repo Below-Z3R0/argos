@@ -774,6 +774,11 @@ confuso. Lo encontró la suite adversarial, con un límite negativo.
   Con una colección es una llamada trivial; con cientos es una respuesta más grande que un 404.
   Aceptado: el readiness se chequea cada pocos segundos y el número de colecciones de un vault
   es de una a tres.
+- **`SetPayload` y el overwrite:** sin bug, y a propósito. La operación **reemplaza** el payload
+  del punto en vez de mezclarlo. La mezcla dejaría pegado un tag que se sacó del frontmatter
+  (el índice seguiría mintiendo), así que el indexador tiene que mandar el payload **completo**
+  y no una parte. El vector no se toca: es lo que hace posible actualizar la metadata de un
+  chunk reusado sin re-embeberlo.
 
 ---
 
