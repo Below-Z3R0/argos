@@ -229,6 +229,11 @@ func NewORT(opts ORTOptions) (*ORT, error) {
 
 // Close releases the session and the tokenizer.
 func (o *ORT) Close() error {
+	// The session and the KV tensors are native memory: freeing them while an
+	// embedding is still running is a segfault, not an error. Take the same
+	// lock the embedding path takes.
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	kvDestroyAll(o.kvTensors)
 	o.kvTensors = map[int][]ort.Value{}
 	o.kvOrder = nil

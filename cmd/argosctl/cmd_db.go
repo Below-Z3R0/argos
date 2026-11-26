@@ -374,9 +374,12 @@ func dbDocs(mgr *dbpkg.Manager, args []string) error {
 	if offset > len(all) {
 		offset = len(all)
 	}
-	end := offset + limit
-	if end > len(all) {
-		end = len(all)
+	// offset + limit can wrap when limit is MaxInt, and the wrap turns the
+	// slice bounds into a panic. Compute the end without adding when the
+	// window would run past the end anyway.
+	end := len(all)
+	if limit < len(all)-offset {
+		end = offset + limit
 	}
 	if asJSON {
 		type doc struct {

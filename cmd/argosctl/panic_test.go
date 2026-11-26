@@ -1,13 +1,14 @@
 package main
 
 import (
-	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Below-Z3R0/argos/internal/manifest"
 )
@@ -20,26 +21,15 @@ import (
 // the test has to be inverted: the recover() has to see nothing and the
 // command has to answer with an error.
 
-// TestDBDocsPanicsWhenTheWindowOverflows is the first panic reachable from
-// the command line.
+// TestDBDocsDoesNotPanicWhenTheWindowOverflows is the fix of BUG-2.
 //
-// BUG: `db docs` validates that --limit and --offset are integers >= 0, but
-// it adds them without checking the sum: `end = offset + limit` overflows
-// the int and becomes negative, and `all[offset:end]` panics with "slice
-// bounds out of range". The validation of BUG-1 (the negative values) closed
-// one door and left the arithmetic unchecked.
+// `db docs` validates that --limit and --offset are integers >= 0, but the
+// sum `offset + limit` used to overflow when limit was MaxInt and the slice
+// panicked with "slice bounds out of range". The end is now computed without
+// adding when the window runs past the end anyway.
 //
-// How to reproduce: `argosctl db docs <base> --offset 1 --limit
-// 9223372036854775807` (the biggest int64). The offset has to be at least 1
-// for the sum to overflow: with offset 0 the sum is the limit itself and
-// the slice is empty.
-//
-// Impact: the operator loses the terminal and reads a stack trace instead of
-// a message. It is a crash of the CLI, not of the data.
-//
-// When it is fixed, invert this test: the command has to answer with a usage
-// error and the recover() has to see nothing.
-func TestDBDocsPanicsWhenTheWindowOverflows(t *testing.T) {
+// The window has to clamp to the corpus: whole list, no panic, no error.
+func TestDBDocsDoesNotPanicWhenTheWindowOverflows(t *testing.T) {
 	home := newHome(t)
 	mgr := newManager(t, home)
 	corpus := filepath.Join(home, "corpus")
@@ -58,32 +48,26 @@ func TestDBDocsPanicsWhenTheWindowOverflows(t *testing.T) {
 		args []string
 		want string
 	}{
-		{
-			"la ventana de texto se desborda",
-			[]string{"notas", "--offset", "1", "--limit", maxInt64},
-			"slice bounds out of range",
-		},
-		{
-			"la ventana de JSON se desborda",
-			[]string{"notas", "--json", "--offset", "1", "--limit", maxInt64},
-			"cap out of range",
-		},
+		{"la ventana de texto se desborda", []string{"notas", "--offset", "1", "--limit", maxInt64}, "1 de 2 documentos"},
+		{"la ventana de JSON se desborda", []string{"notas", "--json", "--offset", "1", "--limit", maxInt64}, "\"total\": 2"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var recovered any
+			var out string
 			func() {
 				defer func() { recovered = recover() }()
-				_, _ = captureOutput(t, func() {
-					_ = dbDocs(mgr, c.args)
+				out, _ = captureOutput(t, func() {
+					if err := dbDocs(mgr, c.args); err != nil {
+						t.Fatalf("db docs %v: %v", c.args, err)
+					}
 				})
 			}()
-			if recovered == nil {
-				t.Fatalf("db docs %v: se esperaba un panic (BUG-2) y no hubo ninguno", c.args)
+			if recovered != nil {
+				t.Fatalf("db docs %v: panic con la ventana desbordada: %v", c.args, recovered)
 			}
-			msg := fmt.Sprintf("%v", recovered)
-			if !strings.Contains(msg, c.want) {
-				t.Fatalf("db docs %v: panic inesperado: %v", c.args, recovered)
+			if !strings.Contains(out, c.want) {
+				t.Fatalf("db docs %v: salida = %q, want %q", c.args, out, c.want)
 			}
 		})
 	}
@@ -144,7 +128,7 @@ func TestDBDocsDoesNotPanicWhenTheWindowIsInRange(t *testing.T) {
 //
 // When it is fixed, invert this test: the command has to print the pin that
 // is there (or a placeholder) and the recover() has to see nothing.
-func TestModelsShowPanicsWithAShortPin(t *testing.T) {
+func TestModelsShowDoesNotPanicWithAShortPin(t *testing.T) {
 	home := newHome(t)
 	body := `models:
   - id: qwen3-embed-0.6b
@@ -157,21 +141,21 @@ func TestModelsShowPanicsWithAShortPin(t *testing.T) {
 	}
 
 	var recovered any
+	var out string
 	func() {
 		defer func() { recovered = recover() }()
-		_, _ = captureOutput(t, func() {
-			_ = modelsShow([]string{"qwen3-embed-0.6b"})
+		out, _ = captureOutput(t, func() {
+			if err := modelsShow([]string{"qwen3-embed-0.6b"}); err != nil {
+				t.Fatalf("models show: %v", err)
+			}
 		})
 	}()
-	if recovered == nil {
-		t.Fatalf("se esperaba un panic (BUG-3) y no hubo ninguno")
+	if recovered != nil {
+		t.Fatalf("models show: panic con un pin corto: %v", recovered)
 	}
-	msg := fmt.Sprintf("%v", recovered)
-	if !strings.Contains(msg, "slice bounds out of range") {
-		t.Fatalf("panic inesperado: %v", recovered)
-	}
-	if !strings.Contains(msg, "[:12]") {
-		t.Fatalf("el panic no es el del slice del pin: %v", recovered)
+	// El pin corto se imprime tal cual: es un pin, no un error.
+	if !strings.Contains(out, "cafe") {
+		t.Fatalf("models show: la salida no muestra el pin corto:\n%s", out)
 	}
 }
 
@@ -181,7 +165,7 @@ func TestModelsShowPanicsWithAShortPin(t *testing.T) {
 // The two sections of the catalogue are different on purpose ("models" adds
 // entries and pins, "overrides" changes the metadata), and both end in the
 // same slice. This test says that the fix has to cover both.
-func TestModelsShowPanicsWithAShortPinInAnOverride(t *testing.T) {
+func TestModelsShowDoesNotPanicWithAShortPinInAnOverride(t *testing.T) {
 	home := newHome(t)
 	body := `overrides:
   - id: qwen3-embed-0.6b
@@ -197,14 +181,13 @@ func TestModelsShowPanicsWithAShortPinInAnOverride(t *testing.T) {
 	func() {
 		defer func() { recovered = recover() }()
 		_, _ = captureOutput(t, func() {
-			_ = modelsShow([]string{"qwen3-embed-0.6b"})
+			if err := modelsShow([]string{"qwen3-embed-0.6b"}); err != nil {
+				t.Fatalf("models show: %v", err)
+			}
 		})
 	}()
-	if recovered == nil {
-		t.Fatalf("se esperaba un panic (BUG-3) y no hubo ninguno")
-	}
-	if msg := fmt.Sprintf("%v", recovered); !strings.Contains(msg, "slice bounds out of range") {
-		t.Fatalf("panic inesperado: %v", recovered)
+	if recovered != nil {
+		t.Fatalf("models show: panic con un pin corto en overrides: %v", recovered)
 	}
 }
 
@@ -255,19 +238,14 @@ func TestModelsShowWithAWholePinDoesNotPanic(t *testing.T) {
 //
 // When it is fixed, invert this test: the recursion has to treat the base
 // called "all" as a base, not as the recursion trigger.
-func TestIndexWithABaseNamedAllLoopsOverItself(t *testing.T) {
+func TestIndexWithABaseNamedAllFailsInsteadOfRecursing(t *testing.T) {
 	home := newHome(t)
-	writeFakeConfig(t, home, "http://127.0.0.1:1")
-	vault := filepath.Join(home, "vault")
-	if err := os.MkdirAll(vault, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vault, "a.md"), []byte("# H\n\nhola\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// A base called "all": the name the recursion reserves.
 	dbs := filepath.Join(home, "dbs", "all")
 	if err := os.MkdirAll(dbs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vault := filepath.Join(home, "vault")
+	if err := os.MkdirAll(vault, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	meta := fmt.Sprintf(`{"name":"all","source":%q,"collection":"argos_all","model":"qwen3-embed-0.6b","dims":512,"quantization":"int8","created":"2026-01-01T00:00:00Z"}`, vault)
@@ -282,36 +260,22 @@ func TestIndexWithABaseNamedAllLoopsOverItself(t *testing.T) {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 
-	// The output is read while the command runs: the test stops the process
-	// as soon as the loop shows itself, so it does not wait for the stack to
-	// overflow (a fatal error would kill the test binary).
-	cmd := exec.Command(bin, "index", "--db", "all", "--dry-run")
+	// La base con el nombre reservado tiene que fallar antes de recursar: si
+	// recursiona, el proceso muere por desbordamiento de pila y no hay salida
+	// que leer.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "index", "--db", "all", "--dry-run")
 	cmd.Env = append(os.Environ(), "ARGOS_HOME="+home, "ARGOS_CONFIG="+filepath.Join(home, "config.yaml"))
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("index --db all con una base llamada all: se esperaba error, salida=\n%s", out)
 	}
-	cmd.Stderr = nil
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	if ctx.Err() != nil {
+		t.Fatalf("index --db all no terminó: sigue recursando (BUG-4)")
 	}
-	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-
-	headers := 0
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		if strings.Contains(scanner.Text(), "== all ==") {
-			headers++
-			if headers == 2 {
-				break // the loop showed itself: enough to prove it
-			}
-		}
-	}
-	if headers < 2 {
-		t.Fatalf("la base \"all\" se recorrió %d veces: el bug fue arreglado, hay que invertir este test (BUG-4)", headers)
+	if !strings.Contains(string(out), "reservado") {
+		t.Fatalf("el error no menciona el nombre reservado:\n%s", out)
 	}
 }
 

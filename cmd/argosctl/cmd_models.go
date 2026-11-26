@@ -241,7 +241,13 @@ func modelsShow(args []string) error {
 	for _, f := range m.Files {
 		pin := "sin pin"
 		if f.SHA256 != "" {
-			pin = f.SHA256[:12] + "…"
+			pin = f.SHA256
+			// A pin shorter than the display width used to slice out of
+			// range; a short pin is still a pin, it just does not need the
+			// ellipsis.
+			if len(pin) > 12 {
+				pin = pin[:12] + "…"
+			}
 		}
 		fmt.Printf("    %-14s %6d MB  %s  %s\n", f.Dest, f.SizeMB, pin, f.URL)
 	}
