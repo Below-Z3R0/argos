@@ -108,16 +108,6 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	}
 	dims := effectiveDims(m, cfg.Index.Dims)
 	warnTruncation(m, dims)
-	meta, err := mgr.Create(dbpkg.Meta{
-		Name:         name,
-		Source:       positional[0],
-		Model:        m.ID,
-		Dims:         dims,
-		Quantization: cfg.Index.Quantization,
-	})
-	if err != nil {
-		return err
-	}
 
 	st, err := wiring.OpenStore(cfg)
 	if err != nil {
@@ -126,12 +116,16 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	defer st.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := st.EnsureCollection(ctx, meta.Collection, meta.Dims, meta.Quantization); err != nil {
-		_ = mgr.Remove(meta.Name)
-		return err
-	}
-	if err := st.EnsurePayloadIndexes(ctx, meta.Collection); err != nil {
-		_ = mgr.Remove(meta.Name)
+	// The base and its collection are one operation: if the collection does
+	// not end up ready, the base is removed and nothing is left behind.
+	meta, err := mgr.CreateWithCollection(ctx, st, dbpkg.Meta{
+		Name:         name,
+		Source:       positional[0],
+		Model:        m.ID,
+		Dims:         dims,
+		Quantization: cfg.Index.Quantization,
+	})
+	if err != nil {
 		return err
 	}
 
@@ -456,17 +450,9 @@ func dbReindex(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	}
 	// New generation: a fresh base over the same source, so the old index
 	// stays searchable until the new one finishes.
-	baseName := name + "-v2"
-	for i := 3; i < 100; i++ {
-		if _, err := mgr.Get(baseName); err != nil {
-			break
-		}
-		baseName = fmt.Sprintf("%s-v%d", name, i)
-	}
-	fresh, err := mgr.CreateGeneration(dbpkg.Meta{
-		Name:         baseName,
+	fresh, err := mgr.CreateNextGeneration(dbpkg.GenerationSpec{
+		Parent:       name,
 		Source:       meta.Source,
-		Collection:   "argos_" + baseName,
 		Model:        model,
 		Dims:         dims,
 		Quantization: meta.Quantization,
