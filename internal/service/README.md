@@ -47,6 +47,15 @@ memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda *
 
 ### La superficie pública
 
+- **Entrada:** un `config.Config` (la config del daemon), un `*registry.Catalog` (el catálogo de
+  modelos), un `Store` (el backend de búsqueda) y unas `Factories` (las que construyen embedder y
+  reranker). De ahí en adelante, cada método recibe su propio pedido.
+- **Salida:** el `*Engine` con la superficie de abajo: `Search` devuelve un `SearchResponse`,
+  `Status` un `Status`, `Load`/`LoadModel`/`UnloadModel` un error o nada, `Unload` nada, `Metrics`
+  el texto Prometheus, `Ready` un error y `Resolve` un `Target`.
+- **Errores:** los de cada método, con los cuatro centinelas de más abajo: `ErrInvalidRequest`,
+  `ErrModelUnavailable`, `ErrStoreUnavailable` y `ErrInsufficientRAM`.
+
 #### Interfaces (el contrato que el motor inyecta)
 
 | Interfaz | Método | Quién lo implementa en producción |
@@ -73,6 +82,12 @@ memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda *
 (`auto|on|off`), `mode` (`dense|hybrid`, vacío = config), `rerank_depth`, `filter`.
 
 ### `Target` y la clave del cache
+
+- **Entrada:** nada: `Target` es el resultado de resolver una base, no una entrada del llamador.
+- **Salida:** un `Target` con `Name`, `Collection`, `ModelID` y `Dims`, y de ahí la clave del
+  embedder: `embed:<modelo>/<dims>`.
+- **Errores:** ninguno aquí: los errores de la resolución salen de `Resolve` y de `targets`, y
+  están en su propia sección.
 
 ```go
 type Target struct {
@@ -119,6 +134,16 @@ propio mapa (`e.rerankers[id]`) — asimetría deliberada: un reranker no tiene 
 
 ### Ciclo de vida del embedder
 
+- **Entrada:** un `Target` (modelo y dims) y el `context.Context` de la llamada, que se usa para
+  el contexto de la carga.
+- **Salida:** el `Embedder` de esa clave, listo para `EmbedQuery`. Si ya estaba cargado, se
+  devuelve el que estaba (O(1), sin volver a construir la sesión ONNX).
+- **Errores:** `ErrInvalidRequest` si el modelo no está en el catálogo (sale pelado, sin
+  envolver); `ErrModelUnavailable` en cualquier otro fallo de carga —el guard de RAM o la
+  factory—, siempre envuelto con `fmt.Errorf("%w: %w", ...)`, así que el error original queda en
+  la cadena de causas. Un fallo **no** se cachea: el estado queda en `"error"` y el próximo
+  intento reintenta la carga completa.
+
 `embedderFor(t Target)` (`engine.go:679-746`) es la única puerta de entrada:
 
 ```
@@ -159,6 +184,13 @@ Los puntos que importan:
    embedders vivos son los que se pidieron. `Unload` / `UnloadModel` son explícitos.
 
 ### `checkRAM`: el guard que dice "RAM insuficiente"
+
+- **Entrada:** el `registry.Model` que se quiere cargar: el guard lee su coste declarado en RAM.
+- **Salida:** nada: es una comprobación, no una operación. Si la memoria alcanza, devuelve `nil`
+  y la carga sigue.
+- **Errores:** `ErrInsufficientRAM` si el modelo necesita más RAM de la disponible contando el
+  margen de 256 MB. Un modelo sin coste declarado (`RAMMB <= 0`) nunca es bloqueado, y una RAM
+  que no se pudo medir (`-1`) **no** bloquea: el guard falla abierto.
 
 ```go
 const ramHeadroomMB = 256   // engine.go:41
@@ -203,6 +235,17 @@ memoria anónima residente. Ver BUG-3 en `bugs.md`.
 
 ### `Search`: el pipeline
 
+- **Entrada:** un `SearchRequest` y el `context.Context` de la llamada. `Query` es lo único
+  obligatorio; el resto tiene defaults (`K` 20, `MaxPerFile` 2, `Rerank` `"auto"`) y `Mode` vacío
+  se resuelve con la config.
+- **Salida:** un `SearchResponse` con `query`, `db`, `collection`, `model`, `mode`, `elapsed_ms`,
+  `hits[]` y `warnings[]`. Los hits vienen del store, se fusionan, se reranquean (si corresponde)
+  y se filtran por `min_score` y `max_per_file`.
+- **Errores:** `query vacía` si la query viene en blanco; `ErrInvalidRequest` si el `mode` no es
+  `dense` ni `hybrid`, si el selector no matchea ninguna base o si la base o el modelo no
+  existen; `ErrModelUnavailable` si el embedder no se puede cargar o falla la inferencia;
+  `ErrStoreUnavailable` si el store falla; el error del contexto si se cancela.
+
 ```
 Search(ctx, req)
   ├─ e.use.RLock()                       ← bloquea unload
@@ -238,6 +281,14 @@ Detalles que no son evidentes en la lectura:
 
 ### Resolución de targets: `Resolve` y `targets`
 
+- **Entrada:** el selector del `SearchRequest`: `db` (nombre, lista `a,b` o `"all"`), `dbs` (lista),
+  `model` (filtro o `"all"`) y `exclude_dbs`.
+- **Salida:** la lista de `Target` contra los que se busca. Con un solo target, la respuesta lleva
+  su `db`, `collection` y `model`; con varios, `"all"`, `"all"` y `"mixed"`.
+- **Errores:** `ErrInvalidRequest` si la base no existe, si el modelo default no está en el
+  catálogo o si ningún target coincide con el selector; `no hay bases registradas` si el
+  registro de bases está vacío; y el error de `internal/db` si la lista de bases no se puede leer.
+
 `Resolve(name)`:
 
 - `name == ""` → default de la config. `Target{Name:"default", Collection: cfg.Index.Collection,
@@ -260,6 +311,11 @@ Si el selector no matchea nada → `ErrInvalidRequest` ("ningún target coincide
 ninguna base registrada → error plano "no hay bases registradas".
 
 ### Fusión RRF
+
+- **Entrada:** los `Target` buscados y los rankings que devolvió el store para cada uno.
+- **Salida:** una lista de `Hit` fusionada y reordenada por RRF: la contribución de cada
+  appearance es `1/(60+rank+1)`, y un chunk que aparece en dos bases suma ambas contribuciones.
+- **Errores:** ninguno: es una función pura sobre lo que el store ya devolvió.
 
 ```go
 func fuseHits(targets []Target, ranked [][]runtime.Hit) []Hit {
@@ -293,6 +349,16 @@ merged[k].score`), incluso en modo `dense` de una sola base. Ver BUG-2.
 
 ### Rerank
 
+- **Entrada:** el campo `Rerank` del pedido (`auto`, `on` u `off`), el `RerankDepth`, y los
+  resultados ya fusionados.
+- **Salida:** los mismos hits con el score del reranker y reordenados, hasta la profundidad pedida.
+  Si el reranker devuelve un score por pasaje, se reordena; si devuelve otra cantidad de scores, se
+  deja el orden de fusión (sin warning).
+- **Errores:** con `Rerank: "on"` y sin reranker, `ErrModelUnavailable` (503). Con `Rerank:
+  "auto"` y sin reranker, **no** es error: se sigue con los resultados densos y se agrega el
+  warning `"reranker no disponible: ..."`. Si el reranker falla al puntuar, el error se agrega como
+  warning `"reranker: ..."` y la búsqueda continúa.
+
 - `Rerank: "off"` → no se carga ni se llama al reranker.
 - `Rerank: "on"` → si no hay reranker, **error** `ErrModelUnavailable` → **503**.
 - `Rerank: "auto"` (default) → si no hay reranker, se sigue con los resultados densos y se
@@ -306,6 +372,12 @@ El reranker se cachea por `id` en `e.rerankers`; la carga pasa por el mismo
 `loadLockFor("rerank:"+id)` que los embedders.
 
 ### Errores centinela y su mapeo HTTP
+
+- **Entrada:** ninguna: esta sección es el contrato de errores del motor, no una operación.
+- **Salida:** ninguna.
+- **Errores:** los cuatro centinelas que el motor produce y el status HTTP que cada uno vale. Todo
+  error que el cliente pueda provocar tiene que ser `ErrInvalidRequest` (400): un 500 por un typo
+  del cliente es un bug.
 
 ```go
 var (
@@ -341,6 +413,17 @@ var (
    **sí** queda en la cadena de causas.
 
 ### Descarga y ciclo de vida de las sesiones
+
+- **Entrada:** el `kind` o el `id` del modelo, según la operación, y el `context.Context` en las
+  que lo necesitan (`Load` y `LoadModel`).
+- **Salida:** nada de valor: lo que devuelven es el efecto (o el error). `Load` precarga el
+  default; `LoadModel` precarga una entrada del catálogo (para embeddings, todos los dims que
+  usan las bases registradas de ese modelo); `UnloadModel` cierra solo las sesiones de ese
+  modelo; `Unload` cierra embedders y/o rerankers; `Close` cierra todo.
+- **Errores:** `Load` con un `kind` desconocido da `modelo desconocido "x" (embed|rerank|all)`;
+  `LoadModel` y `UnloadModel` con un id que no está en el catálogo dan `ErrInvalidRequest`; una
+  carga fallida da `ErrModelUnavailable`. `Unload` y `UnloadModel` son idempotentes: descargar
+  un modelo que no está cargado no es error.
 
 | API | Efecto |
 |---|---|
@@ -389,6 +472,11 @@ termine. Es una limitación, no un bug.
 - El health check corre **después** de liberar `e.mu`: un Qdrant lento no bloquea una carga.
 
 ### Métricas
+
+- **Entrada:** nada: las métricas se actualizan solas desde el motor.
+- **Salida:** `Metrics()` devuelve la exposición Prometheus en texto plano: los contadores y
+  histogramas de la tabla, con sus etiquetas.
+- **Errores:** ninguno: `Metrics` no puede fallar y no toca el store ni los modelos.
 
 | Métrica | Tipo | Etiquetas |
 |---|---|---|

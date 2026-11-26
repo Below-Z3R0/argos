@@ -40,6 +40,17 @@ sobrevivan al reinicio del contenedor.
 
 ### Superficie pública
 
+- **Entrada:** el host y el puerto de Qdrant (y, en `NewWithREST`, la URL REST y el path de
+  snapshots); a partir de ahí, cada método recibe el `context.Context`, el nombre de la colección
+  y los datos de la operación (puntos a escribir, vector a buscar, filtro).
+- **Salida:** `New` y `NewWithREST` devuelven el `*Store` conectado; las lecturas devuelven los
+  hits (`Hit`) o el conteo; las escrituras no devuelven nada más que el error.
+- **Errores:** `qdrant: connect: <error>` si no se puede abrir la conexión gRPC; cada operación
+  envuelve el error de Qdrant con el prefijo que la nombra (`qdrant: search <coleccion>:`,
+  `qdrant: upsert into <coleccion>:`, `qdrant: delete from <coleccion>:`,
+  `qdrant: count <coleccion>:`, `qdrant: index <campo> on <coleccion>:`). `Health` devuelve
+  `qdrant: health: <error>` si el servidor no responde.
+
 | Método | Qué hace | Nota |
 |---|---|---|
 | `New(host, port)` | Conecta por gRPC | REST en `host:6333`, snapshots en `/qdrant/snapshots` |
@@ -65,6 +76,17 @@ sobrevivan al reinicio del contenedor.
 `Point` y `Hit` son alias de `internal/runtime` — no hay structs duplicados.
 
 ### Esquema de colección
+
+- **Entrada:** el nombre de la colección, la dimensión que usa el índice y la cuantización
+  pedida (`int8` o vacío).
+- **Salida:** un booleano: `true` si la colección **se creó**, `false` si ya existía y es
+  compatible. La colección se crea con el vector nombrado `dense` (Cosine) y el vector sparse
+  `sparse` (modificador IDF).
+- **Errores:** con un mensaje explícito cuando la colección existe pero no es la de este índice:
+  no tiene vector `dense` (o usa el esquema viejo sin nombre), reporta dimensión 0, tiene otra
+  dimensión, usa otra métrica que no sea Cosine, no tiene vector sparse, o su sparse no usa el
+  modificador IDF. En todos esos casos el mensaje dice que hay que borrar la colección o usar
+  otra (`index.collection`).
 
 Argos usa vectores **con nombre**, no el vector único de Qdrant:
 
@@ -100,6 +122,13 @@ La razón es que mezclar dimensiones en una colección no es recuperable en Qdra
 
 ### Quantización
 
+- **Entrada:** el valor de cuantización que se pasa a `EnsureCollection`: `"int8"` o cualquier
+  otro (incluido vacío).
+- **Salida:** nada propio: decide si la colección que se crea lleva cuantización scalar. Con
+  `"int8"` se agrega cuantización scalar con cuantil 0.99 y `AlwaysRam` en true.
+- **Errores:** ninguno: es una decisión, no una operación que pueda fallar. El error posible es
+  el de la creación de la colección, que viene del `EnsureCollection`.
+
 `quantization == "int8"` agrega quantization scalar con cuantil 0.99 y `AlwaysRam` en true. Cualquier
 otro valor (incluido vacío) deja la colección sin cuantizar.
 
@@ -107,6 +136,14 @@ otro valor (incluido vacío) deja la colección sin cuantizar.
 índice en disco y paginándolo suma latencia a cada consulta.
 
 ### Índices de payload
+
+- **Entrada:** el nombre de la colección.
+- **Salida:** nada: quedan creados los seis índices de payload, y el método es idempotente (un
+  índice que ya existe no es error).
+- **Errores:** `qdrant: index <campo> on <coleccion>: <error>` si Qdrant rechaza la creación de
+  un índice. La idempotencia se decide por el **código gRPC** (`AlreadyExists`), no por el texto
+  del mensaje: el texto en inglés no es un contrato y un error de servidor que contenga esas
+  palabras no debe tragarse.
 
 `EnsurePayloadIndexes` crea seis campos (`store.go:197-213`):
 
@@ -128,6 +165,14 @@ tragarse.
 
 ### Filtros
 
+- **Entrada:** un mapa de campo a valor, tal como lo manda el cliente en `filter`. Un mapa vacío
+  significa **sin filtro**.
+- **Salida:** una conjunción de matches exactos de Qdrant: un `Must` con una condición por
+  campo. Sin rango y sin negación: los filtros de Argos son de igualdad.
+- **Errores:** `filter on <campo>: "<valor>" is not an integer` cuando el store indexa ese campo
+  como entero y el valor no se puede parsear. Un mapa vacío **no** produce filtro: Qdrant lee
+  una conjunción vacía como "no matchea nada", así que no se envía nada.
+
 `filterFor` (`store.go:450-463`) arma una conjunción de matches exactos. No hay rango, no hay
 negación. Es a propósito: los filtros de Argos son Equality (`lang: es`, `dirs: learning/projects`).
 
@@ -145,6 +190,12 @@ Un filtro vacío **no** produce una conjunción vacía, que Qdrant leería como 
 El caller decide: si el mapa está vacío, no manda filtro.
 
 ### Búsqueda hybrid
+
+- **Entrada:** el vector dense, los índices y valores del vector sparse, el límite y el filtro.
+- **Salida:** los `Hit` fusionados por RRF del lado de Qdrant, con el payload completo. Si el
+  vector sparse viene vacío, el método **cae a búsqueda dense**: la misma llamada, sin prefetch.
+- **Errores:** `qdrant: hybrid search <coleccion>: <error>` si Qdrant rechaza la consulta, y el
+  error del filtro si el mapa no se puede traducir.
 
 `SearchHybrid` hace dos prefetches (dense y sparse) y los fusiona con RRF del lado de Qdrant
 (`store.go:298-302`):
@@ -164,6 +215,16 @@ para que cada brazo recupere sólo lo que coincide.
 
 ### Ingesta masiva
 
+- **Entrada:** la colección, los puntos a escribir (`Point`: id, vector dense, vector sparse
+  opcional y payload) y el flag `wait`.
+- **Salida:** nada: los puntos quedan escritos. Con `wait=false` la llamada no bloquea hasta que
+  el índice aplica el cambio.
+- **Errores:** `qdrant: upsert into <coleccion>: payload of point <n>: <error>` si un payload
+  tiene un tipo que Qdrant no puede codificar, y `qdrant: upsert into <coleccion>: <error>` si
+  la escritura falla. El payload se arma con `qdrant.TryValueMap`, no con `NewValueMap`: el
+  segundo entra en panic si el payload tiene un tipo que Qdrant no puede codificar, y un panic en
+  el indexador o en el daemon se lleva el proceso entero abajo.
+
 `UpsertWithWait` con `wait=false` no bloquea por batch. La indexación manda lotes grandes y espera
 una sola vez al final. El comentario en `store.go:220-222` lo cuantifica: `wait=true` es 3-5x más
 lento por lote.
@@ -174,10 +235,24 @@ lleva el proceso entero abajo.
 
 ### Límite de mensajes gRPC
 
+- **Entrada:** la colección y la lista de ids a borrar.
+- **Salida:** nada: los puntos quedan borrados. La lista vacía no hace ninguna llamada.
+- **Errores:** `qdrant: delete ids from <coleccion>: <error>` si el borrado de un lote falla; el
+  método corta en el primer lote fallido y no sigue con los demás.
+
 `DeleteByIDs` parte en lotes de 256 ids (`store.go:341-356`). gRPC rechaza mensajes grandes; 256
 ids están muy por debajo del límite. El error de "message too large" salta si ese número sube.
 
 ### Snapshots
+
+- **Entrada:** el nombre de la colección y, para borrar o restaurar, el nombre del snapshot.
+- **Salida:** `CreateSnapshot` y `ListSnapshots` devuelven `Snapshot` (o la lista), con el nombre,
+  la fecha de creación, el tamaño y el checksum; `DeleteSnapshot` y `RestoreSnapshot` no
+  devuelven nada más que el error.
+- **Errores:** los de la API REST: `qdrant rest: <status>: <cuerpo>` si Qdrant contesta un
+  status >= 300, `qdrant rest: <error>` si la llamada HTTP falla, y el error de decodificar el
+  JSON de la respuesta. `RestoreSnapshot` prueba dos ubicaciones (el archivo del nodo y la URL
+  por colección) y devuelve el error de la última si ninguna funciona.
 
 `internal/store/qdrant/snapshots.go` maneja create/list/restore/delete vía la API REST, no gRPC.
 El path de snapshots se guarda **como lo ve Qdrant dentro del contenedor** (`/qdrant/snapshots`),

@@ -38,6 +38,14 @@ secciones cortas produciría una pila de fragmentos si no se fusionaran.
 
 ### La superficie pública
 
+- **Entrada:** un `parse.Document` (el que armó `internal/parse`) y la configuración del corte:
+  `Counter`, `MaxTokens`, `MinTokens`, `Overlap` y `Namespace`. Si `Counter` viene nil, el
+  módulo cuenta palabras; si `MaxTokens` es `<= 0`, el tope es 480.
+- **Salida:** un `[]Chunk` en orden de documento: `ID`, `Text`, `Heading`, `Index`, `Tokens` y
+  `Hash`. Un documento sin secciones devuelve una lista vacía.
+- **Errores:** ninguno: la firma no tiene `error` ni hay panics. Un `Counter` que entre en pánico
+  sí tumbaría la llamada, pero es del llamador.
+
 ```go
 type Counter func(string) int // tokens de un texto
 
@@ -65,6 +73,13 @@ func (s Splitter) Split(doc parse.Document) []Chunk
 `Counter` inyectado es puro y determinista.
 
 ### Estrategia de corte
+
+- **Entrada:** cada sección de `parse.Document.Sections`, ya recortada por el llamador: el módulo
+  recibe las secciones y decide dónde cortar dentro de cada una.
+- **Salida:** las piezas de cada sección: párrafos, oraciones o palabras, según lo que entre en el
+  presupuesto. El texto de cada chunk es el encabezado de contexto más el cuerpo.
+- **Errores:** ninguno. Un texto que no entra en el presupuesto se emite igual, excediendo el
+  límite: el desborde se detecta leyendo `Chunk.Tokens`, no leyendo un error.
 
 El corte es **estructural primero, tamaño después**, en cuatro niveles. Cada nivel se usa sólo
 cuando el anterior no entra en el presupuesto:
@@ -104,6 +119,13 @@ encabezados (bugs.md B-12).
 
 ### El presupuesto
 
+- **Entrada:** el encabezado de contexto de la sección y su cuerpo, más el `Counter` inyectado.
+  El presupuesto se recalcula en cada sección: el texto indexado es el que cuenta.
+- **Salida:** el número de tokens que le quedan al cuerpo después de descontar el encabezado
+  (`MaxTokens - Counter(encabezado)`), con piso de 1. Ese número decide cuántas piezas entran.
+- **Errores:** ninguno. El presupuesto es una cota del módulo, no una garantía: si el `Counter`
+  cuenta palabras y el texto es CJK, el chunk real puede medir mucho más de `MaxTokens`.
+
 `pack` (`chunk.go:186`) calcula el presupuesto real:
 
 ```go
@@ -140,6 +162,13 @@ inferior.
 
 ### Solapamiento
 
+- **Entrada:** las piezas ya cortadas de una sección y el valor `Overlap` del `Splitter`.
+- **Salida:** las últimas piezas del chunk anterior que entran en el presupuesto de overlap, para
+  anteponerlas al chunk siguiente. Si una pieza sola excede ese presupuesto, no hay overlap: la
+  lista sale vacía.
+- **Errores:** ninguno. El overlap nunca hace crecer un chunk más allá de `MaxTokens`: si la
+  pieza reinyectada no entra, se recorta o se descarta.
+
 Sí hay overlap, y es a nivel de **trozo**, no de tokens sueltos. `overlapTail`
 (`chunk.go:249`) toma las últimas piezas del chunk anterior que entran en el presupuesto de
 overlap y las antepone al siguiente:
@@ -163,6 +192,14 @@ Tres consecuencias:
   (bugs.md B-11, cerrado).
 
 ### El `ID`: qué mira y qué NO mira
+
+- **Entrada:** el `Namespace` del `Splitter`, la ruta relativa del documento (`doc.Rel`) y el texto
+  final de cada chunk (encabezado incluido).
+- **Salida:** el `ID` de cada chunk: un UUID v5 sobre `namespace + ruta + hash del texto + contador
+  de repetición`, y además el `Hash` (sha256 del texto) que acompaña al chunk.
+- **Errores:** ninguno. El ID es determinista: el mismo documento con la misma configuración produce
+  los mismos IDs, y un texto repetido dentro del documento se separa por el contador, no por la
+  posición.
 
 **Esto es lo más importante del módulo.** `internal/ingest` reusa chunks por `ID` para no
 re-embeber lo que no cambió, y usa el `ID` para borrar los chunks que desaparecieron. Si el `ID`
@@ -226,6 +263,12 @@ El `ID` **no** es el `Hash`. El hash es el sha256 del texto y se usa para compar
 
 ### Metadatos: qué viaja con el chunk
 
+- **Entrada:** nada propio: los metadatos salen del texto ya armado y del recorrido del documento.
+- **Salida:** cinco campos del `Chunk`: `Text`, `Heading`, `Index`, `Tokens` y `Hash`, más el `ID`.
+  `internal/ingest` los copia al payload de Qdrant.
+- **Errores:** ninguno. `Tokens` es el conteo del `Counter` inyectado: si el llamador no inyecta un
+  tokenizer real, es una cota inferior, no el número de tokens que verá el modelo.
+
 `Chunk` expone cinco metadatos. `internal/ingest` los copia al payload de Qdrant
 (`internal/ingest/ingest.go:283-292`). Las claves del payload **son de `internal/ingest`**, no de
 este módulo: son las que Qdrant indexa.
@@ -247,6 +290,13 @@ heading, un pasaje suelto no se puede atribuir a nada; sin el chunk_index, dos p
 documento son indistinguibles.
 
 ### Errores
+
+- **Entrada:** ninguna: esta sección describe el contrato de falla del módulo, no una operación.
+- **Salida:** ninguna.
+- **Errores:** ninguno; `Split` no devuelve error: una sección vacía se salta (`chunk.go:70`), un
+  documento sin secciones devuelve una lista vacía, y un texto que no entra en el presupuesto se
+  emite igual, excediendo el límite. Los problemas se detectan leyendo `Chunk.Tokens`, no leyendo
+  un error.
 
 Ninguno. `Split` no devuelve error: una sección vacía se salta (`chunk.go:70`), un documento sin
 secciones devuelve una lista vacía, y un texto que no entra en el presupuesto se emite igual,
