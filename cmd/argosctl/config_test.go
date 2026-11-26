@@ -60,6 +60,7 @@ func TestGetKeyReadsEveryDocumentedKey(t *testing.T) {
 		{"resources.devices.rerank", cfg.Resources.Devices.Rerank},
 		{"resources.threads", "0"},
 		{"resources.batch", "1"},
+		{"resources.cpu_arena", "false"},
 		{"qdrant.url", cfg.Qdrant.URL},
 		{"qdrant.rest_url", cfg.Qdrant.RESTURL},
 		{"qdrant.snapshots_path", cfg.Qdrant.SnapshotsPath},
@@ -180,6 +181,11 @@ func TestSetKeyWritesEveryDocumentedKey(t *testing.T) {
 				t.Fatalf("resources.batch = %d", c.Resources.Batch)
 			}
 		}},
+		{"resources.cpu_arena", "true", func(t *testing.T, c config.Config) {
+			if !c.Resources.CpuArena {
+				t.Fatal("resources.cpu_arena = false, want true")
+			}
+		}},
 		{"service.url", "http://127.0.0.1:9999", func(t *testing.T, c config.Config) {
 			if c.Service.URL != "http://127.0.0.1:9999" {
 				t.Fatalf("service.url = %q", c.Service.URL)
@@ -270,6 +276,7 @@ func TestSetKeyRejectsWhatCannotBeParsed(t *testing.T) {
 		{"chunking.overlap", "muchos", "debe ser un número"},
 		{"resources.threads", "muchos", "debe ser un número"},
 		{"resources.batch", "muchos", "debe ser un número"},
+		{"resources.cpu_arena", "tal vez", "true o false"},
 		{"search.hybrid", "tal vez", "true o false"},
 		{"index.dims", "muchos", "número o auto"},
 	}

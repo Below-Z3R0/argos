@@ -134,6 +134,8 @@ func getKey(cfg config.Config, key string) (string, error) {
 		return fmt.Sprint(cfg.Resources.Threads), nil
 	case "resources.batch":
 		return fmt.Sprint(cfg.Resources.Batch), nil
+	case "resources.cpu_arena":
+		return fmt.Sprint(cfg.Resources.CpuArena), nil
 	case "qdrant.url":
 		return cfg.Qdrant.URL, nil
 	case "qdrant.rest_url":
@@ -237,6 +239,12 @@ func setKey(cfg *config.Config, key, value string) error {
 		cfg.Resources.Devices.Rerank = value
 	case "resources.mode":
 		cfg.Resources.Mode = value
+	case "resources.cpu_arena":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("resources.cpu_arena debe ser true o false")
+		}
+		cfg.Resources.CpuArena = b
 	case "resources.threads", "resources.batch":
 		n, err := strconv.Atoi(value)
 		if err != nil {

@@ -115,7 +115,8 @@ calcula `internal/db`, no el CLI.
 ### Configuración por clave
 
 `getKey`, `setKey` y `resetKey` trabajan sobre claves con punto
-(`paths.home`, `index.dims`, `chunking.max_tokens`, `resources.batch`,
+(`paths.home`, `index.dims`, `chunking.max_tokens`, `index.upsert_batch`, `resources.batch`,
+`resources.cpu_arena` (true/false, se aplica en la próxima carga del modelo),
 `search.hybrid`, `layout.url`…). `setKey` valida el tipo y vuelve a validar la
 config completa; `resetKey` edita el YAML crudo para que **una sola** clave
 vuelva al default del código y no se materialicen los demás.

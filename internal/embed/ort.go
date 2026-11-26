@@ -34,6 +34,9 @@ type ORTOptions struct {
 	BatchSize     int    // passages per forward pass; 1 disables batching
 	Device        string // auto | cpu | gpu
 	GPUIndex      int    // -1 = let auto choose
+	// CPUArena keeps the runtime's CPU arena. The arena never returns memory
+	// to the system, so unloading leaves the RSS high; off by default.
+	CPUArena bool
 }
 
 // TooLongError reports that an input did not fit the model's token limit.
@@ -191,6 +194,9 @@ func NewORT(opts ORTOptions) (*ORT, error) {
 		}
 	}
 	if err := so.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableAll); err != nil {
+		return nil, err
+	}
+	if err := so.SetCpuMemArena(opts.CPUArena); err != nil {
 		return nil, err
 	}
 	provider, err := attachProvider(so, opts)
