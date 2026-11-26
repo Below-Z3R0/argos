@@ -103,11 +103,36 @@ func newToolSession(t *testing.T, d Deps) *mcp.ClientSession {
 	if err != nil {
 		t.Fatalf("client connect: %v", err)
 	}
+	// The cleanup runs before the temp dir is removed: a job still writing
+	// into it makes the removal fail with "directory not empty".
+	if d.Jobs != nil {
+		t.Cleanup(func() { waitJobs(t, d.Jobs) })
+	}
 	t.Cleanup(func() {
 		cs.Close()
 		ss.Close()
 	})
 	return cs
+}
+
+// waitJobs waits for the jobs of a manager to finish, bounded by the runner
+// timeout, so the test does not tear down its temp dir under a live child.
+func waitJobs(t *testing.T, m *jobs.Manager) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		busy := false
+		for _, job := range m.List() {
+			if !job.Done {
+				busy = true
+				break
+			}
+		}
+		if !busy {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // callTool invokes a tool and returns its result.
