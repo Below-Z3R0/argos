@@ -312,6 +312,93 @@ no se sabe si se pidió o si cayó.
 
 ---
 
+
+---
+
+## Tanda adversarial (2026-11-26) — la suite nueva
+
+Los tres hallazgos de abajo los fijaron tests que corren contra el stub ONNX de `testdata/`, no
+contra el modelo de 570 MB. Los tests **afirman el comportamiento actual** y llevan el comentario
+`// BUG:` con la inversión pendiente; ningún código de producción se tocó.
+
+## ALTO — `Close` no toma el lock del módulo: destruye la sesión y los tensores KV debajo de un embedding en curso
+
+**Dónde:** `internal/embed/ort.go:231-237` (`Close`).
+
+```go
+func (o *ORT) Close() error {
+	kvDestroyAll(o.kvTensors)
+	o.kvTensors = map[int][]ort.Value{}
+	o.kvOrder = nil
+	_ = o.tok.Close()
+	return o.session.Destroy()
+}
+```
+
+**Qué se rompe:** `Close` no toma `o.mu`, el lock que **cada** camino de embedding tiene. Un `Close`
+que cae en medio de un `EmbedPassages` libera los tensores de la caché KV que la sesión está
+leyendo y destruye la sesión con los pies de la llamada. El detector de carreras lo reporta y el
+runtime puede tumbar el proceso.
+
+**Impacto:** en el daemon, el `Close` llega cuando el proceso termina o cuando el modelo se
+reconfigura. Si hay un embedding en curso, es una carrera sobre memoria nativa: no es un error
+limpio, es un `SIGSEGV` sin traza útil. `internal/rerank` sí toma su lock en `Close`
+(`rerank.go:198-216`); los dos módulos no hacen lo mismo.
+
+**Test:** `TestStubEmbedderCloseDoesNotWaitForTheEmbedderLock`
+(`internal/embed/stub_test.go`). El test toma `o.mu`, llama a `Close` en otra goroutine y exige
+que `Close` **no** espere al lock: eso es lo que hace hoy. Cuando se arregle, invertir el test:
+`Close` tiene que esperar al lock.
+
+**Fix propuesto:** `Close` toma `o.mu` como el resto de los caminos, y después destruye.
+
+---
+
+## MEDIO — El embedder no tiene estado "cerrado": `CountTokens` contesta 0 para cualquier texto
+
+**Dónde:** `internal/embed/ort.go:378-386` (`CountTokens`) y `:231-237` (`Close`).
+
+**Qué se rompe:** después de un `Close`, `CountTokens` devuelve `0` para cualquier texto, y `0` es
+justo lo que devuelve para un texto vacío. El indexador usa ese número para trocear: un error se
+convierte en "este documento no tiene tokens" y el documento se indexa como vacío, en silencio. Es
+la misma trampa que ya está documentada como "MEDIO — `CountTokens` no distingue un error de un
+texto vacío", pero por el camino de la sesión cerrada: el error del tokenizer no es lo que se ve,
+es el `0`.
+
+Además, el error de `EmbedPassages` después de `Close` dice *"tokenizer is closed"*, que es un
+detalle de la librería nativa: el mensaje no dice que el **embedder** está cerrado.
+
+**Impacto:** diagnóstico. Un daemon que reindexa con el embedder ya cerrado indexa documentos vacíos
+en vez de fallar.
+
+**Test:** `TestStubEmbedderAfterCloseFails` y `TestCountTokensOfAClosedEmbedderIsZero`
+(`internal/embed/stub_test.go`, `internal/embed/stub_provider_test.go`).
+
+**Fix propuesto:** un flag `closed` en `ORT`; `CountTokens` no puede devolver un `int` y un error
+al mismo tiempo, así que el arreglo completo es el de la entrada ya existente (cambiar la firma a
+`(int, error)`).
+
+---
+
+## MEDIO — El UTF-8 inválido se reemplaza en silencio: dos textos distintos producen el mismo vector
+
+**Dónde:** el camino de tokenización, `internal/embed/ort.go` (`encode`).
+
+**Qué se rompe:** los bytes que no son UTF-8 válido se sustituyen por `<unk>` (o por el carácter de
+reemplazo) sin ningún error. Dos secuencias de bytes distintas --una con los bytes inválidos y otra
+con el carácter de reemplazo-- llegan al modelo como el mismo texto y reciben el **mismo vector**.
+
+**Impacto:** con el mismo vector, dos PassagePoints distintos son indistinguibles para el
+buscador. En un vault con PDF (donde los bytes inválidos son comunes) es una fuente de resultados
+falsos que no se puede distinguir de un acierto.
+
+**Test:** `TestStubEmbedderAcceptsInvalidUTF8` (`internal/embed/stub_test.go`). El test exige que el
+embedder **acepte** los bytes inválidos y que el vector sea el del texto con `<unk>`. Cuando se
+arregle, invertirlo: los bytes inválidos tienen que ser un error.
+
+**Fix propuesto:** `EncodeWithOptionsErr` noAvisa del reemplazo; hay que validar el UTF-8 antes de
+tokenizar (`utf8.Valid`) y devolver un error tipado.
+
 ## Resueltos
 
 ### La caché KV no tenía tope de tamaños de lote (BAJO)

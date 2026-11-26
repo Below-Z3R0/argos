@@ -231,3 +231,84 @@ sin modelo.
 - **El error de `NewORT` cuando el modelo no tiene `last_hidden_state`**:
   el mensaje existe (`ort.go:150`) pero no hay fixture con un modelo
   roto.
+
+---
+
+## La tanda adversarial (2026-11-26)
+
+### El stub ONNX y el tokenizer de prueba
+
+La suite nueva **no** carga el modelo de 570 MB. Carga un export ONNX de 40 KB generado por
+`testdata/generate_stub_embedder.py` y un tokenizer WordLevel de 80 líneas (`testdata/tokenizer.json`).
+Ambos están commiteados, así que `go test` no necesita Python ni red.
+
+El stub tiene una propiedad que permite afirmar **números exactos** en vez de "dos vectores parecidos":
+la fila de salida del token `t` es `[t+1, t+2, ..., t+8]`, independiente de la posición. Con eso:
+
+- el pooling por último token da una dirección función del último token;
+- el vector normalizado es el mismo para el mismo texto, y distinto para textos distintos;
+- el agrupamiento por largo se puede comprobar comparando el vector de una fila del lote con el
+  vector de esa fila **sola**.
+
+El vocabulario del tokenizer de prueba es `gato`, `perro`, `cafe`, `el` más los especiales `<s>`,
+`</s>` y `<unk>` (ids 0, 1 y 2).
+
+### `stub_test.go` — el camino real de ONNX
+
+| Test | Qué afirma |
+|---|---|
+| `TestStubEmbedderAnswersOneVectorPerText` | Un vector por texto, con el número de componentes del modelo |
+| `TestStubEmbedderPoolingModes` | `last_token`, `mean` y `cls` dan vectores distintos y cada uno es el que corresponde |
+| `TestStubEmbedderTruncatesMatryoshka` | La dimensión `Dims` recorta el vector y lo renormaliza |
+| `TestStubEmbedderRejectsAnEmptyText` | Un texto vacío es un error, no un vector de ceros |
+| `TestStubEmbedderRefusesToTruncate` | Un texto que no entra en `MaxTokens` es un `TooLongError` con los tres números, no un truncado silencioso |
+| `TestStubEmbedderRefusesATextOfOneMegabyte` | El texto enorme se rechaza sin colgar el proceso |
+| `TestStubEmbedderAcceptsInvalidUTF8` | Los bytes inválidos se aceptan (comportamiento actual; ver `bugs.md`) |
+| `TestStubEmbedderNormalizesTheBatchOptions` | `BatchSize` de 1 o menor cae al camino de a uno |
+| `TestStubEmbedderUsesTheModelWidthWhenDimsIsZero` | `Dims: 0` toma la dimensión del modelo |
+| `TestNewORTRejectsDimsAboveTheModel` | Una dimensión mayor que la del modelo es un error |
+| `TestNewORTRejectsAModelWithoutLastHiddenState` | Un export sin `last_hidden_state` es un error (fixture `stub_embedder_nohidden.onnx`) |
+| `TestNewORTReportsAMissingModelAndATokenizer` | Modelo y tokenizer que faltan dan error, no panic |
+| `TestStubEmbedderCloseTwiceIsSafe` | Cerrar dos veces no falla |
+| `TestStubEmbedderAfterCloseFails` | Un embedder cerrado no devuelve vectores (comportamiento actual; ver `bugs.md`) |
+| `TestStubEmbedderEmptyBatchAnswersNothing` | Un lote vacío devuelve lista vacía, no error |
+| `TestStubEmbedderBatchedEqualsSequential` | El lote da el mismo vector que el camino de a uno, texto por texto |
+| `TestStubEmbedderConcurrentCallsAreSerialized` | Varias goroutines embeben a la vez y cada una recibe **su** vector (no uno compartido) |
+| `TestStubEmbedderCloseDoesNotWaitForTheEmbedderLock` | `Close` no espera al lock del módulo (comportamiento actual; ver `bugs.md`) |
+| `TestAvailableProvidersReportsKnownProviders` | El probe de providers responde con nombres conocidos y no falla sin GPU |
+
+### `stub_provider_test.go` — provider, opciones y errores
+
+| Test | Qué afirma |
+|---|---|
+| `TestAttachProviderOnCPUIsAlwaysCPU` | `Device: "cpu"` da `CPU` sin tocar el hardware |
+| `TestAttachProviderNeverSilentlyRunsOnCPUWhenTheGPUIsAskedFor` | `Device: "gpu"` sin GPU es un error, no un fallback a CPU |
+| `TestAttachProviderAutoAnswersAKnownProvider` | `Device: "auto"` responde con un provider conocido |
+| `TestAttachProviderWithAnOutOfRangeGPUIndex` | Un índice de GPU fuera de rango no rompe la construcción |
+| `TestTooLongErrorNamesThePositionOfTheOffendingInput` | El error de truncado dice **qué** input offender y cuál era el límite |
+| `TestTooLongErrorWithoutALabelStillReads` | El error sin etiqueta sigue siendo legible |
+| `TestEmbedQueryRefusesToTruncateWithTheLoneForm` | `EmbedQuery` con `MaxTokens` chico se niega a truncar |
+| `TestEmbedQueryUsesThePrefixOfTheFamily` | El prefijo de query de la familia se aplica |
+| `TestEmbedPassagesCarryThePassagePrefix` | El prefijo de passage se aplica a cada fila |
+| `TestEmbedQueryHonoursACancelledContext` | Un contexto cancelado corta la llamada |
+| `TestEmbedPassagesHonoursACancelledContextInBothModes` | Lo mismo en el camino de a uno y en el de lote |
+| `TestCountTokensCountsTheWordsOfTheFixture` | `CountTokens` cuenta las palabras del tokenizer de prueba |
+| `TestCountTokensOfAClosedEmbedderIsZero` | `CountTokens` de un embedder cerrado es 0 (comportamiento actual; ver `bugs.md`) |
+
+### El orden de los archivos importa
+
+`stub_provider_test.go` va **después** de `ort_tokenizer_test.go` y **antes** de `stub_test.go` a
+propósito. `ort_tokenizer_test.go` exige que el runtime de ONNX **no** esté inicializado (prueba el
+camino de error del arranque), y Go corre los tests de un paquete en el orden de sus archivos. Un
+test de provider que inicializara el runtime antes de tiempo rompe los tests de arranque.
+
+### Cobertura
+
+```
+antes de la tanda:   47.0 %
+después:             86.7 %
+```
+
+Lo que sigue fuera: el modelo real (el padding y la cuantización dinámica del export), el camino de
+GPU de verdad, y el truncado en el camino batched.
+
