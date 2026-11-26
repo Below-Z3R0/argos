@@ -31,6 +31,18 @@ vault.WalkChecked  →  internal/parse  →  internal/parse/layout (opcional)  �
 
 ### La superficie pública
 
+- **Entrada:** la raíz del vault (un path) y las `Options` que dicen qué se incluye (extensiones,
+  exclusiones, directorios salteados, tamaño máximo). `DefaultOptions()` devuelve el default del
+  proyecto: solo Markdown.
+- **Salida:** `WalkChecked` devuelve un `WalkResult` con los `File` encontrados y las entradas que
+  no pudo leer (`Skipped`); `Walk` devuelve solo los `File`, ordenados por ruta relativa; `Hash`
+  devuelve el sha256 del contenido en hex; `Summarize` devuelve el `Summary` agrupado por
+  extensión.
+- **Errores:** `WalkChecked` y `Walk` fallan solo cuando el recorrido no puede ocurrir: raíz
+  inexistente (`vault: <error de os.Stat>`), raíz que no es un directorio (`vault: root is not a
+  directory`), symlink de raíz que no se puede resolver, o fallo del recorrido entero. Una
+  entrada ilegible **no** es error: queda en `Skipped`.
+
 | Símbolo | Qué hace |
 |---|---|
 | `Options` | Qué se incluye: extensiones, exclusiones, directorios salteados, tamaño máximo |
@@ -56,6 +68,13 @@ vault.WalkChecked  →  internal/parse  →  internal/parse/layout (opcional)  �
 
 ### El filtro de extensiones
 
+- **Entrada:** el nombre del archivo encontrado (`d.Name()`) y las listas `Include` y `Exclude` de
+  las `Options`.
+- **Salida:** la extensión normalizada (minúsculas, con punto) y la decisión de si el archivo
+  entra: `Exclude` gana sobre `Include`.
+- **Errores:** ninguno: es un filtro puro. El `Include` vacío significa "todas las extensiones";
+  `DefaultOptions()` es el único default seguro.
+
 El orden de la decisión es fijo (`vault.go:238-244`):
 
 1. `ext := NormalizeExt(filepath.Ext(d.Name()))` — minúsculas, con punto.
@@ -77,6 +96,13 @@ Un archivo sin extensión (`README`) tiene ext `""`, así que **no entra** con e
 
 ### Qué NO se ignora
 
+- **Entrada:** las `Options` del recorrido y las reglas del repo (`.gitignore`).
+- **Salida:** la lista de cosas que el recorrido **no** filtra: el `.gitignore` no se lee, los
+  archivos ocultos no se ignoran en general, y los directorios ocultos solo se saltan si están en
+  `ExcludeDirs`.
+- **Errores:** ninguno. La consecuencia es de cobertura, no de falla: un archivo que el walker no
+  filtra entra al corpus y hay que indexarlo.
+
 | Cosa | ¿Se ignora? | Por qué |
 |---|---|---|
 | `.gitignore` | **No** | `vault` no lo lee. El filtro es por extensión y por directorio, no por reglas de git |
@@ -96,6 +122,12 @@ por `.gitignore` haga falta, tiene que entrar como una capa explícita (y con su
 tests), no como efecto colateral del recorrido.
 
 ### Symlinks
+
+- **Entrada:** la entrada del directorio (`d`): su tipo decide si es candidata.
+- **Salida:** nada: un symlink (a archivo o a directorio) se saltea, porque `d.Type().IsRegular()`
+  es falso. La raíz es la excepción: sí se resuelve.
+- **Errores:** ninguno al saltarlos. La raíz sí puede fallar: `vault: cannot resolve the root
+  symlink <root>: <error>` si es un symlink que no se puede resolver.
 
 `filepath.WalkDir` **no sigue** symlinks. En `vault.go:235-237` el filtro es:
 
@@ -125,6 +157,13 @@ el mismo caminando el link o el directorio real, y el manifest no se rompe. Ver 
 
 ### Archivos que cambian durante el recorrido
 
+- **Entrada:** la entrada del directorio y el `d.Info()` que se le pide al momento de recorrerla.
+- **Salida:** el `File` con su `Size` y su `MTime` (truncado a segundos): **una foto**, no una
+  promesa. Si el archivo cambia después, esos dos valores quedan viejos.
+- **Errores:** si el `stat` falla, el archivo se saltea y **queda en `Skipped`**: el error tiene que
+  llegar al llamador. Por eso `internal/ingest` no usa estos valores para decidir si reindexa:
+  hashea el contenido y compara el hash contra el manifiesto.
+
 El recorrido toma el tamaño y el mtime de cada archivo al momento de recorrerlo (`d.Info()`,
 `vault.go:245`). Si el archivo cambia después, esos dos valores quedan viejos — son una foto, no
 una promesa. Por eso `internal/ingest` **no** los usa para decidir si reindexa: hashea el
@@ -137,6 +176,15 @@ Un archivo que desaparece entre el listado y el `d.Info()` se saltea en silencio
 eliminado en el prune.
 
 ### `Hash` — el contrato con el indexador
+
+- **Entrada:** el path de un archivo.
+- **Salida:** el **sha256 del contenido**, en hex minúsculas, sin prefijo, sin salt y sin
+  canonicalización: el sha256 crudo de los bytes, el mismo que sha256sum imprime.
+- **Errores:** el error de `os.Stat` si el archivo no existe; `vault: <path> is not a regular
+  file` si es un directorio, un device o un fifo (abrir un fifo bloquearía para siempre); el
+  error de apertura o de lectura; y `vault: <path> changed while it was being hashed` si el
+  archivo cambió entre el stat previo y el posterior: un hash de un estado a medias no describe
+  nada.
 
 ```go
 func Hash(path string) (string, error)
@@ -177,6 +225,11 @@ errores salen con el prefijo `vault: `.
 
 ### Errores
 
+- **Entrada:** ninguna: esta sección es la tabla de fallas del módulo, no una operación.
+- **Salida:** ninguna.
+- **Errores:** los de la tabla. La regla: lo que impide **recorrer** es error y vuelve como
+  `error`; lo que impide leer **una entrada** no es error y vuelve en `Skipped`.
+
 | Situación | Resultado |
 |---|---|
 | La raíz no existe | `vault: <error de os.Stat>` (`vault.go:174-177`) |
@@ -196,6 +249,16 @@ descartan**: quedan en `WalkResult.Skipped`, que es donde el indexer lee si el r
 parcial. Ver `bugs.md`.
 
 ### Recorrido parcial: `WalkChecked`
+
+- **Entrada:** la raíz y las `Options`, iguales que en `Walk`.
+- **Salida:** un `WalkResult` con `Files` y `Skipped`, y el método `Partial()` que dice si el
+  recorrido dejó parte del árbol sin leer. `WalkChecked` es el que el indexador tiene que usar:
+  `Walk` no puede distinguir "el vault tiene 100 archivos" de "tiene 100 y 3 más que no pude
+  leer".
+- **Errores:** los mismos que `Walk` (raíz inexistente, raíz que no es un directorio, symlink de
+  raíz irresoluble, fallo del recorrido entero), y ninguno por una entrada ilegible: esa queda
+  en `Skipped`. `Partial()` no cuenta como parcial un archivo que desapareció (ENOENT): está
+  gone, no ilegible, y el prune tiene que sacarlo del índice.
 
 `Walk` tiene dos problemas que no son de la firma sino de lo que **no dice**:
 
@@ -223,6 +286,12 @@ está** en disco, así que el prune tiene que borrarlo del índice. Todo lo dem�
 dentro **sí** es un error). Para el indexador, `WalkChecked` es la entrada correcta.
 
 ### Invariantes
+
+- **Entrada:** ninguna: esta sección lista las reglas que el módulo respeta siempre.
+- **Salida:** ninguna.
+- **Errores:** ninguno: son invariantes, no condiciones de falla. `Exclude` gana sobre
+  `Include`; `Include` vacío = todas las extensiones; `ExcludeDirs` matchea por nombre base, a
+  cualquier profundidad y sin distinguir mayúsculas.
 
 1. `Walk` no sigue symlinks **dentro** del árbol: un symlink no es un archivo regular y no se
    entra a un directorio enlazado. Sin loops posibles. La raíz **sí** se resuelve
