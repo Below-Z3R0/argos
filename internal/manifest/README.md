@@ -78,6 +78,17 @@ primer index sobre una colección nueva no necesita que nadie prepare `data/`.
 
 ### El contrato de la API
 
+- **Entrada:** un path (para `Open`), una ruta relativa al vault (para `Get` y `Delete`) o un
+  `FileState` completo (para `Put`). Nada más: el manifiesto no recibe ni devuelve vectores.
+- **Salida:** `Open` devuelve un `*Manifest` listo; `Get` devuelve el `FileState` y un booleano
+  de encontrado; `Put` y `Delete` no devuelven nada más que el error; `All` y `AllWithCorrupt`
+  devuelven la lista de estados legibles (y, en el segundo caso, las claves dañadas).
+- **Errores:** `Open` falla si no puede crear el directorio, si el lock lo tiene otro proceso
+  (espera 5 s y da `timeout`), si el archivo no es una base válida o si no puede crear el bucket;
+  `Put` falla si el estado no describe un archivo o si no se puede serializar; `Get` y `All`
+  fallan **solo** por fallo de la base, marcado con `ErrDatabase`. Un registro dañado **no** es
+  error: se reporta como ausente.
+
 | Método | Garantía | Detalle |
 |---|---|---|
 | `Open(path)` | Devuelve un manifiesto usable o error. Crea el archivo y el bucket `files` | `manifest.go:59` |
@@ -124,11 +135,27 @@ y la segunda no.
 
 ### `Put` y el error de serialización
 
+- **Entrada:** el `FileState` a guardar: su `Rel` es la clave y su cuerpo es el valor.
+- **Salida:** nada: el valor queda escrito en el bucket `files`, replacing el registro anterior
+  por completo.
+- **Errores:** `manifest: put <rel>: the state describes no file: it has neither a hash nor chunk ids`
+  si el estado no tiene hash ni ids de chunks (falla **antes** de tocar la base); el error de
+  `json.Marshal` si `Indexed` tiene un año fuera de `[0,9999]`; `key required` de bbolt si el
+  `Rel` viene vacío; y el error de la base si la transacción de escritura falla.
+
 `FileState` se serializa con `json.Marshal` antes de escribir. El único campo que puede
 fallar es `Indexed time.Time`: `time.Time.MarshalJSON` rechaza años fuera de `[0,9999]`.
 Un `Indexed` con año 10000 hace fallar el `Put` **antes de tocar la base**.
 
 ### Atomicidad
+
+- **Entrada:** las operaciones de escritura (`Put`, `Delete`) sobre la base abierta.
+- **Salida:** el estado de la base **siempre** es el del último commit completo: si el proceso
+  muere en cualquier punto, no queda un "corte a mitad".
+- **Errores:** un fallo de la base sale como error de la transacción, y `Open` sobre un archivo
+  que no es una base válida falla con `invalid database` sin borrarlo ni pisarlo. El límite de la
+  garantía: bbolt solo hashea las dos páginas `meta`, no las de datos, así que un byte corrupto
+  dentro de un valor se acepta en silencio.
 
 La pregunta "qué pasa si el proceso muere escribiendo" tiene respuesta distinta a la de un
 JSON, y es mejor:
@@ -159,6 +186,15 @@ El otro modo de falla real es peor: perder el archivo entero (ver abajo).
 
 ### Concurrencia
 
+- **Entrada:** llamadas concurrentes a `Put` sobre la misma `*Manifest`, y un segundo `Open` del
+  mismo path desde otro proceso.
+- **Salida:** las escrituras se serializan: varias goroutines pueden llamar `Put` en paralelo sin
+  corromper nada. Un solo proceso puede tener el manifiesto abierto a la vez.
+- **Errores:** el segundo `Open` **espera 5 segundos** (`Timeout: 5 * time.Second`) y después
+  falla con `timeout`, y ese mensaje es el único que dice que otro proceso puede tener el
+  manifiesto abierto. Un `Open` que falla por otro motivo (el archivo no es una base, no hay
+  permiso) sale con el mensaje pelado, sin culpar a un proceso que no existe.
+
 - bbolt serializa las transacciones de escritura: varias goroutines pueden llamar `Put` en
   paralelo sobre la misma `*Manifest` sin corromper nada.
 - **Un proceso a la vez por archivo.** bbolt toma un `flock` sobre el archivo. Un segundo
@@ -169,6 +205,15 @@ El otro modo de falla real es peor: perder el archivo entero (ver abajo).
   sin culpar a un proceso que no existe (BUG-11).
 
 ### El contrato de los ids de chunks
+
+- **Entrada:** un `FileState` con su lista de `Chunks` (cada `ChunkRef` con su `ID` y su `Hash`),
+  y la lista de ids que el chunking actual produjo para el mismo archivo.
+- **Salida:** los ids que hay que borrar en Qdrant: los ids guardados que ya no están en la lista
+  nueva (`stale`) y los ids de un archivo que desapareció del disco. Son la **única** fuente de
+  esos ids.
+- **Errores:** ninguno: el módulo no borra nada, solo guarda y devuelve el estado. El riesgo es
+  de omisión, no de excepción: sin manifiesto no hay prune, y perder la lista de ids de un
+  archivo deja puntos huérfanos aunque el manifiesto sobreviva.
 
 Este es el punto más importante del módulo.
 
@@ -203,12 +248,27 @@ Consecuencias, que hay que tratar como contrato:
 
 ### Por qué `Hash` y `Chunks` están juntos
 
+- **Entrada:** nada propio: son tres campos que el `FileState` ya traía del indexador.
+- **Salida:** tres datos con tres usos distintos que el manifiesto guarda juntos: el hash del
+  archivo completo (para el prune por payload), el hash de cada chunk (para saber si se puede
+  reusar sin re-embeber) y el id del punto en Qdrant (para borrar).
+- **Errores:** ninguno. La separación es de propósito, no una consecuencia: si el indexador
+  guardara solo el hash del archivo, no podría borrar los puntos de un archivo modificado.
+
 `FileState.Hash` (hash del archivo completo) sirve para el prune por payload.
 `FileState.Chunks[].Hash` (hash de cada chunk) sirve para saber si un chunk se puede
 reusar sin re-embedder. `FileState.Chunks[].ID` es el id del punto en Qdrant. Son tres
 cosas distintas y el manifiesto guarda las tres.
 
 ### Relación con `internal/ingest`
+
+- **Entrada:** el `rel` de cada archivo que el indexador encontró, y el `FileState` con el estado
+  nuevo del archivo.
+- **Salida:** la decisión que el indexador toma con lo que devuelve el manifiesto: saltar, reusar
+  o reindexar; y, al final de la corrida, la lista de archivos ausentes para el prune.
+- **Errores:** un registro ilegible **no** tumba la corrida: `Get` lo trata como ausente, así que
+  el archivo se indexa como nuevo y el `Put` de esa corrida repara la entrada. Lo que sí se acumula
+  en los errores de la corrida es un **fallo de la base**, marcado con `ErrDatabase`.
 
 `internal/ingest` usa el manifiesto así:
 
