@@ -90,6 +90,11 @@ filtros distintos de los de la config, la lista **no es el corpus completo** y
 el prune se omite (`ingest.Options.Partial`): sin ese dato, borrar del índice
 todo lo que no aparece en la lista.
 
+`cmdIndex` le pasa a `internal/ingest` las **dims de la base** (`meta.Dims`) en
+`ingest.Options.Dims`: el pipeline las contrasta con las del modelo antes de
+escribir y corta la corrida si no coinciden. El base se lee del `--db`; sin
+`--db` no hay base y la comprobación se saltea.
+
 - **Entrada:** la config, el catálogo y el modelo de embedding por defecto.
 - **Salida:** el resumen por extensión y, al indexar, los contadores de
   chunks, vectores nuevos, reusados y errores.
@@ -111,6 +116,27 @@ calcula `internal/db`, no el CLI.
 - **Salida:** las mismas líneas de siempre (base, origen, colección, modelo / nueva generación y
   siguiente paso).
 - **Errores:** los de `internal/db` y los del store, sin cambios.
+
+#### Las dims se validan contra el catálogo
+
+La medida que va a la colección **no se puede cambiar después**: Qdrant la fija al crearla. Por
+eso `db create` (y `db reindex --new-model`) contrastan las dims efectivas con la entrada del
+catálogo **antes** de tocar el store (`validateDims`, `cmd_index_probe.go`):
+
+| condición | error |
+|---|---|
+| el modelo no produce vectores (es un reranker) | `el modelo X no produce vectores` |
+| las dims no son mayores que cero | `las dims tienen que ser mayores que cero` |
+| las dims superan las del modelo | `las dims 2048 no entran: el modelo X produce hasta 1024` |
+| las dims no son las del modelo y el modelo no es MRL | `las dims 512 no son las del modelo X (768): no es MRL y no soporta truncado` |
+
+Un modelo con Matryoshka (`mrl: true`) **sí** puede truncarse: `512` sobre un modelo de `1024`
+es legal. Uno que no lo es, no: truncarlo no es «un vector más corto», es un vector que el
+modelo no fue entrenado para producir, y la base quedaría con una medida que no se puede buscar.
+
+El valor que se valida es el **efectivo**: el override de `index.dims` si está, y si no el
+`default_dims` del catálogo. El `registry` ya rechaza un `default_dims` negativo o mayor que
+`dims`; lo que se valida acá es el override de la config, que el registry no ve.
 
 ### Configuración por clave
 
@@ -179,12 +205,12 @@ inexistente, modelo no instalado, store caído).
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
 | `main.go` | 171 | El arranque: el despacho por tabla (`commands`), versión, ayuda, carga de config y los helpers genéricos (`truncate`, `orNone`, `splitList`…) | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry`, `internal/runtime` |
-| `cmd_db.go` | 466 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
+| `cmd_db.go` | 479 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
 | `cmd_models.go` | 345 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
 | `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
 | `cmd_config.go` | 302 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
-| `cmd_index.go` | 376 | La familia `index`: recorrer el vault, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
-| `cmd_index_probe.go` | 149 | Las sondas del indexado: dims efectivos, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
+| `cmd_index.go` | 387 | La familia `index`: recorrer el vault, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
+| `cmd_index_probe.go` | 168 | Las sondas del indexado: dims efectivos, validación de las dims contra el catálogo, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_search.go` | 246 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
 | `cmd_doctor.go` | 45 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
 | `cmd_misc.go` | 418 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
@@ -202,6 +228,7 @@ principal), pero son los que sostienen el CLI.
 | `db_docs_bug_test.go` | 116 | `db docs` con `--limit`/`--offset` negativos: error de uso en vez de panic (BUG-1) |
 | `db_remove_test.go` | 34 | `db rm` borra una base con `meta.json` ilegible y Qdrant caído (R-1) |
 | `db_test.go` | 535 | `db create`, `list`, `info`, `stats`, `docs`, `reindex` y `rm` |
+| `dims_test.go` | 125 | Las dims que van a la colección: `validateDims` contra el catálogo y `db create` que rechaza las que el modelo no produce |
 | `init_test.go` | 189 | `init`: raíz de estado, `.env` del stack, y los bordes de doctor y config |
 | `run_test.go` | 286 | El despacho `run`, los alias y `exitCode` |
 
@@ -222,17 +249,17 @@ declaración y la siguiente.
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
 | `dbDocs` | 84 | Lista los documentos del manifiesto con ventana `--offset`/`--limit`, en tabla o JSON |
-| `dbCreate` | 70 | Crea la base con su colección: resuelve el modelo, pide a `internal/db` la operación completa (que hace el rollback) e imprime las cuatro líneas |
+| `dbCreate` | 75 | Crea la base con su colección: resuelve el modelo, valida sus dims contra el catálogo, pide a `internal/db` la operación completa (que hace el rollback) e imprime las cuatro líneas |
 | `dbStats` | 79 | Cuenta archivos y chunks por extensión desde el manifiesto, en tabla o JSON |
-| `dbReindex` | 57 | Reindexa una base con otro modelo: pide la siguiente generación a `internal/db` e imprime los dos pasos siguientes |
+| `dbReindex` | 62 | Reindexa una base con otro modelo: valida las dims del modelo nuevo, pide la siguiente generación a `internal/db` e imprime los dos pasos siguientes |
 | `dbRemove` | 60 | Borra la base y su colección, con las comprobaciones de `--force` |
 
 ### Bloques de `cmd_index.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `cmdIndex` | 165 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
-| `runIndex` | 126 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial |
+| `cmdIndex` | 171 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
+| `runIndex` | 117 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial y las dims de la base |
 | `chunkStats` | 58 | Cuenta los chunks con el tokenizador real del modelo de embedding |
 
 ### Bloques de `cmd_misc.go`
@@ -325,3 +352,18 @@ declaración y la siguiente.
 - **Alternativa descartada:** `cfg.Save` con la clave borrada.
 - **Costo:** el borrado tiene que reimplementar el camino de la clave en el
   documento YAML.
+
+### Las dims se validan en la CLI y en el pipeline
+
+- **Por qué:** la colección de Qdrant fija su medida al crearse y no la cambia
+  nunca. Una base con `dims: 512` en su metadata que recibe vectores de 1024
+  falla tarde: el error de Qdrant, o peor, búsquedas que no devuelven nada.
+  El CLI valida las dims **antes** de crear la base (`validateDims`) y el
+  pipeline las vuelve a contrastar contra el modelo antes de escribir
+  (`ingest.Options.Dims`).
+- **Alternativa descartada:** que el store rechace el vector de otra medida:
+  el error llega después de haber abierto la sesión y nombra la colección, no
+  la causa.
+- **Costo:** el CLI tiene que saber leer la metadata de la base para pasarle
+  las dims al pipeline, y el catálogo pasa a ser la referencia de la medida
+  válida de cada modelo.
