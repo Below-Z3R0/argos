@@ -52,6 +52,16 @@ descarga el runtime es el compose o el paquete.
 
 ### Qué export soporta
 
+- **Entrada:** el `Options.Format` que elige la plantilla del par: `""` o `xlmr` para el encoder
+  bidireccional, `qwen3` para el prompt ChatML. `Options.Instruction` es la tarea del reranker y
+  solo se usa en `qwen3`.
+- **Salida:** la forma del par que se arma: una lista de ids de token. Con `qwen3` el prompt
+  entero es texto plano; con XLM-R el par es `<s> query </s> </s> passage </s>`.
+- **Errores:** ninguno por la elección de formato. La diferencia no es cosmética: el export
+  seq-cls de Qwen3-Reranker recibe el prompt entero y su cabeza de score ya está plegada, así que
+  **cortar la cola del prompt cambia la cabeza y el score**. Por eso `buildQwenPair` nunca trunca
+  el sufijo.
+
 | Formato | Plantilla del par | Modelos del catálogo |
 |---|---|---|
 | `""` o `xlmr` | `<s> query </s> </s> passage </s>` | `bge-reranker-v2-m3-int8` |
@@ -68,6 +78,15 @@ plegada, así que **cortar la cola del prompt cambia la cabeza y el score**.
 Por eso `buildQwenPair` nunca trunca el sufijo.
 
 ### Defaults
+
+- **Entrada:** el `Options` que el llamador arma: `ModelPath`, `TokenizerPath`, `LibraryPath`,
+  `Device`, `GPUIndex`, `MaxTokens`, `Threads`, `BatchSize`, `PairTokens`, `Format` e
+  `Instruction`.
+- **Salida:** el `Options` completada con los defaults: `MaxTokens` 8192, `PairTokens` igual a
+  `MaxTokens`, `BatchSize` 8 y el proveedor de ejecución elegido (GPU discreta, luego integrada,
+  luego CPU).
+- **Errores:** ninguno de los defaults: son rellenos, no validaciones. El único default que puede
+  fallar es el proveedor de ejecución, y no falla: cae a CPU.
 
 | Opción | Default | Por qué |
 |---|---|---|
@@ -94,6 +113,16 @@ El presupuesto se reparte así:
 
 ### El camino de `Score`
 
+- **Entrada:** la query y la lista de pasajes a puntuar, más el `context.Context` de la llamada.
+  `Score` no muta ninguna entrada y los pares se arman todos antes del primer forward pass.
+- **Salida:** un `[]float32` con **un score por pasaje**, en el mismo orden: la probabilidad de
+  que el pasaje sea relevante para la query (el logit del modelo pasa por `sigmoid`).
+- **Errores:** el error del contexto si se cancela la llamada (se comprueba antes de cada lote);
+  `rerank: the reranker is closed` si se puntúa después de `Close`; `rerank: tokenize: <error>`
+  si el tokenizer falla; `rerank: run: <error>` si el forward pass falla; y los errores de
+  ventana: `rerank: the window of N tokens is too small for a pair` y `rerank: the qwen3 prompt
+  does not fit the window of N tokens`.
+
 1. **Armar el par** (`buildPair` o `buildQwenPair`). Cada par es una lista de
    ids de token. El presupuesto de la ventana se reparte entre la query y el
    pasaje: la query nunca pasa de la mitad, el pasaje se recorta al resto, y
@@ -110,6 +139,13 @@ este camino sin el modelo de 570 MB.
 
 ### Lectura del tokenizer
 
+- **Entrada:** el path del archivo `tokenizer.json` del reranker.
+- **Salida:** los ids de `<s>` y `</s>`, que son los tokens especiales con que se arma el par.
+- **Errores:** `rerank: tokenizer does not declare <s> and </s> (found <v>/<v>)` si el tokenizer no
+  declara los dos markers; `rerank: parse tokenizer: <error>` si el archivo no es JSON válido o no
+  es un objeto; `rerank: tokenizer has no vocabulary` si el `model` no trae `vocab`; y los errores
+  de E/S si el archivo no se puede abrir o leer.
+
 Un tokenizador se acepta si declara `<s>` y `</s>` en `added_tokens` o en
 `model.vocab`, en cualquiera de las dos formas: `vocab` como lista Unigram
 (`[["<s>", 0.0], ...]`, el id es el índice) o como tabla BPE
@@ -122,6 +158,14 @@ tiene 16 MB y 250002 entradas en el vocabulario, y materializarlo costaba
 los dos markers. Ver `bugs.md`, BUG-6.
 
 ### Requisitos de runtime
+
+- **Entrada:** el `Options.LibraryPath` (opcional) y las rutas del modelo y del tokenizer.
+- **Salida:** un `*Reranker` con la sesión ONNX abierta, el tokenizer cargado y el proveedor de
+  ejecución resuelto: `CUDA`, `ROCM`, `OpenVINO` o `CPU`.
+- **Errores:** `rerank: onnxruntime <lib>: <error>` si la biblioteca no se puede inicializar (es el
+  caso típico de un runtime del sistema más viejo que la API que pide el binding);
+  `rerank: tokenizer: <error>` si el tokenizer no se puede abrir; `rerank: open session: <error>`
+  si el modelo no se puede abrir; y los errores del tokenizer al leer los ids especiales.
 
 El binding `github.com/yalue/onnxruntime_go` v1.38.0 pide **API 31**, o sea
 ONNX Runtime 1.31 o superior. El paquete del sistema puede ser más viejo y
