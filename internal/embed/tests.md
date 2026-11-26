@@ -312,3 +312,8 @@ después:             86.7 %
 Lo que sigue fuera: el modelo real (el padding y la cuantización dinámica del export), el camino de
 GPU de verdad, y el truncado en el camino batched.
 
+## `arena_test.go` (2026-11-26)
+
+| Test | Qué fija |
+|---|---|
+| `TestTheStubEmbedderWorksWithAndWithoutTheCPUArena` | `ORTOptions.CPUArena` en `false` y en `true` llega a la sesión y el stub embebe igual: apagar el arena no rompe el modelo |

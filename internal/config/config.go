@@ -120,6 +120,10 @@ type Resources struct {
 	Threads    int     `yaml:"threads"`
 	Batch      int     `yaml:"batch"`
 	PauseAtPct int     `yaml:"pause_at_pct"`
+	// CpuArena keeps ONNX Runtime's CPU arena. The arena never returns memory
+	// to the system, so unloading a model leaves the RSS high. Off by default:
+	// RSS follows real use and `unload` gives the memory back.
+	CpuArena bool `yaml:"cpu_arena"`
 }
 
 // Devices chooses the execution provider per model. `auto` picks a discrete

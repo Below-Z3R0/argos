@@ -228,6 +228,7 @@ func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunki
 		BatchSize:     cfg.Resources.Batch,
 		Device:        cfg.Resources.Devices.Embed,
 		GPUIndex:      -1,
+		CPUArena:      cfg.Resources.CpuArena,
 	})
 	if err != nil {
 		return err
