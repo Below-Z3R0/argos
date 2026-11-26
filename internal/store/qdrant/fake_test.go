@@ -313,7 +313,10 @@ func (s *fakePoints) Query(_ context.Context, req *qdrant.QueryPoints) (*qdrant.
 	}
 	s.f.queryReqs = append(s.f.queryReqs, req)
 	out := s.f.queryHits
-	if lim := req.GetLimit(); int(lim) < len(out) {
+	// The limit is an unsigned number on the wire: a negative one arrives
+	// as 18446744073709551615. The comparison has to be unsigned too, or
+	// the conversion to int wraps and the slice panics.
+	if lim := req.GetLimit(); lim < uint64(len(out)) {
 		out = out[:lim]
 	}
 	return &qdrant.QueryResponse{Result: out}, nil
