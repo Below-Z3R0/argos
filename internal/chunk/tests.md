@@ -216,3 +216,22 @@ determinista, no el tokenizer del modelo: eso es de `internal/embed`.
 - Sin `t.Parallel`: comparten el `Counter` y algunos asumen orden de lectura.
 - Los helpers son locales al paquete (`words`, `doc`): no se exportan.
 - Nada toca producción: los tests leen `chunk.go` y no lo modifican.
+
+
+---
+
+## `adversarial_test.go` (nuevo, `mod/test-documento`)
+
+Ataque al corte con los bordes del encargo. Los tests con `BUG` en el
+comentario afirman el comportamiento **defectuoso** de hoy.
+
+| Test | Qué afirma |
+|---|---|
+| `TestMergedChunkAcrossUnrelatedSectionsCarriesOnlyTheFirstPath` | **B-17**: la fusión cruza el límite de la sección; el chunk lleva el texto de B con el `Heading` de A |
+| `TestAMergedChunkFromThePreambleLosesThePathOfTheSection` | **B-18**: la fusión con el preámbulo deja el `Heading` del chunk vacío |
+| `TestAHeadingWithTheBreadcrumbSeparatorIsAmbiguous` | **B-19**: dos headings que contienen `" > "` se confunden con dos niveles y el `Heading` del chunk es una sección inexistente |
+| `TestAnOverlapBiggerThanTheBudgetDoesNotOverflowTheChunk` | un `overlap` de 1000 con `MaxTokens` 20 no desborda ningún chunk |
+| `TestAHundredThousandTokenBlockIsCutWithoutLosingAWord` | un bloque de 100 k tokens sale en 1031 chunks, todos dentro del tope, sin perder una palabra |
+| `TestAMergeThatWouldExceedMaxTokensDoesNotHappen` | una fusión cuyo resultado no entra en `MaxTokens` no se hace |
+
+Cobertura del paquete: **95,9 %** (mismo piso que antes de la tanda).
