@@ -55,105 +55,18 @@ func touch(t *testing.T, path, body string) {
 //	PruneDeletesFilesMissingFromTheList  →  PruneKeepsTheFilesMissingFromTheList
 //	PruneWipesEverythingWhenTheListIsEmpty →  PruneKeepsTheIndexWhenTheListIsEmpty
 
-// --- BUG-13: un chunk reusado conserva el payload viejo ---------------------
+// --- BUG-13: el payload del chunk reusado (arreglado) -----------------------
 //
-// El reuso por id no re-escribe el punto: el chunk reusado conserva el
+// El reuso por id no re-escribe el punto: el chunk reusado conservaba el
 // payload del momento en que se escribió, con los tags, el lang, el mtime,
 // el file_hash y el chunk_index de entonces. El índice queda mintiendo.
 //
-// Cuando el reuso reescriba el payload, hay que invertir la aserción: los
-// puntos tienen que decir "nuevo" y el chunk_index tiene que ser el nuevo.
-func TestReusedChunksKeepTheOldPayload(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "a.md")
-	body := "---\ntags: [viejo]\n---\n\n# Nota\n\n" + strings.Repeat("Texto de la nota. ", 20) + "\n"
-	writeTempFile(t, path, body)
-
-	man := manFor(t)
-	store := newFakeStore()
-
-	files := walkOne(t, root, ".md")
-	index(t, files, store, man)
-	if len(store.points) == 0 {
-		t.Fatal("the first run stored no points")
-	}
-
-	// Sólo cambia el frontmatter: el cuerpo -- y por lo tanto el texto de los
-	// chunks -- es idéntico, así que los ids de los chunks no cambian.
-	touch(t, path, strings.Replace(body, "[viejo]", "[nuevo]", 1))
-
-	stats := index(t, walkOne(t, root, ".md"), store, man)
-	if stats.Embed != 0 || stats.Reused == 0 {
-		t.Fatalf("expected the chunks to be reused, not re-embedded: %+v", stats)
-	}
-
-	st, ok, err := man.Get("a.md")
-	if err != nil || !ok {
-		t.Fatalf("manifest %v %v", ok, err)
-	}
-	staleTags, staleHash := 0, 0
-	for _, p := range store.points {
-		tags, _ := p.Payload["tags"].([]string)
-		if len(tags) == 1 && tags[0] == "viejo" {
-			staleTags++
-		}
-		if p.Payload["file_hash"] != st.Hash {
-			staleHash++
-		}
-	}
-	if staleTags != len(store.points) {
-		t.Fatal("BUG-13 was fixed: update this test to assert the payload keeps the old tag")
-	}
-	if staleHash != len(store.points) {
-		t.Fatal("BUG-13 was fixed: update this test to assert the payload keeps the old file_hash")
-	}
-}
-
-// --- BUG-13b: el chunk_index del payload tampoco se actualiza --------------
+// El payload ahora se reescribe entero cuando el chunk se reusa. Los tests
+// que documentaban el bug se invirtieron y se movieron a
+// `ingest_payload_test.go`:
 //
-// El reuso por id no reescribe el punto, así que el `chunk_index` que el
-// servicio devuelve en cada resultado de búsqueda queda desfasado cuando se
-// inserta una sección antes.
-//
-// Cuando el reuso reescriba el payload, hay que invertir la aserción: el
-// chunk_index tiene que ser el nuevo.
-func TestReusedChunksKeepTheOldChunkIndex(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "a.md")
-	seccion := strings.Repeat("Seccion uno. ", 20) + "\n"
-	writeTempFile(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 20)+"\n\n## Una\n\n"+seccion)
-
-	man := manFor(t)
-	store := newFakeStore()
-
-	files := walkOne(t, root, ".md")
-	index(t, files, store, man)
-	before := len(store.points)
-	if before < 2 {
-		t.Fatalf("the fixture needs at least two chunks: %d", before)
-	}
-
-	// Se inserta una sección al principio: los textos de las secciones viejas
-	// no cambian, así que sus ids tampoco.
-	touch(t, path, "# A\n\n"+strings.Repeat("Texto de la nota. ", 20)+"\n\n## Cero\n\n"+
-		strings.Repeat("Seccion cero. ", 20)+"\n\n## Una\n\n"+seccion)
-
-	stats := index(t, walkOne(t, root, ".md"), store, man)
-	if stats.Embed != 1 || stats.Reused == 0 {
-		t.Fatalf("expected one new chunk and the rest reused: %+v", stats)
-	}
-
-	// El chunk reusado conserva su chunk_index viejo, que ya no corresponde.
-	maxIndex := 0
-	for _, p := range store.points {
-		if idx, _ := p.Payload["chunk_index"].(int); idx > maxIndex {
-			maxIndex = idx
-		}
-	}
-	if maxIndex != before-1 {
-		t.Fatalf("BUG-13b was fixed: the chunk indexes were refreshed (max=%d, want %d)", maxIndex, before)
-	}
-}
+//	TestReusedChunksKeepTheOldPayload  →  TestReusedChunksGetTheNewPayload
+//	TestReusedChunksKeepTheOldChunkIndex → TestReusedChunksGetTheNewChunkIndex
 
 // --- BUG-14: la ruta de archivo vacío propaga el error del manifiesto -------
 //
