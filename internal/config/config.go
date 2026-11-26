@@ -23,6 +23,12 @@ import (
 // (catalog_bounds_test.go), which reads the real catalogue.
 const maxCatalogDims = 1024
 
+// DefaultUpsertBatch is the number of points per upsert call when the
+// configuration does not say. It is the batch of the *upsert*, not the one
+// of the embedder (resources.batch): the points are already in memory, so
+// the batch only decides how big each write to Qdrant is.
+const DefaultUpsertBatch = 64
+
 // Config is the on-disk configuration.
 type Config struct {
 	Paths     Paths     `yaml:"paths"`
@@ -77,6 +83,19 @@ type Index struct {
 	Dims int `yaml:"dims"`
 	// Quantization compresses stored vectors: none | int8.
 	Quantization string `yaml:"quantization"`
+	// UpsertBatch is the number of points per upsert call. It is not the
+	// batch of the embedder (that one is resources.batch): these points are
+	// already in memory, so a big batch only raises the RAM peak.
+	UpsertBatch int `yaml:"upsert_batch"`
+}
+
+// UpsertBatchOrDefault returns the batch size to use for the upsert: the
+// configured one, or the default when the configuration left it at zero.
+func (i Index) UpsertBatchOrDefault() int {
+	if i.UpsertBatch > 0 {
+		return i.UpsertBatch
+	}
+	return DefaultUpsertBatch
 }
 
 // Search controls retrieval. Dense-only is kept as a comparison and debugging
@@ -149,7 +168,7 @@ func Default() Config {
 		Qdrant:    Qdrant{URL: firstNonEmpty(envOr("ARGOS_QDRANT_URL"), "127.0.0.1:6334"), SnapshotsPath: "/qdrant/snapshots"},
 		Service:   Service{URL: firstNonEmpty(os.Getenv("ARGOS_SERVICE_URL"), "http://127.0.0.1:7712")},
 		Layout:    Layout{URL: firstNonEmpty(os.Getenv("ARGOS_LAYOUT_URL"), "http://127.0.0.1:5001"), Mode: firstNonEmpty(os.Getenv("ARGOS_LAYOUT"), "auto")},
-		Index:     Index{Collection: "argos_vault", Dims: 0, Quantization: "int8"},
+		Index:     Index{Collection: "argos_vault", Dims: 0, Quantization: "int8", UpsertBatch: DefaultUpsertBatch},
 		Search:    Search{Hybrid: true},
 		Resources: Resources{Mode: "auto", Devices: Devices{Embed: "auto", Rerank: "auto"}, Threads: 0, Batch: 1, PauseAtPct: 90},
 	}
@@ -308,6 +327,11 @@ func (c Config) Validate() error {
 	}
 	if c.Index.Dims > maxCatalogDims {
 		return fmt.Errorf("index.dims is larger than any catalog model (%d), got %d", maxCatalogDims, c.Index.Dims)
+	}
+	// A negative batch is a typo, not a tuning: the upsert would never write
+	// a point. Zero is legal and means "the default".
+	if c.Index.UpsertBatch < 0 {
+		return fmt.Errorf("index.upsert_batch must be >= 0, got %d", c.Index.UpsertBatch)
 	}
 	for name, dev := range map[string]string{"embed": c.Resources.Devices.Embed, "rerank": c.Resources.Devices.Rerank} {
 		switch dev {

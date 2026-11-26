@@ -212,6 +212,7 @@ index:
   collection: argos_vault
   dims: 0
   quantization: int8
+  upsert_batch: 64
 ```
 
 - `collection`: **obligatoria**. El default `argos_vault` no corresponde a ninguna base real: la
@@ -222,6 +223,10 @@ index:
   grande que produce cualquier modelo del catálogo, así que un valor mayor sólo puede fallar
   después, al crear la colección en Qdrant.
 - `quantization`: `none` o `int8`. Comprime los vectores almacenados.
+- `upsert_batch`: cuántos puntos van en cada llamada al upsert. Default **64**. `0` significa "el
+  default". Es el lote del **upsert**, no el del embedder: los puntos ya están en memoria, así que
+  el lote sólo decide el tamaño de cada escritura a Qdrant y, con él, el pico de RAM. El lote del
+  embedder es `resources.batch` y es otro número.
 
 #### `search` — recuperación
 
@@ -303,8 +308,8 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
   `paths.home must be absolute, got %q`, `paths.vault is required`, `resources.mode %q is not
   auto|cpu|gpu|mixed`, `qdrant.url is required`, `index.collection is required`,
   `index.quantization %q is not none|int8`, `index.dims must be >= 0, got %d`,
-  `index.dims is larger than any catalog model (%d), got %d`,
-  `resources.devices.%s %q is not auto|cpu|gpu`, `chunking.min_tokens must be 0..max_tokens, got
+  `index.dims is larger than any catalog model (%d), got %d`, `index.upsert_batch must be >= 0,
+  got %d`, `resources.devices.%s %q is not auto|cpu|gpu`, `chunking.min_tokens must be 0..max_tokens, got
   %d`, `chunking.overlap must be 0..max_tokens, got %d`,
   `resources.pause_at_pct must be 0-100, got %d`.
 
@@ -375,7 +380,7 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `config.go` | 441 | Define el modelo del config, arma los defaults, carga y guarda el archivo, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `Save`, `Validate`, `Home` | — |
+| `config.go` | 465 | Define el modelo del config, arma los defaults, carga y guarda el archivo, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `Save`, `Validate`, `Home`, `DefaultUpsertBatch` | — |
 
 ### Bloques de `config.go`
 
@@ -399,7 +404,7 @@ No son filas de código de producción, pero son parte del paquete:
 |---|---|---|
 | `catalog_bounds_test.go` | 80 | Que el techo de `index.dims` coincida con el catálogo real |
 | `config_paths_test.go` | 794 | La resolución de rutas, la precedencia env/archivo y los bordes de la validación |
-| `config_test.go` | 91 | La carga, el guardado atómico y el decode estricto |
+| `config_test.go` | 126 | La carga, el guardado atómico, el decode estricto y el lote del upsert (`index.upsert_batch`) |
 
 ## Decisiones
 
