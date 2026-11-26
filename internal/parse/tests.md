@@ -1,7 +1,7 @@
 # `internal/parse` — qué prueba cada test
 
-Estado: **6 archivos de test**, ~110 casos.
-Cobertura: `internal/parse` **81.5 % → 94.0 %** · `internal/parse/layout` **63.0 % → 82.6 %**.
+Estado: **7 archivos de test**, ~160 casos.
+Cobertura: `internal/parse` **91.4 % → 98.4 %** · `internal/parse/layout` **63.0 % → 82.6 %**.
 
 Todos los tests son deterministas: corpus sintético en `t.TempDir()`, sin red (el único
 servicio HTTP es un `httptest` local), sin acceso al vault, sin fixtures externos. Los
@@ -20,6 +20,8 @@ tests de PDF **generan el PDF dentro del test** (`minimalPDF`, en
 | `markdown_extra_test.go` | frontmatter, headings, fences, wikilinks, tablas |
 | `formats_extra_test.go` | HTML, text, DOCX, EPUB, PDF (casos de error y borde) |
 | `behaviour_test.go` | **pina cada bug de `bugs.md`** |
+| `adversarial_test.go` | **tanda adversarial de formatos**: entradas raras de DOCX, EPUB, PDF y HTML |
+| `adversarial_markdown_test.go` | **tanda adversarial de texto**: Markdown, TXT y los bordes del contrato de los parsers |
 | `layout/client_test.go` | cliente de docling: JSON, markdown, error, sin URL (preexistente) |
 | `layout/client_extra_test.go` | contrato multipart, timeouts, formas de respuesta |
 
@@ -233,3 +235,72 @@ go test ./internal/parse/... -cover -count=1
 go test ./internal/parse/... -coverprofile=cov.out -count=1 && go tool cover -func=cov.out
 go vet ./internal/parse/... && gofmt -l internal/parse/
 ```
+
+
+---
+
+## `adversarial_test.go` y `adversarial_markdown_test.go` (nuevos, `mod/test-documento`)
+
+Ataque al camino del documento con entradas raras. Cada test afirma UN
+comportamiento; los que llevan `BUG` en el nombre y en el comentario
+afirman el comportamiento **defectuoso** de hoy, así que fallan cuando
+alguien lo arregla.
+
+| Test | Qué afirma |
+|---|---|
+| `TestDOCXTextBeforeABreakIsLost` | **BUG-15**: dos `<w:t>` en la misma corrida → solo se indexa la última (`"lineb"`, se pierde `"linea"`) |
+| `TestDOCXTabBetweenRunsGluesTheWords` | **BUG-16**: el `<w:tab/>` de Word se pierde y las palabras quedan pegadas (`"unodos"`) |
+| `TestDOCXHyperlinkTextIsMovedToTheEnd` | **BUG-17**: el texto del enlace se escribe al final del párrafo (`"antes despuesLINK"`) |
+| `TestDOCXHeadingStyleWithSpaceIsLevelOne` | el estilo real de Word en inglés (`"Heading 1"`, con espacio) es un heading de nivel 1 |
+| `TestEPUBWithASpineThatPointsToAMissingChapterKeepsTheOthers` | un spine que nombra un capítulo inexistente no pierde el resto del libro |
+| `TestPDFInvalidUTF8ReachesTheBody` | **BUG-18**: los bytes que no son UTF-8 válido de `pdftotext` llegan al cuerpo del chunk |
+| `TestPDFWithOnlyWhitespaceIsFlaggedForOCR` | una capa de texto con solo espacios se marca `needs_ocr` |
+| `TestPDFWithoutATextLayerKeepsTheTitle` | un PDF sin capa de texto conserva el nombre del archivo como título |
+| `TestHTMLInvalidUTF8ReachesTheBody` | **BUG-19**: el HTML no sanea el UTF-8 inválido |
+| `TestHTMLUnclosedTitleSwallowsTheBody` | **BUG-20**: un `<title>` sin cerrar deja el documento sin secciones y su texto dentro del título |
+| `TestHTMLUnclosedNavDropsTheRestOfTheDocument` | **BUG-21**: un `<nav>` sin cerrar descarta el resto del documento en silencio |
+| `TestMarkdownClosingHashesStayInTheHeading` | **BUG-22**: `## Título ##` deja el heading en `"Título ##"` |
+| `TestMarkdownSetextHeadingIsNotASection` | **BUG-23**: el heading setext no es una sección y el título sale del nombre del archivo |
+| `TestMarkdownHeadingAfterATabIsNotAHeading` | **BUG-24**: `#\tTítulo` no es un heading |
+| `TestMarkdownDuplicateHeadingsKeepTheirOwnSections` | dos headings iguales son dos secciones y cada una lleva su texto |
+| `TestMarkdownSkippedHeadingLevelHangsFromTheClosestAncestor` | un `###` sin `##` cuelga del `#` anterior: `"A > B > C"` |
+| `TestMarkdownEmptyHeadingBreaksTheBreadcrumbOfItsChildren` | **BUG-26**: un heading vacío deja la miga del hijo en `" > Sub"` |
+| `TestMarkdownWithOnlyCarriageReturnsLosesTheBody` | **BUG-25**: un `.md` con finales de línea CR se lee entero y el cuerpo de la sección queda vacío |
+| `TestMarkdownEmptyFileHasNoSections` | un archivo de 0 bytes es un documento sin secciones, no un error |
+| `TestTextKeepsTheByteOrderMark` | **BUG-27**: el BOM de UTF-8 no se quita en `text.go` |
+
+| `TestTheCanceledContextStopsEveryParser` | un contexto cancelado para los seis parsers antes de tocar el disco |
+| `TestHTMLWithoutAnExtensionKeepsTheWholeNameAsTitle` | un nombre sin extensión es el título tal cual |
+| `TestHTMLKeepsTheBlankLinesInsideASection` | las líneas en blanco del cuerpo separan los párrafos del mismo heading |
+| `TestEPUBWithAContainerWhoseMediaTypeIsNotTheOPFKeepsTheAlphabeticalOrder` | un `container.xml` que no declara el media-type del OPF no puede usar el spine |
+| `TestEPUBWithASpineThatNamesAChapterThatIsNotInTheZipKeepsTheOthers` | el spine puede nombrar un item que no está en el contenedor |
+| `TestEPUBWithTheSameChapterTwiceInTheSpineKeepsOneCopy` | un spine que nombra el mismo capítulo dos veces no lo duplica |
+| `TestEPUBWithAnEncodedHrefResolvesTheChapter` | el href del manifest puede venir con escapes de URL |
+| `TestDOCXHeadingWithNoTextUsesTheParagraphText` | un heading sin texto propio usa el texto del párrafo |
+| `TestMarkdownWithTagsThatAreNotAScalarOrAListHasNoTags` | un `tags` con un tipo que no es lista ni texto no produce tags |
+| `TestAMarkdownFileThatIsADirectoryFails` | un `.md` que en realidad es un directorio no se puede leer |
+| `TestAMarkdownThatStartsWithACodeFenceHasAPreamble` | un archivo que empieza con un fence tiene un preámbulo de nivel 0 |
+| `TestDOCXWithAnEmptyParagraphAfterAHeadingKeepsTheBlankLine` | un párrafo vacío entre dos textos deja una línea en blanco |
+| `TestDOCXWithAHeadingOfLevelOneAfterALevelTwoPopsTheStack` | un heading de nivel 1 después de uno de nivel 2 cierra el nivel 2 |
+| `TestDOCXWithAnEmptyHeadingParagraphHasNoText` | un párrafo con estilo de heading y sin texto no inventa un título |
+| `TestDOCXWithARowWithoutCellsIsSkipped` | una fila de tabla sin celdas no inventa una línea |
+| `TestDOCXWithMismatchedTagsInsideAParagraphFails` | el XML roto dentro de un párrafo se reporta |
+| `TestDOCXWithMismatchedTagsInsideATableFails` | el XML roto dentro de una tabla se reporta |
+| `TestAnEPUBWhoseContainerPointsToAMissingOPFFallsBackToTheNames` | un `container.xml` que apunta a un OPF inexistente |
+| `TestAnEPUBWithABrokenOPFFallsBackToTheNames` | un OPF que no es XML válido |
+| `TestAnEPUBWithABrokenContainerFallsBackToTheNames` | un `container.xml` que no es XML válido |
+| `TestAnEPUBWithAContainerWithoutFullPathFallsBackToTheNames` | un rootfile sin `full-path` |
+| `TestAnEPUBWithAnOPFAtTheRootResolvesTheHrefAsIs` | el OPF puede estar en la raíz del zip |
+| `TestAnEPUBWithAnHrefWithAFragmentResolvesTheChapter` | el href puede venir con un ancla |
+| `TestAnEPUBWithAnEmptyHrefSkipsTheChapter` | un item sin href no es un capítulo |
+| `TestAnEPUBWhoseSpineDoesNotMentionEveryChapterKeepsTheRestAtTheEnd` | los capítulos fuera del spine quedan al final, en orden alfabético |
+| `TestAnEPUBWithNoHeadingUsesTheChapterTitle` | sin headings, el título sale del `<title>` del capítulo |
+| `TestAnHTMLWithAnH2AfterAnH1ClosesTheH1` | un heading de nivel 1 después de uno de nivel 2 cierra el nivel 2 |
+| `TestAnHTMLWithATrailingEmptyParagraphDropsTheBlankLine` | la línea en blanco del final no queda en el cuerpo |
+
+Los tests de PDF usan un `pdftotext` falso en el `PATH` (`fakePdftotext`): el
+parser resuelve el binario con `LookPath`, así que el fake es la única forma
+de fijar la capa de texto sin depender de poppler. Los de DOCX y EPUB arman
+el zip en `t.TempDir()` con los helpers que ya estaban.
+
+Cobertura del paquete: **91,4 % → 98,4 %**.
