@@ -220,13 +220,9 @@ func (r *Reranker) Provider() string { return r.provider }
 
 // Score returns one probability per passage, batched.
 func (r *Reranker) Score(ctx context.Context, query string, passages []string) ([]float32, error) {
-	pairs := make([][]int64, len(passages))
-	for i, p := range passages {
-		ids, err := r.buildPair(query, p)
-		if err != nil {
-			return nil, err
-		}
-		pairs[i] = ids
+	pairs, err := r.buildPairs(query, passages)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]float32, len(pairs))
 	for start := 0; start < len(pairs); start += r.batch {
@@ -426,6 +422,26 @@ func (r *Reranker) shorterQuery(query string, excess int) (string, error) {
 	}
 	return strings.Join(words[:best], " "), nil
 }
+
+// buildPairs tokenizes every passage under the lock that Close takes: the
+// tokenizer is freed by Close and encoding into a freed tokenizer is a crash.
+func (r *Reranker) buildPairs(query string, passages []string) ([][]int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tok == nil {
+		return nil, errors.New("rerank: the reranker is closed")
+	}
+	pairs := make([][]int64, len(passages))
+	for i, p := range passages {
+		ids, err := r.buildPair(query, p)
+		if err != nil {
+			return nil, err
+		}
+		pairs[i] = ids
+	}
+	return pairs, nil
+}
+
 func (r *Reranker) runBatch(pairs [][]int64) ([]float32, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

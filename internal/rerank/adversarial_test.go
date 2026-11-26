@@ -415,24 +415,16 @@ func (b *blockingTokenizer) Close() error {
 	return nil
 }
 
-// TestCloseIsNotSerializedWithTheEncoding pins that closing the reranker
-// while a score is encoding does not wait for the score.
-//
-// BUG: `Close` takes the lock of the module, but the pair builder does not:
-// `Score` encodes every passage before it takes the lock. A close that
-// lands in that window frees the tokenizer while the Rust library is
-// reading it, and the daemon that closes the reranker on the way out
-// crashes with a use-after-free in native memory. When the bug is fixed,
-// invert this test: the close has to wait for the score to finish.
-func TestCloseIsNotSerializedWithTheEncoding(t *testing.T) {
+// TestCloseWaitsForTheEncoding is the fix of the use-after-free: Close frees
+// the tokenizer, so it has to wait for the scores that are encoding with it.
+// Freeing it under a running encode is a crash in native memory.
+func TestCloseWaitsForTheEncoding(t *testing.T) {
 	blocker := &blockingTokenizer{entered: make(chan struct{}), release: make(chan struct{})}
 	original := openTokenizer
 	openTokenizer = func(string) (tokenizer, error) { return blocker, nil }
 	t.Cleanup(func() { openTokenizer = original })
 
 	r := newStubReranker(t, nil)
-	// The stub reranker opens its own tokenizer; replace it with the
-	// blocking one so the window is observable.
 	r.tok = blocker
 
 	scoreDone := make(chan struct{})
@@ -449,15 +441,16 @@ func TestCloseIsNotSerializedWithTheEncoding(t *testing.T) {
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- r.Close() }()
 	select {
-	case err := <-closeDone:
-		if err != nil {
-			t.Fatalf("close: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the close waited for the score: it is serialized today")
+	case <-closeDone:
+		t.Fatal("Close freed the tokenizer while a score was encoding with it")
+	case <-time.After(100 * time.Millisecond):
+		// Close is waiting for the encoder: correct.
 	}
 	close(blocker.release)
 	<-scoreDone
+	if err := <-closeDone; err != nil {
+		t.Fatalf("close: %v", err)
+	}
 }
 
 // TestConcurrentScoresDoNotMixTheirPairs pins that several scores at the

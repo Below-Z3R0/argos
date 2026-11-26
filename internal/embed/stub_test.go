@@ -560,16 +560,11 @@ func TestStubEmbedderConcurrentCallsAreSerialized(t *testing.T) {
 	wg.Wait()
 }
 
-// TestStubEmbedderCloseDoesNotWaitForTheEmbedderLock pins the current
-// behavior of Close: it does not take the lock of the module.
-//
-// BUG: Close destroys the session and the KV tensors without taking o.mu,
-// the lock that every embedding path holds. A Close that lands in the middle
-// of an embedding frees the tensors the session is reading and destroys the
-// session under its feet: the race detector reports it and the runtime may
-// crash the process. When the bug is fixed, invert this test: Close has to
-// wait for the lock.
-func TestStubEmbedderCloseDoesNotWaitForTheEmbedderLock(t *testing.T) {
+// TestStubEmbedderCloseWaitsForTheEmbedderLock is the fix of the crash:
+// Close frees the session and the KV tensors, and it has to wait for the
+// embeddings to leave the module first. Freeing native memory under a
+// running embedding is a segfault, not an error.
+func TestStubEmbedderCloseWaitsForTheEmbedderLock(t *testing.T) {
 	e, ok := openStubEmbedder(t, nil)
 	if !ok {
 		return
@@ -578,17 +573,15 @@ func TestStubEmbedderCloseDoesNotWaitForTheEmbedderLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- e.Close() }()
 	select {
-	case err := <-done:
+	case <-done:
 		e.mu.Unlock()
-		if err != nil {
-			t.Fatalf("close: %v", err)
-		}
-		// The close went through while the module was locked: the embedder
-		// frees its native resources without waiting for the embeddings.
-	case <-time.After(2 * time.Second):
-		e.mu.Unlock()
-		<-done
-		t.Fatal("Close waited for the lock of the embedder")
+		t.Fatal("Close freed the embedder while the module was locked")
+	case <-time.After(100 * time.Millisecond):
+		// Close is waiting for the lock: correct.
+	}
+	e.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 

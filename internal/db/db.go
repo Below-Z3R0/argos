@@ -192,6 +192,13 @@ func (m *Manager) create(meta Meta, allowSameSource bool) (Meta, error) {
 		// Qdrant: "argos_Mi Base" is not a valid collection.
 		meta.Name = Slugify(meta.Name)
 	}
+	// "all" is the CLI's word for every base, so a base with that name can
+	// never be indexed: `index --db all` reads it as the keyword and recurses
+	// into itself. Refusing it here is the only place that covers both the
+	// flag and the folder name.
+	if meta.Name == "all" {
+		return Meta{}, fmt.Errorf("db: %q está reservado para «todas las bases» en el CLI", meta.Name)
+	}
 	// Two bases must not cover the same tree: indexing a folder twice wastes
 	// embeddings and makes search return duplicates.
 	//

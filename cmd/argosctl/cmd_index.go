@@ -56,6 +56,11 @@ func cmdIndex(args []string) error {
 			return fmt.Errorf("no hay bases registradas")
 		}
 		for _, meta := range list {
+			// A base named "all" would send this loop back into the branch it
+			// came from: the name is the recursion keyword, not a base.
+			if meta.Name == "all" {
+				return fmt.Errorf("la base %q usa el nombre reservado de la recursión; renombrala antes de indexar con --db all", meta.Name)
+			}
 			fmt.Printf("\n== %s ==\n", meta.Name)
 			if err := cmdIndex(rewriteDBArg(args, meta.Name)); err != nil {
 				return fmt.Errorf("%s: %w", meta.Name, err)
