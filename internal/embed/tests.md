@@ -274,7 +274,7 @@ El vocabulario del tokenizer de prueba es `gato`, `perro`, `cafe`, `el` más los
 | `TestStubEmbedderEmptyBatchAnswersNothing` | Un lote vacío devuelve lista vacía, no error |
 | `TestStubEmbedderBatchedEqualsSequential` | El lote da el mismo vector que el camino de a uno, texto por texto |
 | `TestStubEmbedderConcurrentCallsAreSerialized` | Varias goroutines embeben a la vez y cada una recibe **su** vector (no uno compartido) |
-| `TestStubEmbedderCloseDoesNotWaitForTheEmbedderLock` | `Close` no espera al lock del módulo (comportamiento actual; ver `bugs.md`) |
+| `TestStubEmbedderCloseWaitsForTheEmbedderLock` | `Close` espera al lock del módulo antes de liberar la sesión (arreglado en `dab88fa`) |
 | `TestAvailableProvidersReportsKnownProviders` | El probe de providers responde con nombres conocidos y no falla sin GPU |
 
 ### `stub_provider_test.go` — provider, opciones y errores

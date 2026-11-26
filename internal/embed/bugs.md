@@ -321,7 +321,11 @@ Los tres hallazgos de abajo los fijaron tests que corren contra el stub ONNX de 
 contra el modelo de 570 MB. Los tests **afirman el comportamiento actual** y llevan el comentario
 `// BUG:` con la inversión pendiente; ningún código de producción se tocó.
 
-## ALTO — `Close` no toma el lock del módulo: destruye la sesión y los tensores KV debajo de un embedding en curso
+## ✅ ALTO — `Close` no tomaba el lock del módulo: destruía la sesión y los tensores KV debajo de un embedding en curso
+
+> **Estado: ✅ ARREGLADO** en `dab88fa`. `Close` toma `o.mu` y espera a que el
+> embedding en curso salga; el test se invirtió a
+> `TestStubEmbedderCloseWaitsForTheEmbedderLock`.
 
 **Dónde:** `internal/embed/ort.go:231-237` (`Close`).
 
@@ -345,7 +349,7 @@ reconfigura. Si hay un embedding en curso, es una carrera sobre memoria nativa: 
 limpio, es un `SIGSEGV` sin traza útil. `internal/rerank` sí toma su lock en `Close`
 (`rerank.go:198-216`); los dos módulos no hacen lo mismo.
 
-**Test:** `TestStubEmbedderCloseDoesNotWaitForTheEmbedderLock`
+**Test:** `TestStubEmbedderCloseWaitsForTheEmbedderLock`
 (`internal/embed/stub_test.go`). El test toma `o.mu`, llama a `Close` en otra goroutine y exige
 que `Close` **no** espere al lock: eso es lo que hace hoy. Cuando se arregle, invertir el test:
 `Close` tiene que esperar al lock.

@@ -311,7 +311,7 @@ Lo que falta de cada una:
 | `TestScoreAfterCloseIsRefused` | Un `Score` después de `Close` es un error |
 | `TestRunBatchOfAClosedRerankerIsRefused` | `runBatch` sin sesión es un error |
 | `TestEncodeOfAClosedRerankerIsRefused` | `encode` sin tokenizer es un error |
-| `TestCloseIsNotSerializedWithTheEncoding` | `Close` no espera a la codificación (comportamiento actual; ver `bugs.md`) |
+| `TestCloseWaitsForTheEncoding` | `Close` espera a que termine la codificación antes de liberar el tokenizer (arreglado en `dab88fa`) |
 | `TestConcurrentScoresDoNotMixTheirPairs` | Varias goroutines puntúan a la vez y cada una recibe **sus** scores |
 | `TestAttachProviderOnCPUIsAlwaysCPU` | `Device: "cpu"` da `CPU` sin tocar el hardware |
 | `TestAttachProviderAutoAnswersAKnownProvider` | `Device: "auto"` responde con un provider conocido |

@@ -131,12 +131,12 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestSearchSwallowsTheFlagAfterAFlagWithAValue` | `--db --json` | `search q --db --json` | "--json" es el nombre de la base, la salida es la tabla (BUG-9) |
 | `TestSearchJSONPrintsWhateverTheDaemonAnswers` | el daemon responde algo que no es JSON | daemon falso con "esto no es json" | se imprime tal cual, sin error (BUG-10) |
 | `TestNoPanicOnMalformedInvocations` | la matriz de invocaciones raras | 74 invocaciones de las 12 familias | ninguna entra en panic |
-| `TestDBDocsPanicsWhenTheWindowOverflows` | la ventana desborda el int | `db docs notas --offset 1 --limit 9223372036854775807` | panic de "slice bounds out of range" (BUG-2) |
+| `TestDBDocsDoesNotPanicWhenTheWindowOverflows` | la ventana desborda el int | `db docs notas --offset 1 --limit 9223372036854775807` | lista el corpus entero, sin panic (BUG-2, arreglado en `dab88fa`) |
 | `TestDBDocsDoesNotPanicWhenTheWindowIsInRange` | el borde que sí tiene que funcionar | `--offset 1 --limit 9223372036854775806` | la ventana vacía, sin panic |
-| `TestModelsShowPanicsWithAShortPin` | un pin corto en la sección `models:` | `models.yaml` con `sha256: "cafe"` | panic de "slice bounds out of range [:12]" (BUG-3) |
-| `TestModelsShowPanicsWithAShortPinInAnOverride` | un pin corto en la sección `overrides:` | `models.yaml` con `sha256: "cafe"` | panic de "slice bounds out of range [:12]" (BUG-3) |
+| `TestModelsShowDoesNotPanicWithAShortPin` | un pin corto en la sección `models:` | `models.yaml` con `sha256: "cafe"` | imprime `cafe`, sin panic (BUG-3, arreglado en `dab88fa`) |
+| `TestModelsShowDoesNotPanicWithAShortPinInAnOverride` | un pin corto en la sección `overrides:` | `models.yaml` con `sha256: "cafe"` | imprime `cafe`, sin panic (BUG-3, arreglado en `dab88fa`) |
 | `TestModelsShowWithAWholePinDoesNotPanic` | un pin entero | `models.yaml` con el sha256 completo | el pin se imprime, sin panic |
-| `TestIndexWithABaseNamedAllLoopsOverItself` | una base llamada "all" | binario real con `index --db all --dry-run` | el comando se recorre a sí mismo (BUG-4) |
+| `TestIndexWithABaseNamedAllFailsInsteadOfRecursing` | una base llamada "all" | binario real con `index --db all --dry-run` | error que nombra el nombre reservado, sin recursión (BUG-4, arreglado en `dab88fa`) |
 | `TestSearchJSONPrintsValidJSONWhenTheDaemonAnswersJSON` | el JSON de `search --json` | daemon falso que responde JSON | la salida parsea con `json.Valid` |
 | `TestSearchTableShowsTheHitsOfTheDaemon` | la tabla de `search` | daemon falso con un hit | score, archivo, encabezado y sección |
 | `TestSearchSendsTheQueryToTheDaemon` | lo que el CLI pide al daemon | `search "mi consulta" --db notas --k 3` | la consulta, la base y el número de pasajes llegan |
