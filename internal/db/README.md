@@ -133,6 +133,35 @@ corpus con otro modelo, y la base vieja **sigue siendo buscable** hasta que la n
 indexarse. El único path que se abre es el *mismo* `Source` exacto; un subdirectorio de otra base
 sigue rechazado.
 
+### Crear la base con su colección: `CreateWithCollection`
+
+`Create` sola deja la base en el disco sin su colección: el registro queda, la búsqueda no. Por eso
+existe `CreateWithCollection(ctx, st, meta)`, que hace las dos cosas y **deshace la primera si la
+segunda falla**:
+
+```go
+meta, err := mgr.CreateWithCollection(ctx, st, dbpkg.Meta{Source: corpus, Model: "bge-m3", Dims: 1024})
+```
+
+El store entra por el **puerto `Collection`** (los dos métodos que `internal/ingest` también
+declara): `internal/db` no importa `internal/store/qdrant` ni `internal/ingest`. El adapter es el
+mismo `*qstore.Store` de siempre, así que `db` sigue siendo un paquete sin red y sus tests no
+necesitan un Qdrant vivo.
+
+El **rollback** está dentro del caso de uso, no en el CLI: una base sin colección es peor que no
+tener base, porque la búsqueda falla más tarde sin nombrar ni la base ni la colección, y el prune
+y el listado la cuentan como si existiera.
+
+### La siguiente generación: `NextGenerationName` y `CreateNextGeneration`
+
+`NextGenerationName("knowledge")` devuelve el primer `knowledge-vN` libre, desde `-v2` hasta
+`-v99`. `CreateNextGeneration(spec)` registra la generación nueva sobre el `Source` del padre,
+derivando la colección (`argos_knowledge-v2`), y **el padre sigue existiendo**: una generación es
+una base más, no un reemplazo.
+
+La regla "nunca pisar la generación anterior" es de la base, no de la interfaz, así que el cálculo
+del nombre vive acá y no en el CLI.
+
 ### Una colección, una base
 
 Después de derivar el nombre, el módulo recorre otra vez las bases existentes y rechaza que dos
@@ -209,11 +238,14 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 
 ## Qué NO hace
 
-- **No crea la colección en Qdrant, ni la borra.** Este paquete no habla con Qdrant: sólo
-  escribe el `meta.json` con el nombre de la colección. Crear una base **con su colección** vive
-  hoy en `cmd/argosctl` (`db create` registra la base y después pide a `internal/store/qdrant` que
-  la cree); borrarla también: `db rm` la borra en Qdrant antes de llamar a `Remove`. Lo mismo
-  durante el indexado: `internal/ingest` es quien asegura la colección.
+- **No habla con Qdrant.** Este paquete no importa `internal/store/qdrant`: declara el **puerto**
+  `Collection` (los dos métodos que `internal/ingest` también declara) y el adapter es
+  `*qstore.Store`. `CreateWithCollection` **ordena** la creación de la colección a través del
+  puerto, pero no sabe cómo se hace.
+- **No borra la colección.** `Remove` borra el directorio de la base; la colección la borra quien
+  la creó (`db rm` la borra en Qdrant antes de llamar a `Remove`). El rollback de
+  `CreateWithCollection` tampoco toca la colección: si `EnsureCollection` falla no hay colección
+  que borrar, y si falla `EnsurePayloadIndexes` la colección queda vacía y sin índices.
 - **No indexa ni genera vectores.** Eso es `internal/ingest` e `internal/service`.
 - **No abre el manifiesto.** `ManifestPath` sólo devuelve la ruta del `manifest.db`; el bbolt lo
   abre `internal/manifest`.
@@ -243,6 +275,40 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 - **Entrada:** igual que `Create`.
 - **Salida:** igual que `Create`, pero permite el mismo `Source` exacto que otra base ya usa.
 - **Errores:** los mismos, salvo la superposición por source idéntico, que es el caso permitido.
+
+### Crear una base con su colección
+
+`CreateWithCollection(ctx, st, meta)` — el caso de uso completo: **la base y su colección, o nada**.
+
+- **Entrada:** el `Meta` de la base y el puerto `Collection` (el adapter: `*qstore.Store`).
+- **Salida:** el `Meta` final de la base, con la colección ya creada y con sus índices de payload.
+- **Errores:** los de `Create`, más los del store. Si `EnsureCollection` o `EnsurePayloadIndexes`
+  fallan, **la base se borra** (`Remove`) y se devuelve el error del store: el error que ve el
+  operador es el del store, no un "la base ya existe" del intento siguiente.
+- **Rollback:** una base sin colección es peor que no tener base: la búsqueda falla más tarde, sin
+  nombrar ni la base ni la colección, y el prune y el listado la cuentan como si existiera. Por eso
+  el rollback es parte del caso de uso y no un `defer` del CLI.
+
+### Calcular el nombre de la siguiente generación
+
+`NextGenerationName(name)` — el primer `<nombre>-vN` libre, desde `-v2` hasta `-v99`.
+
+- **Entrada:** el nombre de la base padre.
+- **Salida:** el nombre del candidato libre.
+- **Errores:** ninguno.
+
+Una generación nunca pisa la anterior: el índice viejo sigue buscable mientras se construye el
+nuevo.
+
+### Registrar la siguiente generación
+
+`CreateNextGeneration(spec)` — la generación nueva sobre el mismo corpus.
+
+- **Entrada:** un `GenerationSpec` con `Parent`, `Source`, `Model`, `Dims` y `Quantization`.
+- **Salida:** el `Meta` de la generación nueva, con `Collection` derivada (`argos_<nombre>`).
+- **Errores:** los de `CreateGeneration`.
+
+El padre **sigue existiendo**: una generación es una base más, no un reemplazo.
 
 ### Leer una base
 
@@ -285,8 +351,23 @@ func (m *Manager) Get(name string) (Meta, error)
 func (m *Manager) List() ([]Meta, error)
 func (m *Manager) Create(meta Meta) (Meta, error)
 func (m *Manager) CreateGeneration(meta Meta) (Meta, error)
+func (m *Manager) CreateWithCollection(ctx context.Context, st Collection, meta Meta) (Meta, error)
+func (m *Manager) NextGenerationName(name string) string
+func (m *Manager) CreateNextGeneration(spec GenerationSpec) (Meta, error)
 func (m *Manager) Remove(name string) error
 ```
+
+El puerto que el consumidor pasa:
+
+```go
+type Collection interface {
+    EnsureCollection(ctx context.Context, name string, dim int, quantization string) (created bool, err error)
+    EnsurePayloadIndexes(ctx context.Context, collection string) error
+}
+```
+
+Los mismos dos métodos que declara `internal/ingest.Store`: cada consumidor declara lo que usa
+(interfaces chicas del lado del consumidor) y el adapter es el mismo `*qstore.Store`.
 
 Tipo: `Meta` — la identidad de una base, que **no cambia después de crearse** (salvo el `name`, que
 al leer lo impone el directorio):
@@ -315,7 +396,7 @@ Quién lo consume:
 
 | Consumidor | Qué pide |
 |---|---|
-| `cmd/argosctl` (`db create/list/info/stats/docs/reindex/rm`) | ciclo de vida de la base: `Create`, `CreateGeneration`, `List`, `Get`, `Remove` |
+| `cmd/argosctl` (`db create/list/info/stats/docs/reindex/rm`) | ciclo de vida de la base: `Create`, `CreateWithCollection`, `CreateNextGeneration`, `NextGenerationName`, `List`, `Get`, `Remove` |
 | `cmd/argosctl` (`index --db <n>`) | traduce la base a la ruta del vault, la colección, las dims y el modelo del indexado |
 | `internal/service` | resuelve el target de una búsqueda (`Get` → colección + dims + modelo) y `List()` para el selector de varias bases |
 
@@ -325,6 +406,7 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
+| `create.go` | 75 | El caso de uso de creación: la base y su colección como una sola operación, con rollback, y el nombre de la siguiente generación | `Collection`, `GenerationSpec`, `CreateWithCollection`, `NextGenerationName`, `CreateNextGeneration` | — |
 | `db.go` | 427 | Registra, lee, lista y borra las bases: deriva la colección, valida el nombre y la superposición entre corpus y escribe el `meta.json` de cada base | `Manager`, `Meta`, `New`, `Slugify` | — |
 
 ### Bloques de `db.go`
@@ -349,6 +431,7 @@ No son filas de código de producción, pero son parte del paquete:
 
 | Archivo | Líneas | Qué prueba |
 |---|---|---|
+| `create_test.go` | 178 | La creación con colección: los índices se crean, el rollback borra la base cuando falla la colección o los índices, y el nombre de la generación |
 | `db_extra_test.go` | 621 | La derivación de la colección, los sufijos de colisión, el `meta.json` corrupto y la regla de superposición |
 | `db_regresion_test.go` | 443 | Los regresiones cerrados: el nombre que escapa de la raíz, el symlink, la generación con la colección de otra base |
 | `db_remove_test.go` | 63 | El borrado de una base con metadata ilegible y el rechazo de los nombres inválidos |
@@ -404,3 +487,31 @@ No son filas de código de producción, pero son parte del paquete:
 - **Alternativa descartada:** que `db` lo abriera. Habría que duplicar el formato y el manejo de
   locks.
 - **Costo:** `ManifestPath` es una ruta y nada más.
+
+### El puerto `Collection` vive en `db`
+
+- **Por qué:** la base es el dominio y el store es el adapter. `internal/db` no importa
+  `internal/store/qdrant` ni `internal/ingest`: declara los dos métodos que necesita y el
+  adapter (`*qstore.Store`) los cumple. Los puertos viven en el consumidor (regla 2 de
+  `ARCHITECTURE.md`), y `internal/ingest` declara los mismos dos métodos para su propio uso.
+- **Alternativa descartada:** que `db` importara `internal/store/qdrant`. Convertiría un paquete
+  sin red en uno que habla con Qdrant, y sus tests necesitarían un Qdrant vivo.
+- **Costo:** `CreateWithCollection` necesita que el consumidor le pase el store.
+
+### El rollback es parte del caso de uso
+
+- **Por qué:** una base sin colección rompe en silencio: la búsqueda falla más tarde, sin nombrar
+  ni la base ni la colección, y el prune y el listado la cuentan como si existiera. La garantía
+  de "la base y su colección, o nada" es una regla del dominio, no de la interfaz: en el CLI era
+  un `defer` que nadie podía testear sin levantar Qdrant.
+- **Alternativa descartada:** dejar el rollback en el CLI. Era lo que había, y por eso no había
+  ningún test que lo respaldara.
+- **Costo:** `CreateWithCollection` devuelve el error del store (no el de la base), y el store
+  queda a cargo del llamador.
+
+### El nombre de la generación lo calcula `db`
+
+- **Por qué:** "nunca pisar la generación anterior" es una regla de la base, no de la interfaz. Y
+  es la clase de bucle que se copia mal: el CLI lo hacía de 3 a 99 y no estaba testeado.
+- **Alternativa descartada:** dejarlo en el CLI como un `for` sobre `Get`.
+- **Costo:** ninguno: `NextGenerationName` es un método del `Manager`.

@@ -1,6 +1,6 @@
 # Tests de `internal/db`
 
-> 4 archivos, 57 tests (8 + 28 + 4 + 17), **91.9%** de cobertura de statements (antes: 88.2%).
+> 5 archivos, 64 tests (7 + 29 + 4 + 18 + 6), **92.1%** de cobertura de statements (antes: 91.9%).
 > Sin red, sin Qdrant, sin ONNX. Todo con `t.TempDir()`.
 >
 > ```bash
@@ -167,6 +167,25 @@ disparan la regla de superposición.
 
 ---
 
+## `create_test.go` — la creación como caso de uso (6 tests)
+
+El store es un **fake** (`fakeCollection`): registra lo que le piden y puede fallar en cada uno de
+los dos métodos. Sin Qdrant y sin red.
+
+| Test | Qué fija |
+|---|---|
+| `TestCreateWithCollectionEnsuresTheCollectionAndItsIndexes` | `EnsureCollection` recibe la colección derivada (`argos_notas`), las dims y la cuantización; `EnsurePayloadIndexes` recibe la misma colección; la base queda registrada |
+| `TestCreateWithCollectionRollsBackWhenTheCollectionFails` | **Rollback**: si `EnsureCollection` falla, la base **no existe** (`Get` falla y `List` está vacía) |
+| `TestCreateWithCollectionRollsBackWhenTheIndexesFail` | **Rollback**: si `EnsurePayloadIndexes` falla, la base **no existe** |
+| `TestCreateWithCollectionRejectsTheBaseBeforeTouchingTheStore` | Un error de la base (nombre inválido) se rechaza **antes** de tocar el store: el store no recibe ninguna llamada |
+| `TestNextGenerationNameTakesTheFirstFreeSlot` | `NextGenerationName` devuelve `-v2` libre, y `-v3`, `-v4`… cuando las anteriores están ocupadas |
+| `TestCreateNextGenerationKeepsTheSourceAndDerivesTheCollection` | La generación nueva toma el `Source` del padre, deriva la colección (`argos_notas-v2`), y el padre sigue existiendo |
+
+Los dos tests de rollback son los que importan: sin ellos, `CreateWithCollection` sería un `Create`
+con un `Ensure` pegado, y nadie sabría si la base huérfana queda o no.
+
+---
+
 ## Cobertura por función
 
 | Función | Antes | Ahora |
@@ -178,14 +197,17 @@ disparan la regla de superposición.
 | `List` | 81.2% | **100%** |
 | `Create` | 100% | 100% |
 | `CreateGeneration` | 100% | 100% |
-| `create` | 85.7% | **92.9%** |
+| `create` | 85.7% | **93.6%** |
 | `Remove` | 100% | **83.3%** |
 | `within` | 100% | 100% |
 | `unique` | 88.9% | **88.9%** |
 | `Slugify` | 100% | 100% |
 | `removeSymlink` | — | **50.0%** |
 | `resolvePath` | — | **77.8%** |
-| **total** | **88.2%** | **91.9%** |
+| `CreateWithCollection` | — | **100%** |
+| `NextGenerationName` | — | **83.3%** |
+| `CreateNextGeneration` | — | **100%** |
+| **total** | **88.2%** | **92.1%** |
 
 ### Lo que queda sin cubrir
 
@@ -195,6 +217,7 @@ disparan la regla de superposición.
 | `db.go:129-130` | `os.WriteFile` de `meta.json` fallando. Requiere que el directorio exista y no sea escribible (permisos o filesystem lleno) — no determinista en un `t.TempDir()` normal |
 | `db.go:149-150` | `Remove` sobre un path que existe pero no es un directorio. `m.Dir(name)` siempre apunta dentro del root, así que hace falta un archivo con el nombre de una base |
 | `db.go:159` | `os.Stat` de `meta.json` fallando con un error **distinto** de "no existe" (permisos). El caso "no existe" sí está cubierto |
+| `create.go:38` | El `return candidate` después del bucle de `NextGenerationName`: sólo se llega si `-v2` … `-v99` están todos ocupados, lo que exige 99 bases |
 
 Los primeros son ramas de error de I/O que solo se alcanzan con un filesystem en falla. Cubrirlas
 exigiría un `t.TempDir()` con permisos revueltos y una carrera contra el `MkdirAll` de la
@@ -211,8 +234,10 @@ línea 121, o un FS en solo-lectura. No valía la pena.
 | El `DeleteCollection` de `db rm` | vive en `cmd/argosctl` (`main.go:1898`), que necesita un Qdrant vivo |
 | El `meta.json` contra el manifiesto bbolt | `internal/manifest` tiene sus propios tests |
 
-La frontera está clara: **`internal/db` no habla con Qdrant**. Su contrato es solo
-disco. Por eso los tests de este módulo son tan baratos: un `t.TempDir()` y nada más.
+La frontera está clara: **`internal/db` no habla con Qdrant**. Su contrato es disco, más el puerto
+`Collection` que el consumidor le pasa ya construido. Por eso los tests de este módulo son tan
+baratos: un `t.TempDir()` y nada más. El store de `create_test.go` es un fake de dos métodos, no un
+Qdrant.
 
 ## Notas de mantenimiento
 
