@@ -1102,3 +1102,64 @@ que el cambio con el mismo `mtime` se perdía. Los de BUG-13 (`TestReusedChunksK
 sigue abierto.
 
 Cobertura del paquete: **100.0%** (60 tests), sin bajar de la línea de base.
+
+
+---
+
+## Tanda adversarial `mod/test-documento` (2026-11-26)
+
+Se atacó el pipeline con el corpus roto que el encargo pedía: un archivo
+ilegible en el medio, un `Embedder` que falla en un chunk del medio, un
+`Store` que falla en el upsert, un recorrido parcial y `Partial: true` con el
+prune. Los tests viven en `adversarial_test.go`.
+
+| ID | `archivo:línea` | Sev. | Qué se rompe |
+|---|---|---|---|
+| BUG-17 | `ingest.go:265-272` | **media** | el pipeline valida el **número** de vectores pero no su **longitud**: un embedder que entrega otra dimensión pasa el control |
+
+### BUG-17 · `ingest.go:265-272` · la dimensión del vector no se valida · **media**
+
+**Dónde:** `internal/ingest/ingest.go:265-272`, el control de la respuesta
+del embedder.
+
+```go
+vecs, err := emb.EmbedPassages(ctx, textsOf(toEmbed))
+if err != nil { return "", 0, 0, 0, nameChunk(err, toEmbed) }
+if len(vecs) != len(toEmbed) {
+    return "", 0, 0, 0, fmt.Errorf("embedder returned %d vectors for %d chunks", len(vecs), len(toEmbed))
+}
+```
+
+**Qué se rompe:** se comprueba que el embedder devuelva **tantos** vectores
+como chunks hay, pero nunca que cada vector tenga la dimensión que el
+embedder declara en `Dim()`. Un embedder que devuelve la dimensión
+equivocada pasa el control y los puntos se escriben con una dimensión que
+no es la de la colección.
+
+**Cómo se reproduce:** `TestAVectorWithTheWrongDimensionIsAccepted` — un
+embedder que declara `Dim() == 4` y devuelve vectores de 3 componentes: la
+corrida termina sin errores y los puntos quedan con 3 dimensiones.
+
+**Impacto:** con Qdrant real el error llega tarde, en el upsert, y habla de
+la colección y no del modelo: el operador ve "la colección no acepta el
+punto" y no "el modelo devolvió otra dimensión". Con un store que no valida
+la dimensión (o con una colección que ya tiene esa dimensión), el archivo se
+indexa con vectores que no se pueden buscar: el recall del vault entero
+cae a cero sin ningún error visible.
+
+**Por qué no lo arregla nadie más:** la validación es del contrato de
+`Embedder`, y `ingest` es el único que conoce a la vez la dimensión
+declarada y los vectores recibidos.
+
+### Lo que NO se rompió
+
+- **Un archivo ilegible en el medio del corpus**
+  (`TestTheCorpusContinuesAfterAnUnreadableFileInTheMiddle`): la corrida
+  sigue, los otros dos archivos se indexan y el roto queda en
+  `stats.Errors`.
+- **Un `Embedder` que falla en un chunk del medio**
+  (`TestTheEmbedderThatFailsOnOneChunkKeepsThePointsOfTheFile`): el archivo
+  no se indexa, **sus puntos anteriores siguen**, y el error queda en
+  `stats.Errors` con el nombre del archivo.
+- **Un recorrido parcial** (`TestAPartialWalkDoesNotDeleteThePointsOfTheFilesItDidNotSee`):
+  con `Partial: true` no se borra lo que la lista no vio.
