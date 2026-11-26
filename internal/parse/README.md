@@ -39,6 +39,15 @@ El paquete son dos: el dispatcher con los parsers, y el cliente del sidecar opci
 
 ### El dispatcher
 
+- **Entrada:** el path del archivo en disco y su ruta relativa al vault (`rel`), más el
+  `context.Context` de la corrida. La extensión sale del path: no hay que declararla.
+- **Salida:** `Registry.Parse` devuelve un `Document` normalizado; `Lookup` devuelve el `Parser`
+  que corresponde a la extensión (o `false`); `Extensions` devuelve la lista ordenada de
+  extensiones registradas.
+- **Errores:** `ErrNoParser` envuelto con la extensión, cuando no hay parser para el formato; y
+  el error del parser que se despachó. Extensión desconocida no tumba la indexación: el indexador
+  consulta `Lookup` antes y marca el archivo como `skipped`.
+
 `Registry` mapea **extensión → parser**. `DefaultRegistry()` registra los seis parsers que
 salen hoy (`parse.go:89`). El indexador nunca ve un formato concreto: pide `reg.Lookup(path)` y,
 si hay parser, `reg.Parse(ctx, path, rel)`.
@@ -64,6 +73,13 @@ type Parser interface {
 
 ### Tabla de formatos
 
+- **Entrada:** un archivo de cada formato de la tabla: el path en disco y el `rel`.
+- **Salida:** un `Document` por formato, con la estructura que dice la tabla: frontmatter
+  descartado del cuerpo en Markdown, headings recuperados en HTML/DOCX/EPUB, y una sola sección
+  en TXT y PDF.
+- **Errores:** los de cada parser, que están en la tabla de errores de más abajo. Ningún parser
+  resuelve wikilinks: la cadena literal `[[X]]` llega al embedding tal cual.
+
 | Extensión | Parser | Frontmatter YAML | Wikilinks `[[X]]` | Estructura recuperada |
 |---|---|---|---|---|
 | `.md`, `.markdown` | `Markdown` | **se descarta del cuerpo**, se sube a `Meta`/`Title`/`Lang`/`Tags` | **se conservan tal cual** en el texto | árbol de headings `#`…`######` |
@@ -79,6 +95,14 @@ existe todavía); el nombre del vault vive en `Document.Rel`, y el título en
 `Document.Title`.
 
 ### `Document`: el contrato con el chunker
+
+- **Entrada:** nada: esta sección describe el tipo que el dispatcher devuelve y que el chunker
+  recibe.
+- **Salida:** un `Document` con `Path`, `Rel`, `Title`, `Lang`, `Tags`, `Meta` y `Sections`; cada
+  `Section` con `Level`, `Heading`, `Path` y `Lines`, y `Section.Body()` devuelve las líneas
+  unidas por `\n`.
+- **Errores:** ninguno: `Document` es una struct, no `(v, error)`. Lo que puede fallar es el
+  parseo que la produce, y eso se reporta en el error que devuelve `Registry.Parse`.
 
 ```go
 type Document struct {
@@ -122,6 +146,15 @@ Por eso importa qué queda en `Lines`: cualquier cosa que sobreviva en `Lines` c
 embedding de ese chunk.
 
 ### Markdown — el formato que domina el corpus
+
+- **Entrada:** el path del archivo `.md`/`.markdown` y su `rel`; el contenido se lee del disco con
+  un `bufio.Reader` (sin límite de largo de línea).
+- **Salida:** un `Document` con el frontmatter **fuera del cuerpo** (si el YAML es válido) y las
+  secciones que salen del árbol de headings `#`…`######`, con `Path` de migas.
+- **Errores:** `parse <rel>: <error>` si el archivo no se puede leer; el error del contexto si se
+  cancela antes de abrir. El frontmatter con YAML inválido **no** es error: el bloque queda en el
+  cuerpo y el motivo viaja en `Meta["frontmatter_error"]`; un frontmatter sin cierre tampoco es
+  error y no se descarta nada.
 
 `Markdown.Parse` (`markdown.go:26`) lee el archivo con un `bufio.Reader`: **no hay límite de
 largo de línea**, así que una línea de 9 MiB no aborta el archivo. Después llama a
@@ -191,6 +224,14 @@ la usa `internal/ingest` cuando docling devuelve Markdown en vez de un archivo
 
 ### HTML
 
+- **Entrada:** el path del archivo `.html`/`.htm` y su `rel`.
+- **Salida:** un `Document` con las secciones que salen de los headings `h1`–`h6`, el texto de
+  `<script>`, `<style>`, `<nav>`, `<header>` y `<footer>` eliminado, y el whitespace colapsado.
+  El título sale de `<title>`, o del primer `h1`, o del nombre del archivo.
+- **Errores:** `parse <rel>: <error>` si el archivo no se puede leer; el error del contexto si se
+  cancela antes de abrir. Un HTML malformado no es un error: el tokenizador de `golang.org/x/net/html`
+  lo tolera y produce lo que puede.
+
 `HTML.Parse` (`html.go:20`) tokeniza con `golang.org/x/net/html` y convierte `h1`–`h6` en
 secciones (`sectionsFromHTML`, `html.go:56`).
 
@@ -208,6 +249,15 @@ Prioridad del título: `<title>` → primer `h1` → nombre del archivo.
 Las entidades HTML se decodifican (el tokenizador devuelve texto, no markup).
 
 ### PDF
+
+- **Entrada:** el path del archivo `.pdf` y su `rel`.
+- **Salida:** un `Document` con **una sola sección** (nivel 0) con el texto completo partido por
+  líneas, cuando el PDF tiene capa de texto; o un `Document` **sin secciones** con
+  `Meta["needs_ocr"] = "true"` cuando no la tiene.
+- **Errores:** `pdf <rel>: pdftotext failed: <stderr>` si poppler no puede leer el PDF;
+  `pdf <rel>: pdftotext timed out after 30s` si `pdftotext` se cuelga (timeout propio);
+  `pdf <rel>: <error>` para otros fallos de poppler. **Sin poppler no es error**: el documento sale
+  con `Meta["needs_ocr"] = "true"`, igual que un PDF escaneado.
 
 `PDF.Parse` (`pdf.go:32`) delega en **`pdftotext` de poppler**, sin `-layout`. El spike que
 justifica esa elección está en el comentario del propio archivo: el modo plano dio 3–15 %
@@ -228,6 +278,16 @@ de whitespace contra 19–35 %, y ~10 % menos tokens para el mismo texto.
   independiente del timeout del indexado. El error dice `pdftotext timed out after 30s`.
 
 ### DOCX y EPUB
+
+- **Entrada:** el path del archivo `.docx`/`.epub` y su `rel`. Los dos son ZIP: se abren y se
+  recorre su contenido.
+- **Salida:** un `Document` con las secciones que salen de los headings (en DOCX, de los estilos
+  `Heading1..6`; en EPUB, de los capítulos XHTML en el orden del spine) y con las tablas como
+  líneas del cuerpo con las celdas separadas por ` | `.
+- **Errores:** `docx <rel>: missing word/document.xml` si al DOCX le falta el cuerpo; el error de
+  `archive/zip` si el archivo no es un ZIP; `epub <rel>: no XHTML chapters` si el EPUB no tiene
+  capítulos; `epub <rel>: <name>: <error>` si un capítulo concreto no se puede leer. Un EPUB sin
+  container, OPF o spine legible **no** es error: cae al orden por nombre.
 
 **DOCX** (`docx.go:55`): abre el ZIP, busca `word/document.xml` y recorre el `w:body`
 **elemento por elemento** (`xml.Decoder`), para respetar el orden del documento. Cada `w:p`
@@ -251,6 +311,12 @@ aparezca, y si no hay, el `<title>` del primer capítulo.
 
 ### Errores
 
+- **Entrada:** ninguna: esta sección es la tabla de fallas del módulo, no una operación.
+- **Salida:** ninguna.
+- **Errores:** los de la tabla. La regla general: lo que impide **leer** el archivo es error; lo
+  que solo degrada el resultado (frontmatter inválido, PDF sin capa de texto, sin poppler) sale en
+  `Meta` y no corta la indexación.
+
 | Situación | Resultado |
 |---|---|
 | Extensión sin parser registrado | `ErrNoParser` envuelto con la extensión (`parse.go:73`); el indexador marca el archivo como `skipped` |
@@ -267,6 +333,11 @@ aparezca, y si no hay, el `<title>` del primer capítulo.
 | Contexto cancelado antes de leer | El error del contexto, tal cual |
 
 ### Errores de contexto
+
+- **Entrada:** el `context.Context` de la corrida, que el indexador cancela si el usuario aborta.
+- **Salida:** nada: un contexto cancelado no produce un documento a medias.
+- **Errores:** el error del contexto, tal cual, sin envolver: todos los parsers lo comprueban con
+  `ctx.Err()` antes de abrir el archivo.
 
 Todos los parsers respetan `ctx.Err()` antes de abrir el archivo: un contexto cancelado no
 produce un documento a medias.
