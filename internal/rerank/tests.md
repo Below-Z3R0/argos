@@ -280,3 +280,88 @@ Lo que falta de cada una:
   cubrieron en `special_ids_test.go`; lo que falta es la rama de un `vocab`
   con una forma desconocida.
 - `attachProvider` (55.6%): ver arriba, los caminos de GPU.
+
+---
+
+## La tanda adversarial (2026-11-26)
+
+### `adversarial_test.go` — las entradas raras y la concurrencia
+
+| Test | Qué afirma |
+|---|---|
+| `TestUnknownFormatFallsBackToTheXlmrTemplate` | Un `format` que no es `qwen3` toma la plantilla XLM-R sin error (comportamiento actual; ver `bugs.md`) |
+| `TestQwen3WithAnEmptyInstructionUsesTheDefault` | La instrucción vacía usa la de por defecto |
+| `TestQwen3WithAnInstructionKeepsIt` | La instrucción dada llega al prompt |
+| `TestQwen3RejectsAWindowThatCannotHoldThePrompt` | Una ventana menor que el prompt es un error, no un prompt truncado |
+| `TestXlmrRejectsAWindowThatCannotHoldTheSpecials` | La ventana tiene que guardar los tokens especiales |
+| `TestWindowPrefersTheSmallerOfTheTwoBudgets` | La ventana es el menor de los dos presupuestos |
+| `TestShorterQueryWithNothingToCut` | Una query que no se puede recortar se devuelve igual |
+| `TestShorterQueryOfAQueryOfSpaces` | Una query de espacios no rompe el recorte |
+| `TestShorterQueryCutsAtAWordBoundary` | El recorte cae en un límite de palabra, no en medio de una |
+| `TestSpecialIDsRejectsAFileThatIsNotJSON` | Un tokenizer que no es JSON es un error |
+| `TestSpecialIDsRejectsATopLevelArray` | Un array de primer nivel es un error |
+| `TestSpecialIDsRejectsAModelWithoutAVocabulary` | Un modelo sin vocabulario es un error |
+| `TestSpecialIDsRejectsAVocabularyThatIsNotAMapNorAList` | Un `vocab` que no es ni mapa ni lista es un error |
+| `TestSpecialIDsRejectsAUnigramEntryThatIsNotAPair` | Una entrada de unigram que no es par es un error |
+| `TestSpecialIDsRejectsAVocabularyIdThatIsNotANumber` | Un id que no es número es un error |
+| `TestSpecialIDsSkipsNestedValuesInAUnigramEntry` | El escáner salta los valores anidados de una entrada |
+| `TestSpecialIDsReadsTheMarkersOfTheAddedTokens` | Los marcadores de los `added_tokens` se leen cuando van **antes** de `model` |
+| `TestSpecialIDsMissesTheMarkersWhenTheAddedTokensComeAfterTheModel` | Si van **después**, no se leen (comportamiento actual; ver `bugs.md`) |
+| `TestNewRejectsATokenizerWithoutTheMarkers` | Un tokenizer sin los marcadores no abre el reranker |
+| `TestScoreAfterCloseIsRefused` | Un `Score` después de `Close` es un error |
+| `TestRunBatchOfAClosedRerankerIsRefused` | `runBatch` sin sesión es un error |
+| `TestEncodeOfAClosedRerankerIsRefused` | `encode` sin tokenizer es un error |
+| `TestCloseIsNotSerializedWithTheEncoding` | `Close` no espera a la codificación (comportamiento actual; ver `bugs.md`) |
+| `TestConcurrentScoresDoNotMixTheirPairs` | Varias goroutines puntúan a la vez y cada una recibe **sus** scores |
+| `TestAttachProviderOnCPUIsAlwaysCPU` | `Device: "cpu"` da `CPU` sin tocar el hardware |
+| `TestAttachProviderAutoAnswersAKnownProvider` | `Device: "auto"` responde con un provider conocido |
+| `TestAttachProviderWithAnOutOfRangeGPUIndex` | Un índice de GPU fuera de rango no rompe la construcción |
+| `TestScoreWithAnEmptyDocument` | Un pasaje vacío no rompe el `Score` |
+| `TestScoreWithAnEmptyQuery` | Una query vacía no rompe el `Score` |
+| `TestScoreWithAWhitespaceOnlyDocument` | Un pasaje de espacios no rompe el `Score` |
+| `TestScoreOfTheSamePassageTwiceTies` | El mismo pasaje dos veces da el mismo score |
+| `TestScoreWithAHugeDocument` | Un pasaje enorme no cuelga el `Score` |
+| `TestScoreOfAnEmptyBatchIsNotAnError` | Un lote de pasajes vacío no es un error |
+| `TestScoreOfACancelledContextIsRefused` | Un contexto cancelado corta el `Score` |
+
+### `adversarial_errors_test.go` — los errores de arranque y el tokenizer roto
+
+| Test | Qué afirma |
+|---|---|
+| `TestNewReportsATokenizerThatDoesNotOpen` | Un tokenizer inexistente da el error crudo del `open` (comportamiento actual; ver `bugs.md`) |
+| `TestEncodeReportsAFailureOfTheTokenizer` | Un tokenizer que falla al codificar se reporta como `tokenize: ...` |
+| `TestScoreReportsAFailureOfTheTokenizer` | El error llega al `Score`, no sólo al `encode` |
+| `TestNewWithThreadsAcceptsTheThreadCount` | La opción `Threads` llega a las opciones de la sesión |
+| `TestNewWithAModelThatDoesNotExistIsAnError` | Un modelo inexistente es un error y el tokenizer se libera igual |
+| `TestSpecialIDsReportsWhatIsWrongWithABrokenTokenizer` | Diez tokenizers rotos (JSON truncado, `vocab` inválido, id que no es número, …) dan un error que dice qué está mal y nunca un panic |
+| `TestSpecialIDsAcceptsATokenizerWithoutTheMarkersInTheVocabulary` | Los marcadores se leen de los `added_tokens` aunque no estén en el `vocab` |
+| `TestSpecialIDsIgnoresTheOtherSectionsOfTheTokenizer` | El normalizer, el pre-tokenizer, el post-processor y el decoder no confunden al escáner |
+| `TestSpecialIDsReportsAMissingFile` | Un tokenizer que no está en disco es un error |
+
+### `adversarial_faketok_test.go` — un tokenizer que falla a propósito
+
+El `tokenizer` del módulo es una interfaz (`EncodeWithOptionsErr` y `Close`), así que los tests
+pueden poner un fake en su lugar. Estos tests usan un tokenizer que **falla con una marca
+concreta** en el texto, para poder alcanzar un punto de llamada por vez:
+
+| Test | Qué afirma |
+|---|---|
+| `TestBuildQwenPairReportsAFailureOfTheSuffix` | El fallo al codificar la cola del prompt llega al caller |
+| `TestBuildQwenPairReportsAFailureOfTheDocument` | Lo mismo con el documento del par |
+| `TestBuildQwenPairReportsAFailureOfThePrompt` | Lo mismo con la cabeza del prompt |
+| `TestShorterQueryReportsAFailureOfTheTokenizer` | El fallo llega al caller del recorte de la query |
+| `TestNewReportsATokenizerThatCannotBeOpened` | El constructor dice `rerank: tokenizer:` cuando el tokenizer no abre |
+| `TestTokenIDReadsTheIdsOfBothShapes` | El lector de ids acepta las dos formas de número |
+| `TestScoreOfARerankerWithoutATokenizerIsRefused` | Un reranker sin tokenizer no puntúa |
+
+### Cobertura
+
+```
+antes de la tanda:   79.3 %
+después:             90.1 %
+```
+
+Lo que sigue fuera: el camino de GPU de verdad (CUDA, ROCm, OpenVINO), el error de `runBatch` cuando
+el modelo no emite float32 (haría falta un export que emita otro tipo) y la rama de
+`NewSessionOptions` que falla.
+

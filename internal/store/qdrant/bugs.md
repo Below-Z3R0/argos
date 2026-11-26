@@ -616,6 +616,140 @@ Los dos métodos chocan sobre la misma colección: `EnsureCollection` la da por 
 
 ---
 
+
+---
+
+## Tanda adversarial (2026-11-26) — la suite nueva
+
+Cuatro hallazgos, fijados por tests que afirman el comportamiento actual (llevan el comentario
+`// BUG:` con la inversión pendiente). Ningún código de producción se tocó. Tres son **MEDIUM** y
+uno **LOW**: el `Store` es la frontera con Qdrant y sus entradas están validadas aguas arriba en
+`internal/config` (`index.quantization ∈ {none, int8}`) y en `internal/service` (el `K` se
+normaliza a 20 antes de calcular el pool), así que el catálogo no puede dispararlos hoy. Lo que
+queda es la trampa para el próximo que llame al `Store` directo.
+
+## MEDIUM — Una cuantización desconocida crea la colección **sin** cuantizar y sin error
+
+**Dónde:** `internal/store/qdrant/store.go:132-140` (`EnsureCollection`).
+
+```go
+if quantization == "int8" {
+	create.QuantizationConfig = &qdrant.QuantizationConfig{...}
+}
+```
+
+**Qué se rompe:** sólo la cadena exacta `"int8"` enciende la cuantización. Cualquier otra --
+`"INT8"`, `"int8 "` (con espacio), `"none"`, `"fp16"`, `""`-- crea la colección **sin**
+cuantización y **sin** error. El caller cree que pidió int8 y el índice tiene el doble de memoria.
+
+**Impacto:** hoy `internal/config` valida `index.quantization ∈ {none, int8}`
+(`internal/config/config.go:304`), así que el camino del catálogo no lo dispara. Pero el `Store` es
+una API pública: un typo en el `Quantization` de un `ingest` nuevo, o un `"int8"` con mayúscula
+viniendo de otro módulo, produce un índice sin cuantizar **sin una sola línea de log**.
+
+**Test:** `TestEnsureCollectionWithAnUnknownQuantizationIsCreatedWithoutIt`
+(`internal/store/qdrant/adversarial_test.go`). El test exige que la colección se cree **sin**
+`QuantizationConfig` para cinco valores de cuantización: eso es lo que pasa hoy. Cuando se
+arregle, invertirlo: una cuantización desconocida tiene que ser un error.
+
+**Fix propuesto:** `EnsureCollection` valida el valor y falla con los que no conoce; `"none"`
+debería ser explícito y no "cualquier cosa que no sea int8".
+
+---
+
+## MEDIUM — La dimensión se castea a `uint64` sin validar: una negativa llega al servidor como 18446744073709551615
+
+**Dónde:** `internal/store/qdrant/store.go:126` (`EnsureCollection`).
+
+```go
+"dense": {Size: uint64(dim), Distance: qdrant.Distance_Cosine},
+```
+
+**Qué se rompe:** `dim` es un `int` y se castea a `uint64` sin una comprobación previa. Un `dim`
+negativo --o cero-- llega al servidor como un número enorme (o como cero) en lugar de un error.
+
+**Impacto:** el `Store` promete error en todos sus métodos, y éste es el que valida la dimensión de
+la colección. Contra el Qdrant real el servidor rechaza el valor, así que hoy no se crea nada
+basura; pero el `Store` no es quien dice que el valor no tiene sentido, y el mensaje de error del
+servidor habla de la dimensión del vector, no de "me pasaste un -1".
+
+**Test:** `TestEnsureCollectionWithANegativeDimension`
+(`internal/store/qdrant/adversarial_test.go`). El test exige que la creación **no** falle y que la
+dimensión llegue envuelta al servidor: eso es lo que pasa hoy. Cuando se arregle, invertirlo: el
+`Store` tiene que rechazar `dim <= 0`.
+
+**Fix propuesto:** `if dim <= 0 { return false, fmt.Errorf("qdrant: collection %s: invalid dimension %d", name, dim) }`.
+
+---
+
+## MEDIUM — El límite de la búsqueda se castea a `uint64` sin validar: un límite negativo pide 18446744073709551615 puntos
+
+**Dónde:** `internal/store/qdrant/store.go:267` (`Search`) y `:299-303` (`SearchHybrid`).
+
+```go
+Limit: ptr(uint64(limit)),
+```
+
+**Qué se rompe:** lo mismo que la dimensión. Un `limit` negativo llega al servidor como el número
+máximo de `uint64`. Un `limit` de cero pide cero puntos: la respuesta es una lista vacía que el
+caller lee como "no encontré nada", no como "no me diste un límite".
+
+**Impacto:** hoy `internal/service` calcula `pool := req.K * 3` con un `K` ya normalizado a 20
+(`internal/service/engine.go:265-286`), así que el pool nunca es 0 ni negativo. Pero el `Store` es
+la API pública y `Search`/`SearchHybrid` no validan lo que reciben. El detalle del híbrido es peor:
+el límite va en **tres** lugares (los dos prefetch y la fusión), así que un `limit` de 0 deja la
+consulta entera sin límite en la fusión.
+
+**Test:** `TestSearchWithALimitOfZeroOrNegative` y `TestSearchHybridWithALimitOfZeroOrNegative`
+(`internal/store/qdrant/adversarial_test.go`). El test exige que el límite negativo **llegue
+envuelto** al servidor: eso es lo que pasa hoy. Cuando se arregle, invertirlo: un límite de cero o
+menos tiene que ser un error del `Store`.
+
+**Fix propuesto:** `if limit <= 0 { return nil, fmt.Errorf("qdrant: invalid limit %d", limit) }` en
+los dos métodos.
+
+---
+
+## LOW — Un valor de payload de un tipo que el `Store` no sabe representar se pierde en silencio
+
+**Dónde:** `internal/store/qdrant/store.go:491-538` (`payloadOf` y `valueToAny`).
+
+**Qué se rompe:** `valueToAny` devuelve `false` para los tipos que no puede representar (`null`,
+`datetime`, `bytes`) y `payloadOf` **no los pone en el mapa**. La clave desaparece del hit y el
+caller ve un hit con menos campos, sin error en ninguna parte.
+
+**Impacto:** es el comportamiento que el código documenta ("It returns false for the kinds the store
+cannot represent"), pero el efecto de un `datetime` en el payload es que el campo desaparece y
+nadie se entera. Un `mtime` escrito como `time.Time` en vez de `int64` deja de filtrar en silencio:
+`filterFor` no matchea y la búsqueda devuelve vacío.
+
+**Test:** `TestPayloadOfDropsTheKindsTheStoreCannotRepresent` y
+`TestPayloadOfDropsTheUnsupportedValuesInsideAList`
+(`internal/store/qdrant/adversarial_test.go`). Los tests exigen que la clave desaparezca: eso es lo
+que pasa hoy.
+
+**Nota:** hay una entrada previa en esta lista ("LOW — `payloadOf` descarta los elementos de lista
+que no son strings", ARREGLADO en `17679f3`) que es otra cosa: aquella era sobre el **tipo** de los
+elementos de una lista, ésta es sobre el **tipo del valor** de una clave.
+
+---
+
+## LOW — El falso en proceso se comía un límite enorme y cortaba el slice en negativo
+
+**Dónde:** `internal/store/qdrant/fake_test.go`, el `Query` del `fakePoints`.
+
+**Qué se rompe:** el falso comparaba el límite con `int(lim) < len(out)`. Con un límite que llega
+envuelto (un `uint64` enorme) la conversión a `int` da un número negativo, la comparación es cierta
+y `out[:lim]` corta el slice con un índice negativo: **panic** en el servidor del falso, que se
+manifesta como un error de gRPC sin explicación.
+
+**Estado:** ✅ **arreglado en esta tanda** (es código de test, no de producción): la comparación
+pasa a ser `lim < uint64(len(out))`, que es la cuenta unsigned que el protocolo usa.
+
+**Por qué importa igual:** el falso es el que da verde a los tests de contrato del `Store`. Un
+falso que entra en panic con una entrada válida esconde el bug de producción detrás de un error
+confuso. Lo encontró la suite adversarial, con un límite negativo.
+
 ## Notas (no son bugs)
 
 - **`DeleteByIDs` con lista vacía o con ids inexistentes:** sin bug. La lista vacía no genera
@@ -649,8 +783,13 @@ Los dos métodos chocan sobre la misma colección: `EnsureCollection` la da por 
 |---|---|---|
 | CRITICAL | 0 | — |
 | HIGH | 2 | No, pero el prune puede perder documentos |
-| MEDIUM | 8 | No |
-| LOW | 5 | No |
+| MEDIUM | 8 + 3 (tanda adversarial) | No |
+| LOW | 5 + 1 (tanda adversarial) | No |
+
+Las tres MEDIUM y la LOW de la tanda adversarial (2026-11-26) son las entradas de la sección
+"Tanda adversarial" de más arriba: la cuantización desconocida, la dimensión negativa, el límite
+negativo y el valor de payload que se pierde en silencio. Ninguna la dispara el camino del
+catálogo; las tres primeras son trampas para quien llame al `Store` directo.
 
 Ninguno bloquea el reindex. El HIGH del prune sí puede perder chunks de un archivo duplicado, y
 conviene revisarlo antes de indexar el vault completo.
