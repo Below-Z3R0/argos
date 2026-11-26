@@ -72,7 +72,7 @@ BUSCAR
 | Paquete | Concepto |
 |---|---|
 | `internal/config` | la configuración del usuario |
-| `internal/db` | qué bases y generaciones hay, y su metadata |
+| `internal/db` | qué bases y generaciones hay, y su metadata; **crear la base y su colección** es un caso de uso |
 | `internal/resources` | qué hardware hay: RAM, GPU, disco |
 | `internal/runtime` | versión, métricas e init de ONNX (**instrumentación, no dominio**) |
 
@@ -99,8 +99,8 @@ BUSCAR
 1. **Ningún dominio importa a otro para pedirle datos**: se pasa por parámetro o se define un puerto
    en el consumidor.
 2. **Los puertos viven en el dominio; los adapters afuera.** `ingest.Embedder`, `ingest.Store`,
-   `service.Embedder`, `service.Store`, `service.Reranker` son interfaces; `embed`, `rerank` y
-   `store/qdrant` las implementan.
+   `service.Embedder`, `service.Store`, `service.Reranker` y `db.Collection` son interfaces;
+   `embed`, `rerank` y `store/qdrant` las implementan.
 3. **`cmd/` no contiene reglas de negocio.** Parsea, llama e imprime.
 4. **`internal/runtime` lo importan todos y no importa a nadie**: es técnico y transversal.
 5. **`internal/wiring` es el composition root**: lo importan `cmd/` y `internal/doctor`, y él
