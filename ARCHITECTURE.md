@@ -127,5 +127,8 @@ El catálogo tampoco: las dos entradas cargan el mismo con `registry.LoadEffecti
 
 ## Lo que falta
 
-- **Grafo cross-file**: `docs/graph/graphify-out/` no refleja el estado actual. Regenerar con
-  `graphify extract . --out docs/graph/` antes de tocar código que cruce paquetes.
+- **Grafo cross-file**: regenerado el 2026-11-26 con `--code-only` (2.495 nodos, 9.592 aristas, sin
+  etiquetas semánticas). Se consulta con
+  `graphify explain "<símbolo>" --graph docs/graph/graphify-out/graph.json`; la ruta por defecto del
+  binario es `./graphify-out`, no `docs/graph`.
+- **Nada más de arquitectura**: `wiring` y `doctor` existen y `db` tiene el caso de uso de creación.
