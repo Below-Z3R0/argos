@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **60 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **67 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -223,6 +223,17 @@ lista incompleta, y el prune no puede borrar del índice lo que solo faltó en l
 |---|---|
 | `TestPruneIsSkippedWhenTheWalkWasPartial` | **HIGH de `vault` (arreglado)**: con un `vault.WalkResult` que tiene `Skipped` (el recorrido no pudo leer un subdirectorio), el prune **no corre**: el archivo que quedó fuera de la lista conserva sus puntos y su entrada del manifiesto; `stats.Removed == 0`. Sin el arreglo, `removed=1` y el archivo desaparecía del índice aunque siguiera en disco. |
 | `TestPruneStillRunsWhenTheWalkWasComplete` | el prune completo **no se perdió**: con un `WalkResult` sin `Skipped`, `RunWalk` sí borra del índice el archivo que ya no está en disco. |
+
+## 2 quinquies. Las dims contra la base (`ingest_dims_test.go`)
+
+Estos tests fijan el contrato nuevo de `Options.Dims`: la medida que la base espera y la que
+el modelo produce tienen que ser la misma.
+
+| test | qué fija |
+|---|---|
+| `TestTheRunRefusesToIndexAVectorOfAnotherWidth` | un embedder de 768 contra una base de 512 → la corrida se corta con `ingest: la base espera 512 dims y el modelo dims-model produce 768`, y **el store no se toca**: no hay ni un punto escrito |
+| `TestTheRunIndexesWhenTheWidthMatches` | 512 contra 512 → la corrida sigue y escribe los puntos: el chequeo no rompe el camino normal |
+| `TestTheRunWithoutAKnownWidthDoesNotCheck` | `Options.Dims` en 0 → el chequeo se saltea: el que no dice qué medida espera, no rompe |
 
 ---
 
