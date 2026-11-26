@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,9 +44,10 @@ func (f *fakeEmbedder) EmbedPassages(_ context.Context, texts []string) ([][]flo
 }
 
 type fakeStore struct {
-	points  map[string]runtime.Point
-	deletes int
-	upserts int
+	points     map[string]runtime.Point
+	deletes    int
+	upserts    int
+	setPayload int
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{points: map[string]runtime.Point{}} }
@@ -74,6 +76,19 @@ func (f *fakeStore) DeleteByPayload(_ context.Context, _, field, value string) e
 			delete(f.points, id)
 		}
 	}
+	return nil
+}
+
+// SetPayload replaces the whole payload of the point, like the overwrite of
+// Qdrant: a key that is not in the new payload disappears from the point.
+func (f *fakeStore) SetPayload(_ context.Context, _ string, id string, payload map[string]any) error {
+	p, ok := f.points[id]
+	if !ok {
+		return fmt.Errorf("no such point: %s", id)
+	}
+	p.Payload = payload
+	f.points[id] = p
+	f.setPayload++
 	return nil
 }
 

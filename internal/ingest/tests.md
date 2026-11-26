@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **60 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **73 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -11,13 +11,14 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 
 | | antes | después |
 |---|---|---|
-| tests | 8 | **60** |
+| tests | 8 | **73** |
 | cobertura | 78.4% | **100.0%** |
-| `ingest_test.go` | 273 líneas | 273 líneas (sin tocar) |
-| `ingest_pipeline_test.go` | — | 1002 líneas (nuevo) |
+| `ingest_test.go` | 273 líneas | 288 líneas (doble con `SetPayload`) |
+| `ingest_pipeline_test.go` | — | 1014 líneas (nuevo) |
 | `ingest_prune_test.go` | — | 420 líneas (nuevo) |
-| `ingest_regresion_test.go` | — | 301 líneas (nuevo, 2026-11-19) |
+| `ingest_regresion_test.go` | — | 214 líneas (nuevo, 2026-11-19) |
 | `ingest_partial_test.go` | — | 124 líneas (nuevo, 2026-11-19) |
+| `ingest_payload_test.go` | — | 406 líneas (nuevo, 2026-11-26) |
 
 ---
 
@@ -188,8 +189,6 @@ afirman el comportamiento correcto.
 
 | test | qué fija |
 |---|---|
-| `TestReusedChunksKeepTheOldPayload` | **BUG-13 (MEDIUM)**: un chunk reusado no se re-escribe, así que su payload conserva los `tags` y el `file_hash` viejos. Un cambio de frontmatter no llega al índice. |
-| `TestReusedChunksKeepTheOldChunkIndex` | **BUG-13 (MEDIUM)**: el `chunk_index` del payload de un chunk reusado queda desfasado al insertar una sección antes. |
 | `TestEmptyFileReportsTheManifestPutError` | **BUG-14 (MEDIUM, arreglado)**: la ruta de archivo vacío **propaga** el error del `manifest.Put` (`_ =` → `if err := ...; err != nil`): `Stats.Errors` lista `a.md` y el manifiesto sigue con los chunks que ya no existen (el `Put` falló). |
 | `TestEmptiedFileIsReportedAsUpdated` | **BUG-15 (LOW, arreglado)**: vaciar un archivo se reporta como `updated` (`Updated: 1, Skipped: 0`), no como "sin cambios", aunque sus puntos se acabaron de borrar. |
 | `TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` | **BUG-16 (MEDIUM, arreglado)**: un archivo cuyo contenido cambió pero conserva el `mtime` y el tamaño (`rsync -a`, `cp -p`, resolución de un segundo) **se reindexa**: el índice deja de llevar el texto viejo. |
@@ -223,6 +222,26 @@ lista incompleta, y el prune no puede borrar del índice lo que solo faltó en l
 |---|---|
 | `TestPruneIsSkippedWhenTheWalkWasPartial` | **HIGH de `vault` (arreglado)**: con un `vault.WalkResult` que tiene `Skipped` (el recorrido no pudo leer un subdirectorio), el prune **no corre**: el archivo que quedó fuera de la lista conserva sus puntos y su entrada del manifiesto; `stats.Removed == 0`. Sin el arreglo, `removed=1` y el archivo desaparecía del índice aunque siguiera en disco. |
 | `TestPruneStillRunsWhenTheWalkWasComplete` | el prune completo **no se perdió**: con un `WalkResult` sin `Skipped`, `RunWalk` sí borra del índice el archivo que ya no está en disco. |
+
+## 2 quínto. El payload del chunk reusado (`ingest_payload_test.go`)
+
+Estos tests cubren el **BUG-13 (MEDIUM)**, que ya está **arreglado**: el payload de un chunk
+reusado se reescribe entero. Los dos tests que documentaban el bug (`TestReusedChunksKeepTheOldPayload`
+y `TestReusedChunksKeepTheOldChunkIndex`) se **invirtieron** y se movieron acá.
+
+| test | qué fija |
+|---|---|
+| `TestReusedChunksGetTheNewPayload` | **BUG-13 (MEDIUM, arreglado)**: sólo cambia el frontmatter → los chunks se reusan (`Embed: 0`) y el payload queda al día: los tags nuevos y el `file_hash` del manifiesto. |
+| `TestReusedChunksGetTheNewChunkIndex` | **BUG-13 (MEDIUM, arreglado)**: al insertar una sección al principio, los `chunk_index` se renumeran: el máximo es el nuevo, no el viejo. |
+| `TestARemovedTagDisappearsFromTheIndex` | El payload se **sobrescribe**: un tag que sale del frontmatter desaparece del punto (si fuera una mezcla, seguiría ahí). |
+| `TestTheFrontmatterDatesReachThePayload` | `created` y `updated` del frontmatter viajan en el payload: antes se tiraban. |
+| `TestAnUnquotedDateStillReachesThePayload` | Una fecha YAML sin comillas también llega: el valor es el que `internal/parse` dejó en `doc.Meta`. |
+| `TestADocumentWithoutDatesHasNoDateFields` | Un documento sin fechas no inventa los campos: no aparecen `created` ni `updated`. |
+| `TestAFailedPayloadRewriteRollsBackTheNewPoints` | Si la reescritura del payload falla, los puntos nuevos se revierten (nadie los conoce en el manifiesto) y el error queda por archivo. |
+| `TestARollbackFailureIsReportedWithThePayloadError` | Si el rollback **también** falla, el error nombra las dos cosas (`"... (rollback: ...)"`). |
+| `TestThePayloadRewriteHappensAfterTheUpsert` | El **orden**: el upsert va antes de la reescritura del payload. |
+| `TestTheDryRunDoesNotRewriteThePayload` | El `--dry-run` no escribe nada: ni el upsert ni el payload. |
+| `TestTheReusedChunkKeepsItsVector` | La reescritura del payload **no toca el vector**: el chunk reusado conserva el suyo. |
 
 ---
 
@@ -311,3 +330,19 @@ Ataque al pipeline con el corpus roto del encargo.
 | `TestAPartialWalkDoesNotDeleteThePointsOfTheFilesItDidNotSee` | con `Partial: true` el prune no borra los archivos que la lista no vio |
 
 Cobertura del paquete: **100,0 %** (mismo piso que antes de la tanda).
+
+---
+
+## El payload del chunk reusado (2026-11-26)
+
+`ingest_payload_test.go` (406 líneas, 11 tests) cubre el **BUG-13**, que ya está **arreglado**.
+Los dos tests que documentaban el bug se **invirtieron** y se movieron de
+`ingest_regresion_test.go` a ese archivo:
+
+| Test antes | Test ahora |
+|---|---|
+| `TestReusedChunksKeepTheOldPayload` | `TestReusedChunksGetTheNewPayload` |
+| `TestReusedChunksKeepTheOldChunkIndex` | `TestReusedChunksGetTheNewChunkIndex` |
+
+Cobertura del paquete: **100,0 %** (el piso se mantiene: la rama de rollback que acompaña a la
+reescritura del payload está cubierta por `TestARollbackFailureIsReportedWithThePayloadError`).

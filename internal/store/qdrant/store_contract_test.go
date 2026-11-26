@@ -461,6 +461,127 @@ func TestDeleteByIDsEmptyIsNoop(t *testing.T) {
 	}
 }
 
+// TestSetPayloadOverwritesThePayload covers the write that the indexer uses
+// to refresh the metadata of a reused chunk: the payload is replaced whole,
+// so a key that is not in the new payload disappears from the point.
+func TestSetPayloadOverwritesThePayload(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_test", 512, true)
+	id := "11111111-1111-1111-1111-111111111111"
+	if err := s.Upsert(ctx, "argos_test", []Point{{
+		ID:     id,
+		Vector: []float32{0.1, 0.2},
+		Payload: map[string]any{
+			"path":  "a.md",
+			"tags":  []string{"viejo"},
+			"mtime": int64(100),
+		},
+	}}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	if err := s.SetPayload(ctx, "argos_test", id, map[string]any{
+		"path":  "a.md",
+		"tags":  []string{"nuevo"},
+		"mtime": int64(200),
+	}); err != nil {
+		t.Fatalf("SetPayload: %v", err)
+	}
+
+	c := mustCollection(t, f, "argos_test")
+	p := c.points[id]
+	if p == nil {
+		t.Fatal("the point is gone")
+	}
+	if got := p.GetPayload()["tags"].GetListValue().GetValues()[0].GetStringValue(); got != "nuevo" {
+		t.Errorf("payload tags = %q, want nuevo", got)
+	}
+	if got := p.GetPayload()["mtime"].GetIntegerValue(); got != 200 {
+		t.Errorf("payload mtime = %d, want 200", got)
+	}
+	// El overwrite borra lo que no está en el payload nuevo.
+	if _, ok := p.GetPayload()["viejo"]; ok {
+		t.Error("the old key survived the overwrite")
+	}
+	// El vector no se toca: el chunk reusado conserva el suyo.
+	if p.GetVectors().GetVectors().GetVectors()["dense"] == nil {
+		t.Error("the dense vector is gone after the payload rewrite")
+	}
+	if len(f.payloadReqs) != 1 {
+		t.Fatalf("got %d payload requests, want 1", len(f.payloadReqs))
+	}
+	req := f.payloadReqs[0]
+	if got := req.GetCollectionName(); got != "argos_test" {
+		t.Errorf("collection = %q, want argos_test", got)
+	}
+	ids := req.GetPointsSelector().GetPoints().GetIds()
+	if len(ids) != 1 || ids[0].GetUuid() != id {
+		t.Errorf("the request does not select the point: %v", ids)
+	}
+}
+
+// TestSetPayloadWithAnEmptyIDIsNoop covers the guard: sin id no hay punto
+// que reescribir, así que no se manda nada.
+func TestSetPayloadWithAnEmptyIDIsNoop(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_test", 512, true)
+
+	if err := s.SetPayload(ctx, "argos_test", "", map[string]any{"path": "a.md"}); err != nil {
+		t.Fatalf("SetPayload: %v", err)
+	}
+	if len(f.payloadReqs) != 0 {
+		t.Errorf("got %d payload requests, want 0", len(f.payloadReqs))
+	}
+}
+
+// TestSetPayloadPropagatesTheServerError covers the error path: un fallo del
+// servidor tiene que llegar al caller.
+func TestSetPayloadPropagatesTheServerError(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_test", 512, true)
+	f.payloadErr = status.Error(codes.Internal, "boom")
+
+	err := s.SetPayload(ctx, "argos_test", "11111111-1111-1111-1111-111111111111", map[string]any{"path": "a.md"})
+	if err == nil {
+		t.Fatal("SetPayload swallowed the server error")
+	}
+	if !strings.Contains(err.Error(), "boom") {
+		t.Errorf("the error does not mention the cause: %v", err)
+	}
+}
+
+// TestSetPayloadReturnsErrorOnUnsupportedPayloadType covers the payload that
+// Qdrant cannot encode: el store tiene que devolver un error, no panicar.
+func TestSetPayloadReturnsErrorOnUnsupportedPayloadType(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_test", 512, true)
+
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("SetPayload panicked instead of returning an error: %v", r)
+			}
+		}()
+		err = s.SetPayload(ctx, "argos_test", "11111111-1111-1111-1111-111111111111",
+			map[string]any{"when": struct{ Y int }{2026}})
+	}()
+
+	if err == nil {
+		t.Fatal("SetPayload accepted a payload type Qdrant cannot encode, want an error")
+	}
+	if !strings.Contains(err.Error(), "payload") {
+		t.Errorf("error does not say what failed: %v", err)
+	}
+	if len(f.payloadReqs) != 0 {
+		t.Errorf("a request was sent despite the bad payload: %d", len(f.payloadReqs))
+	}
+}
+
 // TestDeleteByIDsChunksLargeLists covers the gRPC message limit: the ids
 // are sent in batches of 256, so a long list must produce several
 // requests instead of one oversized message.

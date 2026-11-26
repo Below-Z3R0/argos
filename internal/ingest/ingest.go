@@ -37,6 +37,7 @@ type Store interface {
 	UpsertWithWait(ctx context.Context, collection string, points []runtime.Point, wait bool) error
 	DeleteByIDs(ctx context.Context, collection string, ids []string) error
 	DeleteByPayload(ctx context.Context, collection, field, value string) error
+	SetPayload(ctx context.Context, collection string, id string, payload map[string]any) error
 }
 
 // Options configures one run.
@@ -248,9 +249,11 @@ func indexFile(
 	// model means the stored vector belongs to the old model (BUG-6).
 	sameModel := prev.Model == opts.Model
 	var toEmbed []chunk.Chunk
+	var reusedChunks []chunk.Chunk
 	for _, c := range chunksList {
 		if previous[c.ID] && !opts.Full && sameModel {
 			reused++
+			reusedChunks = append(reusedChunks, c)
 			continue
 		}
 		toEmbed = append(toEmbed, c)
@@ -278,19 +281,7 @@ func indexFile(
 				Vector:        vecs[i],
 				SparseIndices: sv.Indices,
 				SparseValues:  sv.Values,
-				Payload: map[string]any{
-					"path":         file.Rel,
-					"dirs":         parentDirs(file.Rel),
-					"heading":      c.Heading,
-					"chunk_index":  c.Index,
-					"content_hash": c.Hash,
-					"file_hash":    hash,
-					"mtime":        file.MTime,
-					"tokens":       c.Tokens,
-					"text":         c.Text,
-					"tags":         doc.Tags,
-					"lang":         doc.Lang,
-				},
+				Payload:       payloadFor(file, doc, c, hash),
 			}
 		}
 		if err := upsertBatches(ctx, store, opts.Collection, points, opts.BatchSize); err != nil {
@@ -304,6 +295,23 @@ func indexFile(
 			return "", 0, 0, 0, err
 		}
 		embedded = len(toEmbed)
+	}
+
+	// A reused chunk keeps its vector but not its metadata: the tags, the
+	// mtime and the file hash of the file can change without the text of the
+	// chunk changing, and the chunk index moves when a section is inserted
+	// before it. The payload is rewritten whole, so a tag that was removed
+	// from the frontmatter disappears from the index too (BUG-13).
+	for _, c := range reusedChunks {
+		if err := store.SetPayload(ctx, opts.Collection, c.ID, payloadFor(file, doc, c, hash)); err != nil {
+			// The upsert already wrote the new points and no manifest entry
+			// knows their ids: the prune can never delete them, so the
+			// content of the file would outlive it (BUG-8). Roll them back.
+			if rbErr := rollbackUntracked(ctx, store, opts.Collection, written, prev); rbErr != nil {
+				return "", 0, 0, 0, fmt.Errorf("%w (rollback: %v)", err, rbErr)
+			}
+			return "", 0, 0, 0, err
+		}
 	}
 
 	// Delete stale points only after the new ones are in. If the delete came
@@ -389,6 +397,37 @@ func upsertBatches(ctx context.Context, store Store, collection string, points [
 		}
 	}
 	return nil
+}
+
+// payloadFor builds the payload of a chunk: the data of the chunk itself
+// plus the data of the file it belongs to.
+//
+// It is the same payload for a chunk that is embedded and for one that is
+// reused: the reused one keeps its vector but gets the current metadata
+// (BUG-13).
+func payloadFor(file vault.File, doc parse.Document, c chunk.Chunk, hash string) map[string]any {
+	p := map[string]any{
+		"path":         file.Rel,
+		"dirs":         parentDirs(file.Rel),
+		"heading":      c.Heading,
+		"chunk_index":  c.Index,
+		"content_hash": c.Hash,
+		"file_hash":    hash,
+		"mtime":        file.MTime,
+		"tokens":       c.Tokens,
+		"text":         c.Text,
+		"tags":         doc.Tags,
+		"lang":         doc.Lang,
+	}
+	// The frontmatter dates travel with the document: they were parsed and
+	// thrown away until now.
+	if v := doc.Meta["created"]; v != "" {
+		p["created"] = v
+	}
+	if v := doc.Meta["updated"]; v != "" {
+		p["updated"] = v
+	}
+	return p
 }
 
 // parentDirs lists every ancestor folder of a relative path. Storing them in

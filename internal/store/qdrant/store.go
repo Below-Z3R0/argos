@@ -258,6 +258,35 @@ func (s *Store) UpsertWithWait(ctx context.Context, collection string, points []
 	return nil
 }
 
+// SetPayload rewrites the payload of a point without touching its vector.
+//
+// The write is an overwrite, not a merge: a field that disappeared from the
+// payload (a tag that was removed from the frontmatter) has to disappear
+// from the point too, or the index keeps answering with the old metadata.
+// The payload sent has to be the complete one: an overwrite replaces
+// everything the point carried.
+func (s *Store) SetPayload(ctx context.Context, collection string, id string, payload map[string]any) error {
+	if id == "" {
+		return nil
+	}
+	// TryValueMap, not NewValueMap: the latter panics when the payload
+	// holds a type Qdrant cannot encode.
+	values, err := qdrant.TryValueMap(payload)
+	if err != nil {
+		return fmt.Errorf("qdrant: set payload in %s: %w", collection, err)
+	}
+	_, err = s.client.OverwritePayload(ctx, &qdrant.SetPayloadPoints{
+		CollectionName: collection,
+		Wait:           ptr(true),
+		Payload:        values,
+		PointsSelector: qdrant.NewPointsSelectorIDs([]*qdrant.PointId{qdrant.NewID(id)}),
+	})
+	if err != nil {
+		return fmt.Errorf("qdrant: set payload in %s: %w", collection, err)
+	}
+	return nil
+}
+
 // Search returns the closest points to a vector.
 func (s *Store) Search(ctx context.Context, collection string, vector []float32, limit int, filter map[string]string) ([]Hit, error) {
 	req := &qdrant.QueryPoints{
