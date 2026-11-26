@@ -1,6 +1,6 @@
 # Tests — cmd/argosctl
 
-> 11 archivos de test, 3.731 líneas. Cobertura: **69,1 %** de las sentencias
+> 12 archivos de test, 3.817 líneas. Cobertura: **69,3 %** de las sentencias
 > (`go test ./cmd/argosctl/ -cover -count=1`). Sin red, sin Qdrant y sin ONNX:
 > los dobles son el `HOME` temporal, un puerto cerrado, un daemon falso de
 > `httptest` y scripts falsos.
@@ -162,6 +162,9 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestConfigListIsYAMLThatParses` | la salida de `config list` | config del home temporal | parsea como YAML y tiene `paths` |
 | `TestConfigSetWithAValueThatHasNewlines` | un valor con saltos de línea | `config set qdrant.snapshots_path` | el valor sobrevive el viaje |
 | `TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip` | las 26 claves documentadas | `config set` + `config get` | cada valor se escribe y se lee igual |
+| `TestValidateDimsChecksTheEffectiveValueAgainstTheCatalogue` | las dims contra la entrada del catálogo | seis casos: sin dims, más que el modelo, truncado con y sin MRL, las del modelo y un reranker | error de uso o ninguna |
+| `TestDBCreateRefusesDimsTheModelCannotProduce` | `db create` con dims imposibles | `index.dims: 2048` sobre un modelo de 1024 | error con las dos cifras y la base no queda en disco |
+| `TestDBCreateRefusesToTruncateAModelWithoutMRL` | `db create` truncando un modelo que no es MRL | `index.dims: 512` sobre `e5-base` (768) | error que lo dice y la base no queda en disco |
 
 ## Qué NO está cubierto
 

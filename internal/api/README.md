@@ -11,7 +11,7 @@ red. Todo lo que el módulo es, está en ese archivo, más un middleware de `rec
 rodea el `ServeMux` (ver BUG-001) y tres helpers — `requireMethod`, `decodeJSON` y
 `statusForLoad`.
 
-Cobertura: **100.0 %** de las sentencias del paquete (34 tests). Ver `tests.md`.
+Cobertura: **100.0 %** de las sentencias del paquete (36 tests). Ver `tests.md`.
 
 El módulo no implementa el motor: define la interfaz `Engine` (`server.go:20-29`) con las
 ocho operaciones que la capa HTTP necesita, y la implementación real vive en
@@ -133,7 +133,8 @@ tabla de errores de abajo **no aplica acá**; `/v1/models/*` tiene su propio map
 
 - **Entrada:** nada: un GET sin body. El módulo no lee ningún parámetro.
 - **Salida:** `service.Status` en JSON con 200 **siempre**: `collection`, `model`,
-  `embedders_loaded[]`, `rerankers_loaded[]`, `provider`, `models[]`, `ready`.
+  `embedders_loaded[]`, `rerankers_loaded[]`, `provider`, `models[]`, `ready`,
+  `degraded` y, cuando hay degradación, `degraded_reason`.
 - **Errores:** **405** si el método no es GET; ningún otro. `Status` es una struct, no
   `(v, error)`: si el motor está caído el status sale igual, con lo que haya podido leer, y el
   readiness viaja en el cuerpo (`ready`).
@@ -145,8 +146,17 @@ haya podido leer.
 
 **El status es siempre 200**, incluso con el store caído: el readiness viaja en el
 cuerpo (`ready`). Para "¿puedo consultar?" usar **`/readyz`**, que sí contesta 503.
+
+**`degraded` dice si el motor sirve para buscar.** `ready` sigue significando «Qdrant
+responde»; `degraded` significa «Qdrant responde pero no hay embedder cargado», así que
+`/v1/search` no tiene con qué trabajar (si el embedder se carga bajo demanda, la
+búsqueda tarda lo que tarda la carga; si no se puede cargar, da 503). El motivo viaja en
+`degraded_reason` ("embedder no cargado") y **solo aparece cuando hay degradación**:
+sin ella, el campo no está en el JSON.
+
 Cambiar `/v1/status` a 503 rompería `argosctl status` y el tool MCP: es un
-**PROPUESTO** en `bugs.md` (BUG-004), no aplicado.
+**PROPUESTO** en `bugs.md` (BUG-004), no aplicado. Lo que sí se aplicó es el
+`degraded` del cuerpo.
 
 ### `GET /metrics`
 

@@ -45,7 +45,7 @@ subconjunto del modelo que el pipeline necesita y `Store` el subconjunto de Qdra
 pipeline necesita. Los adapters que los implementan en producción viven **afuera** de este
 paquete: el embedder real es `internal/embed` y el store real es `internal/store/qdrant`.
 
-- Cobertura: 100.0 % de las sentencias del paquete (73 tests). Ver `tests.md`.
+- Cobertura: 100.0 % de las sentencias del paquete (76 tests). Ver `tests.md`.
 - Errores conocidos: ver `bugs.md`. BUG-9 y BUG-13 están **arreglados**: el lote del upsert sale
   de `index.upsert_batch` (`cmd/argosctl` + `internal/config`) y el payload del chunk reusado se
   reescribe entero (`internal/store/qdrant`). BUG-8, BUG-10, BUG-11, BUG-12, BUG-14, BUG-15 y
@@ -321,6 +321,7 @@ type Options struct {
     LayoutURL    string
     LayoutMode   string
     Progress     func(Event)
+    Dims         int
     Partial      bool
 }
 ```
@@ -329,6 +330,11 @@ type Options struct {
 - **Salida:** un `Stats` con `Scanned`, `Skipped`, `Added`, `Updated`, `Removed`, `Chunks`,
   `Embed`, `Reused` y una lista `Errors` con `rel: error`.
 - **Errores:** los que cortan la corrida se devuelven; los de archivo van a `Stats.Errors`.
+
+`Options.Dims` es **la medida de la colección** en la que se escribe: la que dice la metadata
+de la base. El pipeline la contrasta con la del embedder **antes de tocar el store** y corta la
+corrida si no coinciden (`ingest.go:99-104`). El detalle está en «Las dims se validan contra
+la base», más abajo.
 
 `Event` (`ingest.go:60-69`) se emite por archivo con `Rel`, `Action`
 (`added`/`updated`/`skipped`), `Chunks`, `Embed`, `Reused`, `Current`, `Total`.
@@ -460,7 +466,7 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `ingest.go` | 549 | El pipeline completo: recorre la lista, decide el skip, parsea, trocea, embebe, escribe, reescribe el payload de los chunks reusados, borra los chunks stale, deja el estado en el manifiesto y hace el prune | `Embedder`, `Store`, `Options`, `Event`, `Stats`, `Run` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/parse/layout`, `internal/runtime`, `internal/sparse`, `internal/vault` |
+| `ingest.go` | 559 | El pipeline completo: recorre la lista, decide el skip, parsea, trocea, embebe, escribe, reescribe el payload de los chunks reusados, compara las dims del modelo con las de la base, borra los chunks stale, deja el estado en el manifiesto y hace el prune | `Embedder`, `Store`, `Options`, `Event`, `Stats`, `Run` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/parse/layout`, `internal/runtime`, `internal/sparse`, `internal/vault` |
 | `walk.go` | 35 | El wrapper que indexa el resultado de un recorrido del vault y fuerza `Options.Partial` si el recorrido fue incompleto | `RunWalk` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/vault` |
 
 ### Bloques de `ingest.go`
@@ -480,6 +486,18 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 | `overLimitError`, `nameChunk` | El contrato con un embedder que rechaza un pasaje, y el mensaje que le pone el chunk encima |
 
 ## Decisiones
+
+### Las dims se validan contra la base
+
+- **Por qué:** la colección de Qdrant tiene la medida con la que se creó y no se cambia. Una
+  base con `dims: 512` no puede recibir vectores de 1024: hoy el desajuste se descubre con un
+  error de Qdrant que habla de la colección y no del modelo, o —peor— con búsquedas que no
+  devuelven nada. El corte tiene que estar en el pipeline, con las dos cifras a la vista.
+- **Alternativa descartada:** que lo descubriera el store. Se descartó porque el error llega
+  tarde, después de embeber, y nombra al síntoma (la colección) en vez de la causa (el modelo
+  no produce la medida que la base espera).
+- **Costo:** el llamador tiene que saber la medida de la base y pasarla en `Options.Dims`. Con
+  `Dims` en 0 el chequeo se saltea: el que no sabe, no rompe.
 
 ### El skip lo decide el hash del contenido, no el mtime
 

@@ -27,7 +27,7 @@
 | BUG-11 | LOW | `engine.go:689` vs `engine.go:490` | Un id de modelo inexistente da 503 desde `embedderFor` y 400 desde `LoadModel`, para la misma condición. |
 | BUG-12 | LOW | `engine.go:461`, `engine.go:485` | `ctx` no se usa en `Load` ni en `LoadModel`: una request cancelada no puede abortar una carga de 14,7 s. |
 | BUG-13 | LOW | `engine.go:416-421` | `Status.embedders_loaded` usa claves `embed:model/dims` y `Status.rerankers_loaded` usa ids pelados: dos formatos en la misma respuesta. |
-| BUG-14 | LOW | `engine.go:456` | `Status.ready` solo mira Qdrant: un daemon "ready" sin embedder responde el primer search en 14,7 s. |
+| BUG-14 | LOW | `engine.go:456` | `Status.ready` solo mira Qdrant: un daemon "ready" sin embedder responde el primer search en 14,7 s. **Parcialmente arreglado**: `Status` gana `degraded` + `degraded_reason` (el `ready` no cambia) |
 | BUG-15 | LOW | `engine.go:840` | El guard de RAM es *fail-open* solo cuando **no se pudo medir** (`available = -1`): se carga igual y sin avisar. Con `available = 0` (agotada) **sí bloquea** |
 | BUG-16 | LOW | `engine.go:126`, `engine.go:153` | `ramAvailable` no es configurable desde afuera del paquete: no hay env var ni campo de config para ajustarlo en producción. |
 | BUG-17 | LOW | `engine.go:827-842` | `str()`/`num()` silencian los tipos de payload inesperados: un `path` ausente o de tipo raro produce un hit con `path` vacío. |
@@ -412,8 +412,21 @@ Un readiness check que no mira el estado del motor da un falso verde.
 **Por qué importa.** Es la diferencia entre "el daemon está sano" y "el daemon puede responder
 una query ahora".
 
-**Arreglo posible.** `ready = store.Health == nil && len(e.embedders) > 0`, o un campo aparte
-(`models_ready`).
+**Arreglo aplicado (2026-11-26, `mod/dims-status`).** El arreglo posibles eran dos: cambiar
+`ready` (`ready = store.Health == nil && len(e.embedders) > 0`) o agregar un campo aparte.
+Se eligió **el campo aparte**: `Status` gana `degraded` (`json:"degraded"`) y
+`degraded_reason` (`json:"degraded_reason,omitempty"`), y `degraded` es
+`ready && len(embedders) == 0`.
+
+`ready` **no** cambia de significado: sigue siendo «Qdrant responde». La razón es del
+usuario: `/v1/status` es la ruta que leen `argosctl status` y el tool MCP, y cambiarle el
+**código HTTP** los rompe (ver `internal/api/bugs.md`, BUG-004). El campo nuevo deja el
+código HTTP intacto y le da al cliente la información que le faltaba.
+
+Lo que queda de este bug: el `degraded` es de **todo** embedder, no del que el pedido
+pide. Un daemon con el embedder de otra base cargado y no el del default reporta
+`degraded: false` y aun así el primer search de esa base paga la carga. El campo dice
+"no hay **ningún** embedder", no "falta el que necesito".
 
 ---
 

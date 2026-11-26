@@ -69,6 +69,8 @@ func cmdIndex(args []string) error {
 		return nil
 	}
 	manifestPath := ""
+	// Los dims de la base: el pipeline los valida contra los del modelo.
+	baseDims := 0
 	if *dbName != "" {
 		mgr := dbpkg.New(filepath.Join(cfg.Paths.Home, "dbs"))
 		meta, err := mgr.Get(*dbName)
@@ -80,6 +82,7 @@ func cmdIndex(args []string) error {
 		cfg.Index.Dims = meta.Dims
 		cfg.Index.Quantization = meta.Quantization
 		cfg.Defaults.Embedding = meta.Model
+		baseDims = meta.Dims
 		manifestPath = mgr.ManifestPath(meta.Name)
 	}
 	opts := vault.Options{
@@ -191,11 +194,11 @@ func cmdIndex(args []string) error {
 	if *dry {
 		return nil
 	}
-	return runIndex(cfg, walked, chunkCfg, *full, manifestPath, partial)
+	return runIndex(cfg, walked, chunkCfg, *full, manifestPath, partial, baseDims)
 }
 
 // runIndex wires the real pipeline: model, Qdrant, manifest and ingest.
-func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunking, full bool, manifestPath string, partial bool) error {
+func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunking, full bool, manifestPath string, partial bool, baseDims int) error {
 	cat, err := registry.LoadEffective()
 	if err != nil {
 		return err
@@ -275,6 +278,9 @@ func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunki
 			Model:        m.ID,
 			Quantization: cfg.Index.Quantization,
 			Full:         full,
+			// La medida de la base: el pipeline la contrasta con la del
+			// modelo antes de escribir un solo punto.
+			Dims: baseDims,
 			// A partial list is not the corpus: the prune would delete
 			// everything it does not contain (BUG-12).
 			Partial:    partial,
