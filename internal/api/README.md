@@ -133,8 +133,8 @@ tabla de errores de abajo **no aplica acá**; `/v1/models/*` tiene su propio map
 
 - **Entrada:** nada: un GET sin body. El módulo no lee ningún parámetro.
 - **Salida:** `service.Status` en JSON con 200 **siempre**: `collection`, `model`,
-  `embedders_loaded[]`, `rerankers_loaded[]`, `provider`, `models[]`, `ready`,
-  `degraded` y, cuando hay degradación, `degraded_reason`.
+  `embedders_loaded[]`, `rerankers_loaded[]`, `provider`, `models[]`, `ready`, `warnings[]` y — con el
+  store sano y ningún embedder cargado — `degraded` + `degraded_reason`.
 - **Errores:** **405** si el método no es GET; ningún otro. `Status` es una struct, no
   `(v, error)`: si el motor está caído el status sale igual, con lo que haya podido leer, y el
   readiness viaja en el cuerpo (`ready`).

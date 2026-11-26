@@ -148,7 +148,8 @@ func (e *TooLongError) OverLimitIndex() int
 - `ORTOptions` lleva el path del modelo, el del tokenizer, la biblioteca del
   runtime, el nombre, las dimensiones, `MaxTokens`, el modo de pooling, la
   instrucción de query, los prefijos (`registry.Prefixes`), los hilos, el
-  `BatchSize`, el dispositivo y el índice de GPU.
+  `BatchSize`, el dispositivo, el índice de GPU y `CPUArena` (el arena de CPU de ONNX: apagado por
+  defecto, porque nunca devuelve memoria al sistema y `unload` no baja el RSS).
 - `NewORT` puede fallar por: tokenizer ilegible, modelo ilegible, modelo sin
   salida `last_hidden_state`, dimensión pedida mayor que la del modelo, o
   runtime que no se puede inicializar.

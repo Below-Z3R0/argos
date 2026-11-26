@@ -458,3 +458,13 @@ No son filas de código de producción, pero son parte del paquete:
 - **Alternativa descartada:** `Home() (string, error)`.
 - **Costo:** los callers tienen que chequear la string vacía. `FilePath()` sí devuelve error, y es
   el punto donde el problema se vuelve irrecuperable.
+
+### `resources.cpu_arena`
+
+`false` por defecto. El arena de CPU de ONNX Runtime **no devuelve memoria al sistema**: una vez que
+crece, el RSS queda alto aunque se descargue el modelo. Apagarlo hace que el RSS siga el uso real y que
+`unload` devuelva la memoria; se paga un `malloc`/`free` por tensor en cada corrida, marginal frente al
+costo del forward pass en un uso interactivo con `batch: 1`.
+
+Se aplica **en caliente**: `wiring` resuelve el valor al crear cada sesión (relee este archivo y, si
+está roto, conserva el último valor bueno), así que cambiarlo no requiere reiniciar `argosd`.

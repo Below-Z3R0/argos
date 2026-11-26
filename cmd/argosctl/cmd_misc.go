@@ -137,6 +137,15 @@ func cmdService(args []string) error {
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("argosd: %s: %s", resp.Status, strings.TrimSpace(string(raw)))
 		}
+		// Warnings go to stderr: stdout stays the JSON of the status.
+		var st struct {
+			Warnings []string `json:"warnings"`
+		}
+		if json.Unmarshal(raw, &st) == nil {
+			for _, w := range st.Warnings {
+				fmt.Fprintln(os.Stderr, "aviso:", w)
+			}
+		}
 		var pretty any
 		if json.Unmarshal(raw, &pretty) == nil {
 			out, _ := json.MarshalIndent(pretty, "", "  ")
