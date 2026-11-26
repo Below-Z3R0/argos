@@ -40,6 +40,14 @@ daemon delante, el problema es de despliegue, no de este módulo.
 
 ### La superficie
 
+- **Entrada:** una petición HTTP: método, ruta y body opcional. El módulo no acepta nada más
+  (ni headers, ni query string: el body es el único canal de entrada).
+- **Salida:** según la ruta: JSON (`service.SearchRequest` → `service.SearchResponse`,
+  `service.Status`), texto plano Prometheus en `/metrics`, o las constantes `ready`/`ok` en los
+  health checks. El código de estado va en la línea de estado HTTP, no en el cuerpo.
+- **Errores:** cada ruta responde 4xx/5xx según la tabla de errores; el motor nunca se ve desde
+  el handler: sus errores se traducen con `errors.Is`.
+
 | Ruta | Método | Entrada | Salida |
 |---|---|---|---|
 | `/v1/search` | POST | `service.SearchRequest` (JSON) | `service.SearchResponse` (JSON) |
@@ -59,6 +67,17 @@ con la cabecera `Allow`. No hay excepción: ni HEAD ni POST sobre una ruta de
 lectura.
 
 ### `POST /v1/search`
+
+- **Entrada:** el body JSON: exactamente un valor `service.SearchRequest`. `query` es el único
+  campo obligatorio y no puede venir vacía ni con solo espacios.
+- **Salida:** `service.SearchResponse` en JSON (`query`, `db`, `collection`, `model`, `mode`,
+  elapsed_ms, `hits[]`, `warnings[]`), con 200. Los nombres JSON los define `internal/service`.
+- **Errores:** **405** si el método no es POST; **400** si el body supera 1 MiB, si el JSON está
+  malformado, si trae más de un valor JSON, o si `query` viene vacía; **400** si el motor devuelve
+  `service.ErrInvalidRequest`; **503** si devuelve `service.ErrModelUnavailable`; **502** si
+  devuelve `service.ErrStoreUnavailable`; **504** si el contexto se cancela o vence el timeout de
+  2 min; **500** para cualquier otro error del motor, y también para un pánico del handler
+  (middleware de `recover()`).
 
 Decodifica `service.SearchRequest`. Los campos que existen:
 
@@ -82,6 +101,15 @@ paquete.
 
 ### `POST /v1/models/load` y `/v1/models/unload`
 
+- **Entrada:** el body JSON: un objeto con el campo `model`. Vacío, ausente o con solo espacios
+  significa `"all"`; un id con padding se recorta antes de buscarlo en el catálogo.
+- **Salida:** JSON `{"model": <modelo resuelto>, "loaded": true|false}`, con 200. `loaded` es `true`
+  en `/v1/models/load` y `false` en `/v1/models/unload`.
+- **Errores:** **405** si el método no es POST; **400** si el body supera 64 KiB o el JSON está
+  malformado; en **load**, **400** si el motor devuelve `service.ErrInvalidRequest` (id que no
+  está en el catálogo o que no es embedder ni reranker) y **503** para cualquier otro error de
+  carga; en **unload**, **400** si `UnloadModel` falla. Un pánico del handler da **500**.
+
 `model` decide la ruta del motor:
 
 | `model` | load | unload |
@@ -103,6 +131,13 @@ tabla de errores de abajo **no aplica acá**; `/v1/models/*` tiene su propio map
 
 ### `GET /v1/status`
 
+- **Entrada:** nada: un GET sin body. El módulo no lee ningún parámetro.
+- **Salida:** `service.Status` en JSON con 200 **siempre**: `collection`, `model`,
+  `embedders_loaded[]`, `rerankers_loaded[]`, `provider`, `models[]`, `ready`.
+- **Errores:** **405** si el método no es GET; ningún otro. `Status` es una struct, no
+  `(v, error)`: si el motor está caído el status sale igual, con lo que haya podido leer, y el
+  readiness viaja en el cuerpo (`ready`).
+
 Snapshot de lo que está cargado: `collection`, `model`, `embedders_loaded[]`,
 `rerankers_loaded[]`, `provider`, `models[]`, `ready`. No devuelve error: `service.Status`
 es una struct, no `(v, error)`. Si el motor está caído, el status sale igual — con lo que
@@ -115,10 +150,25 @@ Cambiar `/v1/status` a 503 rompería `argosctl status` y el tool MCP: es un
 
 ### `GET /metrics`
 
+- **Entrada:** nada: un GET sin body.
+- **Salida:** el texto de `engine.Metrics()` crudo, con `Content-Type: text/plain; version=0.0.4`.
+  Formato Prometheus de texto, no JSON.
+- **Errores:** **405** si el método no es GET; ningún otro. No consulta el motor: no puede fallar
+  por su cuenta, y un motor caído se ve en los valores de las métricas, no en el código HTTP.
+
 `engine.Metrics()` crudo, con `Content-Type: text/plain; version=0.0.4`. Formato
 Prometheus de texto. No es JSON.
 
 ### Middleware de `recover()`
+
+- **Entrada:** el `http.Handler` que envuelve: el `ServeMux` con las siete rutas. Cada petición
+  entra por él.
+- **Salida:** la respuesta del handler, o **500** con `error interno del servidor` si el handler
+  entra en pánico. El `writerGuard` envuelto recuerda si la respuesta ya empezó, para no mandar
+  una segunda línea de estado.
+- **Errores:** el middleware convierte el pánico en **500** y loguea método, ruta, valor del pánico
+  y el stack; el valor del pánico nunca se manda al cliente. Sin él, `net/http` recupera por
+  conexión: el proceso sobrevive pero el cliente se queda sin respuesta.
 
 `Handler()` devuelve el `ServeMux` envuelto en `recoverMiddleware` (`server.go:67-80`). Si un
 handler entra en pánico, el módulo responde **500** con `error interno del servidor` y
@@ -134,6 +184,13 @@ sobre una respuesta ya empezada.
 
 ### `GET /readyz` vs `GET /healthz`
 
+- **Entrada:** nada: un GET sin body en las dos.
+- **Salida:** `/readyz` contesta `ready` (200) o `no listo: <motivo>` (503); `/healthz` contesta
+  `ok` (200), constante.
+- **Errores:** **405** si el método no es GET, en las dos. `/readyz` propaga el error de
+  `engine.Ready` como **503** con el mensaje del motor, y su timeout es de 2 s. `/healthz` no
+  puede fallar: no toca el motor.
+
 Son distintos y la diferencia importa:
 
 - **`/healthz`** — constante. Responde `ok` sin tocar el motor. No puede fallar.
@@ -144,6 +201,12 @@ Un orquestador que use `/healthz` como readiness va a marcar el servicio healthy
 Qdrant caído. Para readiness usar `/readyz`.
 
 ### El contrato de errores (NO cambiar sin romper clientes)
+
+- **Entrada:** el `error` que devuelve `Engine` (el motor).
+- **Salida:** el código HTTP que ve el cliente: el mapeo de la tabla de abajo. El cuerpo del error
+  es texto plano (el mensaje del error más un salto de línea), no JSON.
+- **Errores:** esta tabla **es** el contrato de errores. Un error que no encaja en ninguna fila cae
+  en **500** (fallo no clasificado).
 
 Este mapeo es lo que ve `argosctl` y el tool MCP. Si cambia una fila, cambia el
 comportamiento de los clientes.
@@ -174,6 +237,13 @@ Tabla de errores, versión 1:
 ```
 
 ### Los límites
+
+- **Entrada:** el body HTTP y el contexto de la petición: los límites se aplican al primero y los
+  timeouts al segundo.
+- **Salida:** un **400** con `cuerpo demasiado grande: ...` si el body pasa el límite, o un
+  **504** si vence el timeout propio de la ruta.
+- **Errores:** **400** por exceder el límite de bytes (el JSON era válido, era enorme);
+  **504** por el timeout de la ruta; ningún otro: no hay pánico ni lectura infinita.
 
 | Dónde | Límite | Código |
 |---|---|---|
