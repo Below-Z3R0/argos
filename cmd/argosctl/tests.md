@@ -1,8 +1,9 @@
 # Tests — cmd/argosctl
 
-> 8 archivos de test, 2.206 líneas. Cobertura: **44,1 %** de las sentencias
+> 11 archivos de test, 3.731 líneas. Cobertura: **69,1 %** de las sentencias
 > (`go test ./cmd/argosctl/ -cover -count=1`). Sin red, sin Qdrant y sin ONNX:
-> los dobles son el `HOME` temporal, un puerto cerrado y scripts falsos.
+> los dobles son el `HOME` temporal, un puerto cerrado, un daemon falso de
+> `httptest` y scripts falsos.
 
 ```bash
 go test ./cmd/argosctl/ -cover -count=1
@@ -116,17 +117,67 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestDoctorKeepsWorkingWhenTheUserCatalogIsBroken` | catálogo del usuario ilegible | `meta.json` inválido | `doctor` no se cae |
 | `TestConfigSetOnAnUnreadableConfigFileFails` | config no legible | permisos denegados | error |
 | `TestConfigSaveKeepsTheFileValid` | la config guardada sigue siendo YAML válido | `config set` | el archivo se puede leer |
+| `TestConfigSaveKeepsTheFileValid` | la config guardada sigue siendo YAML válido | `config set` | el archivo se puede leer |
+| `TestStdlibFlagErrorsAreNotUsageErrors` | una flag mal escrita no es un error de uso | `init`, `index`, `paths`, `models list`, `eval`, `search` | error de parseo, código de salida 2 (BUG-5) |
+| `TestHelpFlagOnASubcommandIsAnError` | `-h` en un subcomando | `init -h`, `paths -h`, `models show --help` | `flag.ErrHelp`, código de salida 2 (BUG-6) |
+| `TestFlagErrorsDoNotSayHowToUseThemselves` | el mensaje de una flag mal escrita | `index --no-existe` | el mensaje de la biblioteca, sin el nombre del comando (BUG-5) |
+| `TestDBDocsTakesTheLastPositionalAsTheName` | dos nombres en `db docs` | `db docs notas otro` | busca "otro" y no menciona "notas" (BUG-7) |
+| `TestDBStatsTakesTheLastPositionalAsTheName` | dos nombres en `db stats` | `db stats notas otro` | busca "otro" y no menciona "notas" (BUG-7) |
+| `TestDBDocsTreatsAnUnknownFlagAsTheBaseName` | una flag desconocida en `db docs` | `db docs notas --limitt` | busca una base llamada "--limitt" (BUG-7) |
+| `TestDBReindexWithANewModelFlagWithoutAValueKeepsTheOldModel` | `--new-model` sin valor | `db reindex notas --new-model` | reindexa con el modelo viejo, en silencio (BUG-8) |
+| `TestDBCreateWithANameFlagWithoutAValueUsesTheFolderName` | `--name` sin valor | `db create <corpus> --name` | la flag se tira, el nombre sale de la carpeta (BUG-8) |
+| `TestModelsRemoveNeedsTheFlagBeforeTheId` | la flag después del id | `models remove <id> --force` | error de uso (BUG-11) |
+| `TestDBRemoveAcceptsTheFlagAfterTheName` | la flag después del nombre | `db rm notas --force` | la flag se entiende (BUG-11) |
+| `TestSearchSwallowsTheFlagAfterAFlagWithAValue` | `--db --json` | `search q --db --json` | "--json" es el nombre de la base, la salida es la tabla (BUG-9) |
+| `TestSearchJSONPrintsWhateverTheDaemonAnswers` | el daemon responde algo que no es JSON | daemon falso con "esto no es json" | se imprime tal cual, sin error (BUG-10) |
+| `TestNoPanicOnMalformedInvocations` | la matriz de invocaciones raras | 74 invocaciones de las 12 familias | ninguna entra en panic |
+| `TestDBDocsPanicsWhenTheWindowOverflows` | la ventana desborda el int | `db docs notas --offset 1 --limit 9223372036854775807` | panic de "slice bounds out of range" (BUG-2) |
+| `TestDBDocsDoesNotPanicWhenTheWindowIsInRange` | el borde que sí tiene que funcionar | `--offset 1 --limit 9223372036854775806` | la ventana vacía, sin panic |
+| `TestModelsShowPanicsWithAShortPin` | un pin corto en la sección `models:` | `models.yaml` con `sha256: "cafe"` | panic de "slice bounds out of range [:12]" (BUG-3) |
+| `TestModelsShowPanicsWithAShortPinInAnOverride` | un pin corto en la sección `overrides:` | `models.yaml` con `sha256: "cafe"` | panic de "slice bounds out of range [:12]" (BUG-3) |
+| `TestModelsShowWithAWholePinDoesNotPanic` | un pin entero | `models.yaml` con el sha256 completo | el pin se imprime, sin panic |
+| `TestIndexWithABaseNamedAllLoopsOverItself` | una base llamada "all" | binario real con `index --db all --dry-run` | el comando se recorre a sí mismo (BUG-4) |
+| `TestSearchJSONPrintsValidJSONWhenTheDaemonAnswersJSON` | el JSON de `search --json` | daemon falso que responde JSON | la salida parsea con `json.Valid` |
+| `TestSearchTableShowsTheHitsOfTheDaemon` | la tabla de `search` | daemon falso con un hit | score, archivo, encabezado y sección |
+| `TestSearchSendsTheQueryToTheDaemon` | lo que el CLI pide al daemon | `search "mi consulta" --db notas --k 3` | la consulta, la base y el número de pasajes llegan |
+| `TestServiceStatusPrintsTheStatusOfTheDaemon` | `service status` | daemon falso | el estado del daemon, en JSON |
+| `TestServiceLoadAndUnloadAskTheDaemon` | `service load` y `service unload` | daemon falso | las dos rutas y el modelo pedido |
+| `TestServiceStatusFailsWhenTheDaemonIsDown` | el daemon no responde | `service.url` en un puerto cerrado | el error lo dice, sin colgar |
+| `TestEvalMeasuresRecallAndMRR` | `eval` con dos consultas | daemon falso con un hit | recall@8 1/2 y MRR 0.500 |
+| `TestEvalFailsOnAnEmptySet` | `eval` sin consultas | set vacío | error, no división por cero |
+| `TestIndexDryRunListsTheVaultWithoutTouchingTheStore` | `index --dry-run` | vault con dos archivos | el reporte del corpus, sin modelo ni store |
+| `TestIndexDryRunWithAPathFilterListsOnlyThatPath` | `index --dry-run --path` | vault con una subcarpeta | un archivo, no dos |
+| `TestIndexDryRunWithAPathThatMatchesNothingFails` | un filtro que no matchea | `--path` de una carpeta inexistente | error que lo dice |
+| `TestSnapshotFailsWhenTheStoreIsDown` | `snapshot create` y `list` | Qdrant caído | el error del store, sin panic |
+| `TestSnapshotWithAnUnknownActionIsAUsageError` | una acción inventada | `snapshot inventado` | error de uso |
+| `TestModelsInstallOfAnInstalledModelDoesNothing` | `models install` de lo que ya está | modelo instalado | "ya instalado", sin red |
+| `TestModelsUseSetsTheDefault` | `models use` | modelo instalado | el default de la tarea cambia |
+| `TestModelsVerifyReportsTheFilesThatAreMissing` | `models verify` | modelo instalado sin archivos | el archivo que falta, nombrado |
+| `TestModelsRemoveDeletesTheModel` | `models remove --force` | modelo instalado | el modelo sale del store |
+| `TestModelsRemoveRefusesTheDefaultWithoutForce` | el default está protegido | modelo que es el default | error que lo dice |
+| `TestModelsSyncWithoutTargetsIsAUsageError` | `models sync` sin modelo | sin argumentos | error de uso |
+| `TestModelsSyncWithAnUnknownModelIsAnError` | `models sync` de lo que no existe | id inventado | error |
+| `TestDBDocsJSONIsValidJSON` | el JSON de `db docs --json` | base sembrada | la salida parsea con `json.Valid` |
+| `TestDBStatsJSONIsValidJSON` | el JSON de `db stats --json` | base sembrada | la salida parsea con `json.Valid` |
+| `TestConfigListIsYAMLThatParses` | la salida de `config list` | config del home temporal | parsea como YAML y tiene `paths` |
+| `TestConfigSetWithAValueThatHasNewlines` | un valor con saltos de línea | `config set qdrant.snapshots_path` | el valor sobrevive el viaje |
+| `TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip` | las 26 claves documentadas | `config set` + `config get` | cada valor se escribe y se lee igual |
 
 ## Qué NO está cubierto
 
-- **`index`**: no hay test del indexado real. El camino que necesita ONNX, un
-  modelo instalado y Qdrant se ejercita a mano; lo que sí está fijado son los
-  bordes de la lista parcial y el prune, que viven en `internal/ingest`.
-- **`search`**: no hay test del camino local ni del daemon. Requieren un modelo
-  cargado y un Qdrant vivo.
+- **`index`**: no hay test del indexado real (el que escribe en Qdrant). El
+  camino que necesita ONNX, un modelo instalado y Qdrant se ejercita a mano;
+  lo que sí está fijado son el `--dry-run`, los filtros y los bordes de la
+  lista parcial y el prune, que viven en `internal/ingest`.
+- **`search`**: el camino del daemon está cubierto con un daemon falso de
+  `httptest`. El camino local (el que carga el modelo en el proceso) no:
+  requiere un modelo cargado y un Qdrant vivo.
 - **`snapshot`, `service`, `eval`, `completion`** (salvo el `completion` por el
   despacho): dependen de Qdrant o de `argosd` en ejecución.
 - **`doctor`**: se cubren la salida y los bordes del home y de la colección;
   no se prueba la detección de GPU ni la del runtime de ONNX.
-- **`models install`, `models verify`, `models sync`**: no hay test; los tres
-  tocan la red.
+- **`models install`**: está cubierto el caso de "ya instalado" (sin red) y el
+  de "el modelo no existe". La descarga real no: toca la red.
+- **`models sync`**: está cubierto el caso sin modelos y el de un id que no
+  existe. El hash de los archivos, no: `models sync --from-store` sobre un
+  modelo con los archivos en disco.
