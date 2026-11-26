@@ -43,18 +43,20 @@ type fakeQdrant struct {
 	deleteReqs   []*qdrant.DeletePoints
 	queryReqs    []*qdrant.QueryPoints
 	countReqs    []*qdrant.CountPoints
+	payloadReqs  []*qdrant.SetPayloadPoints
 	existsChecks []string
 
 	// Injected failures, consumed by the matching RPC.
-	getErr    error
-	createErr error
-	deleteErr error
-	existsErr error
-	indexErr  error
-	listErr   error
-	upsertErr error
-	queryErr  error
-	countErr  error
+	getErr     error
+	createErr  error
+	deleteErr  error
+	existsErr  error
+	indexErr   error
+	listErr    error
+	upsertErr  error
+	queryErr   error
+	countErr   error
+	payloadErr error
 
 	// queryHits is returned verbatim by Query, in order.
 	queryHits []*qdrant.ScoredPoint
@@ -335,6 +337,30 @@ func (s *fakePoints) CreateFieldIndex(_ context.Context, req *qdrant.CreateField
 			return nil, status.Errorf(codes.AlreadyExists, "Index for field `%s` already exists", req.GetFieldName())
 		}
 		c.indexes[req.GetFieldName()] = req.GetFieldType().String()
+	}
+	return &qdrant.PointsOperationResponse{Result: &qdrant.UpdateResult{Status: qdrant.UpdateStatus_Completed}}, nil
+}
+
+// OverwritePayload replaces the payload of the selected points: the keys that
+// are not in the new payload disappear, which is what an overwrite means.
+func (s *fakePoints) OverwritePayload(_ context.Context, req *qdrant.SetPayloadPoints) (*qdrant.PointsOperationResponse, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.payloadErr != nil {
+		return nil, s.f.payloadErr
+	}
+	s.f.payloadReqs = append(s.f.payloadReqs, req)
+	c := s.f.collections[req.GetCollectionName()]
+	if c == nil {
+		return &qdrant.PointsOperationResponse{Result: &qdrant.UpdateResult{Status: qdrant.UpdateStatus_Completed}}, nil
+	}
+	for _, id := range req.GetPointsSelector().GetPoints().GetIds() {
+		p, ok := c.points[id.GetUuid()]
+		if !ok {
+			continue
+		}
+		p.Payload = req.GetPayload()
+		c.points[id.GetUuid()] = p
 	}
 	return &qdrant.PointsOperationResponse{Result: &qdrant.UpdateResult{Status: qdrant.UpdateStatus_Completed}}, nil
 }

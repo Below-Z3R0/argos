@@ -115,7 +115,7 @@ calcula `internal/db`, no el CLI.
 ### Configuración por clave
 
 `getKey`, `setKey` y `resetKey` trabajan sobre claves con punto
-(`paths.home`, `index.dims`, `chunking.max_tokens`, `resources.batch`,
+(`paths.home`, `index.dims`, `index.upsert_batch`, `chunking.max_tokens`, `resources.batch`,
 `search.hybrid`, `layout.url`…). `setKey` valida el tipo y vuelve a validar la
 config completa; `resetKey` edita el YAML crudo para que **una sola** clave
 vuelva al default del código y no se materialicen los demás.
@@ -182,8 +182,8 @@ inexistente, modelo no instalado, store caído).
 | `cmd_db.go` | 466 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
 | `cmd_models.go` | 345 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
 | `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
-| `cmd_config.go` | 302 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
-| `cmd_index.go` | 376 | La familia `index`: recorrer el vault, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
+| `cmd_config.go` | 313 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
+| `cmd_index.go` | 383 | La familia `index`: recorrer el vault, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_index_probe.go` | 149 | Las sondas del indexado: dims efectivos, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_search.go` | 246 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
 | `cmd_doctor.go` | 45 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
@@ -198,7 +198,7 @@ principal), pero son los que sostienen el CLI.
 |---|---|---|
 | `catalog_test.go` | 352 | `models list`, `models catalog`, `models show` y `doctor`: tabla, filtros, default y descargas interrumpidas |
 | `cli_test.go` | 123 | `paths` y los bordes de `doctor` (home no escribible, colección inexistente) |
-| `config_test.go` | 571 | `getKey`, `setKey` y `resetKey`: cada clave documentada, valores inválidos y defaults |
+| `config_test.go` | 580 | `getKey`, `setKey` y `resetKey`: cada clave documentada (incluido `index.upsert_batch`), valores inválidos y defaults |
 | `db_docs_bug_test.go` | 116 | `db docs` con `--limit`/`--offset` negativos: error de uso en vez de panic (BUG-1) |
 | `db_remove_test.go` | 34 | `db rm` borra una base con `meta.json` ilegible y Qdrant caído (R-1) |
 | `db_test.go` | 535 | `db create`, `list`, `info`, `stats`, `docs`, `reindex` y `rm` |
@@ -212,9 +212,9 @@ declaración y la siguiente.
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `setKey` | 97 | Escribe una clave de config validando el tipo, y deja `index.dims` en `auto` cuando el valor es `auto` |
+| `setKey` | 106 | Escribe una clave de config validando el tipo, y deja `index.dims` en `auto` cuando el valor es `auto` |
 | `cmdConfig` | 63 | Despacha `path`, `list`, `get`, `set` y `reset` de la config |
-| `getKey` | 58 | Lee una clave con punto de la config ya cargada |
+| `getKey` | 60 | Lee una clave con punto de la config ya cargada |
 | `resetKey` | 44 | Borra una clave del YAML crudo para que vuelva el default del código |
 
 ### Bloques de `cmd_db.go`

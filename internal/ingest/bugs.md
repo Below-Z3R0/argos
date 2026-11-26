@@ -301,78 +301,75 @@ Efecto colateral: un upsert fallido cuesta un `DeleteByIDs` extra.
 ## BUG-9 — `resources.batch` no controla el tamaño del lote de upsert
 
 **Severidad:** LOW
-**Estado:** 📝 **PROPUESTO** — commit `7491589` `docs(ingest): BUG-9 queda propuesto, no
-arreglado`. El arreglo exige tocar otro paquete (`cmd/argosctl` + `internal/config`), fuera del
-alcance de este encargo. La opción está escrita abajo.
-**Dónde:** `internal/ingest/ingest.go:89-91` y `cmd/argosctl/main.go:1495-1505`
+**Estado:** ✅ **arreglado** — commit `196cadc` `feat(config): el lote del upsert sale de la
+config`. La clave nueva es `index.upsert_batch`.
+**Dónde:** `internal/config/config.go` (`Index.UpsertBatch`), `cmd/argosctl/cmd_config.go`
+(`getKey`/`setKey`) y `cmd/argosctl/cmd_index.go` (el `BatchSize` de `ingest.Options`)
 
 ### Qué se rompe
 
-Hay **tres** números distintos para "tamaño de lote" y ninguno es el que el usuario cree:
+Había **tres** números distintos para "tamaño de lote" y ninguno era el que el usuario creía:
 
 | número | valor | de dónde sale |
 |---|---|---|
-| `Options.BatchSize` por defecto | **128** | `ingest.go:89-91` (cuando es `<= 0`) |
-| `Options.BatchSize` que manda `argosctl index` | **64** | `cmd/argosctl/main.go:1502`, hardcodeado |
-| `cfg.Resources.Batch` | **1** (default de la config) | `internal/config/config.go:141` |
+| `Options.BatchSize` por defecto | **128** | `ingest.go:95-97` (cuando es `<= 0`) |
+| `Options.BatchSize` que mandaba `argosctl index` | **64** | `cmd/argosctl/cmd_index.go`, hardcodeado |
+| `cfg.Resources.Batch` | **1** (default de la config) | `internal/config/config.go` |
 
-`cfg.Resources.Batch` **no** se pasa a `ingest.Options.BatchSize`: se pasa al **embedder**
-(`cmd/argosctl/main.go:1442`). El `BatchSize: 64` de la llamada a `ingest.Run` es un literal.
+`cfg.Resources.Batch` **no** se pasaba a `ingest.Options.BatchSize`: se pasaba al **embedder**
+(`ORTOptions.BatchSize`). El `BatchSize: 64` de la llamada a `ingest.RunWalk` era un literal.
 
 ### Por qué importa
 
-`argosctl config set resources.batch 32` no cambia nada en el indexado. El usuario ajusta un
-knob documentado y no pasa nada — y si lo que quería era bajar el consumo de RAM, no lo logró.
+`argosctl config set resources.batch 32` no cambiaba nada en el indexado. El usuario ajustaba un
+knob documentado y no pasaba nada — y si lo que quería era bajar el consumo de RAM, no lo logró.
 
 La consecuencia práctica es la RAM: el pico de memoria del indexado es el lote de upsert
 (los vectores de todos los chunks del archivo se materializan juntos antes de convertirse en
-puntos, `ingest.go:227-255`). Con el lote hardcodeado en 64 y un archivo grande, el pico sube
+puntos, `ingest.go:264-295`). Con el lote hardcodeado en 64 y un archivo grande, el pico sube
 sin que el usuario pueda bajarlo.
 
 ### Cómo se verifica
 
 `TestUpsertBatchesWaitsOnlyOnTheLastBatch` y `TestRunSplitsUpsertsInBatches`
 (`ingest_pipeline_test.go`) fijan el comportamiento del lote (`Options.BatchSize` sí se respeta
-dentro del paquete). La falta de cableado en `argosctl` se ve leyendo `main.go:1495-1505`.
+dentro del paquete). El cableado desde la config lo fijan los tests de `internal/config`
+(`TestDefaultUpsertBatchIsSixtyFour`, `TestUpsertBatchOrDefaultFallsBackToTheDefault`) y los de
+`cmd/argosctl` (`TestGetKeyReadsEveryDocumentedKey`, `TestSetKeyWritesEveryDocumentedKey`).
 
-### Qué se espera
+### Qué se esperaba
 
-`cmd/argosctl/main.go` debería pasar `BatchSize: cfg.Resources.Batch` (o un `resources.upsert_batch`
-nuevo y explícito), en vez de un `64` hardcodeado. El default interno de 128 debería bajar a
-algo más conservador, o al menos quedar documentado como "el lote por defecto cuando no se
-dice nada".
+`cmd/argosctl` debería pasar un valor que venga de la config, en vez de un `64` hardcodeado. El
+default interno de 128 debería bajar a algo más conservador, o al menos quedar documentado como
+"el lote por defecto cuando no se dice nada".
 
-### La propuesta (escrita)
+### El arreglo (aplicado)
 
-El arreglo es de una línea, pero **no en este paquete**: el que decide el lote de upsert es
-`cmd/argosctl`, y el valor del knob vive en `internal/config`. Los dos están fuera del alcance
-de este encargo (`internal/ingest` y sus tests).
+Se eligió la **Opción A** de la propuesta: un knob nuevo y explícito para el upsert, separado
+del del embedder. `resources.batch` es el lote del **embedder** (por defecto `1`, conservative:
+una llamada por vez al modelo). El lote del **upsert** es otra cosa: son puntos que ya están en
+memoria, y un lote grande ahí sólo sube el pico de RAM (~1600 MB con 1024 dims, ver `README.md`
+§RAM). Mezclarlos en un knob hace que el usuario baje la RAM sin poder y mueva el embedder sin
+querer.
 
-**Opción A (recomendada) — un knob nuevo y explícito para el upsert.** `resources.batch` es
-el lote del **embedder** (por defecto `1`, conservative: una llamada por vez al modelo). El
-lote del **upsert** es otra cosa: son puntos que ya están en memoria, y un lote grande ahí sólo
-sube el pico de RAM (~1600 MB con 1024 dims, ver `README.md` §RAM). Mezclarlos en un knob hace
-que el usuario baje la RAM sin poder y mueva el embedder sin querer.
+La clave vive en la sección `index`, no en `resources`: el lote del upsert describe **cómo se
+escribe el índice**, que es lo que hace la sección `index`, y no el consumo de la máquina, que es
+lo que hace `resources`.
 
-1. `internal/config/config.go`: agregar `UpsertBatch int \`yaml:"upsert_batch"\`` a `Resources`,
-   con default **64** en `Default()`.
-2. `cmd/argosctl/main.go:1502`: reemplazar el literal `BatchSize: 64` por
-   `BatchSize: cfg.Resources.UpsertBatch`.
-3. `cmd/argosctl/main.go`: agregar `resources.upsert_batch` al `set` de recursos, con el mismo
-   rango que `resources.batch`.
+1. `internal/config/config.go`: `Index.UpsertBatch int` con `yaml:"upsert_batch"`, default
+   **64** en `Default()` (`DefaultUpsertBatch`), `Validate()` rechaza los negativos (el `0` es
+   legal y significa "el default"), y `Index.UpsertBatchOrDefault()` resuelve el `0`.
+2. `cmd/argosctl/cmd_config.go`: `index.upsert_batch` en el `switch` de `set` (entero > 0: un
+   lote de cero no escribe nunca un punto) y en el de `get`.
+3. `cmd/argosctl/cmd_index.go`: el `BatchSize` de `ingest.Options` pasa a ser
+   `cfg.Index.UpsertBatchOrDefault()`.
 
-**Opción B (la mínima) — reusar `resources.batch`.** Pasar `cfg.Resources.Batch` a
-`ingest.Options.BatchSize`. Es una línea, pero ata el lote del upsert al del embedder: con el
-default `1` de la config, cada punto se sube en su propia llamada a Qdrant. El índice se
-vuelve lento y `resources.batch` deja de significar "lote del embedder". **No recomendada.**
+El **default no cambia**: 64 antes hardcodeado, 64 ahora en la config. Lo que cambia es que
+ahora el usuario lo puede mover: `argosctl config set index.upsert_batch 32`.
 
-**Lo que ya está resuelto dentro de este paquete:** `Options.BatchSize` sí se respeta dentro de
-`internal/ingest` (`upsertBatches`, `ingest.go:373-385`), y el default interno de **128** está
-documentado en `README.md` §3 y en el propio `Options`. Lo que falta es el cableado desde la
-config, que es exactamente lo que este encargo no puede tocar.
-
-Mientras tanto, el knob que el usuario puede tocar hoy (`resources.batch`) **sí** baja el lote
-del embedder y, con él, el pico de RAM del modelo — pero no el del upsert.
+**Lo que NO cambia:** el `BatchSize` del embedder sigue siendo `cfg.Resources.Batch`, el default
+interno de `Options.BatchSize` en `internal/ingest` sigue siendo 128 (sólo aparece si un
+llamador no pasa nada) y `resources.batch` sigue significando "lote del embedder".
 
 ---
 
@@ -643,11 +640,10 @@ se movieron al archivo nuevo.
 ## BUG-13 — Un chunk reusado conserva el payload viejo: `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados
 
 **Severidad:** MEDIUM
-**Estado:** 📝 **PROPUESTO** — commit `d15087c` `docs(ingest): BUG-13 queda propuesto, no
-arreglado`. Las tres opciones de arreglo exigen tocar otro paquete (`internal/store/qdrant` o
-`internal/chunk`), fuera del alcance de este encargo. La opción recomendada está escrita abajo.
-**Dónde:** `internal/ingest/ingest.go:229-235` (el reuso) y `internal/ingest/ingest.go:249-271`
-(el payload)
+**Estado:** ✅ **arreglado** — commit `5b9e8ac` `fix(ingest): el payload del chunk reusado se
+reescribe entero`. La operación nueva es `SetPayload` en el store.
+**Dónde:** `internal/ingest/ingest.go` (el reuso y `payloadFor`) y
+`internal/store/qdrant/store.go` (`SetPayload`)
 
 ### Qué se rompe
 
@@ -656,7 +652,7 @@ re-embebe **y no se re-escribe**. El punto sigue en Qdrant con el payload del mo
 escribió:
 
 ```go
-// ingest.go:229-235
+// ingest.go, el reuso
 for _, c := range chunksList {
     if previous[c.ID] && !opts.Full && sameModel {
         reused++
@@ -666,23 +662,23 @@ for _, c := range chunksList {
 }
 ```
 
-El id del chunk es `uuid5(rel#hash-de-texto#ocurrencia)` (`internal/chunk/chunk.go:107-112`): el
+El id del chunk es `uuid5(rel#hash-de-texto#ocurrencia)` (`internal/chunk/chunk.go`): el
 id depende del **texto del chunk**, no del archivo. Entonces hay cambios que **no cambian el
 texto del chunk** y por lo tanto **no cambian su id**: el reuso los ignora, pero el payload
 guarda datos que sí cambiaron.
 
 El caso limpio: el **frontmatter**. `parse` saca el frontmatter del cuerpo
-(`internal/parse/markdown.go:59`), así que los tags no están en el texto del chunk. Cambiar
+(`internal/parse/markdown.go`), así que los tags no están en el texto del chunk. Cambiar
 `tags: [viejo]` por `tags: [nuevo]` deja los textos de los chunks **idénticos** → los ids
 idénticos → los chunks se reusan → **el payload sigue diciendo `viejo`**.
 
 Lo mismo pasa con:
 
-- **`file_hash`** (`ingest.go:263`): el payload lleva el hash del contenido del archivo. Si el
+- **`file_hash`**: el payload lleva el hash del contenido del archivo. Si el
   archivo cambió (aunque sea el frontmatter) y el chunk se reusó, el payload lleva el hash viejo
   mientras el manifiesto lleva el nuevo. Los dos no coinciden.
-- **`mtime`** (`ingest.go:264`): el payload lleva el mtime viejo del archivo.
-- **`chunk_index`** (`ingest.go:261`): si se inserta una sección **antes**, el texto de las
+- **`mtime`**: el payload lleva el mtime viejo del archivo.
+- **`chunk_index`**: si se inserta una sección **antes**, el texto de las
   secciones siguientes no cambia (el `prefix` es el breadcrumb de esa sección, no su posición) →
   sus ids no cambian → se reusan → pero su posición en el documento **sí** cambió. El
   `chunk_index` del payload queda desfasado en uno.
@@ -691,7 +687,7 @@ Lo mismo pasa con:
 
 El índice **miente** sobre el contenido del vault, y las mentiras son consultables:
 
-- `tags` es un campo indexado como keyword (`internal/store/qdrant/store.go:162`). Un filtro por
+- `tags` es un campo indexado como keyword (`internal/store/qdrant/store.go`). Un filtro por
   tag (`argosctl search --filter tags=nuevo`) **no encuentra** el archivo: el punto todavía
   dice `viejo`. Y `--filter tags=viejo` **sí** lo encuentra, aunque el archivo ya no tenga ese
   tag.
@@ -700,25 +696,28 @@ El índice **miente** sobre el contenido del vault, y las mentiras son consultab
   archivo, en el store conviven puntos del mismo archivo con los dos hashes: los reusados con el
   viejo, los re-embebidos con el nuevo.
 - `chunk_index` es lo que el servicio devuelve en cada resultado de búsqueda
-  (`internal/service/engine.go:821`). Los resultados muestran la posición equivocada.
+  (`internal/service/engine.go`). Los resultados muestran la posición equivocada.
 
 No es un caso raro: cambiar los tags de una nota es una de las edits más comunes del vault, y
 es **exactamente** la que no se propaga al índice.
 
 ### Cómo se verifica
 
-`TestReusedChunksKeepTheOldPayload` (`ingest_regresion_test.go`):
+`TestReusedChunksGetTheNewPayload` (`ingest_payload_test.go`):
 
 1. `a.md` con `tags: [viejo]` y un cuerpo que produce chunks.
 2. Se indexa.
 3. Se cambia **sólo** el frontmatter a `tags: [nuevo]`. El mtime se adelanta para que la puerta
    rápida no lo saltee (el caso interesante es el reuso por id, no la puerta rápida).
 4. La corrida da `Embed: 0, Reused: N`: los chunks se reusan.
-5. El test verifica que **todos** los puntos siguen con `tags: ["viejo"]` y con el `file_hash`
+5. El test verifica que **ningún** punto sigue con `tags: ["viejo"]` ni con el `file_hash`
    viejo, mientras el manifiesto ya tiene el hash nuevo.
 
-`TestReusedChunksKeepTheOldChunkIndex` (mismo archivo) inserta una sección al principio y
-verifica que el `chunk_index` máximo del payload sigue siendo el anterior (no se reprogramó).
+`TestReusedChunksGetTheNewChunkIndex` (mismo archivo) inserta una sección al principio y
+verifica que el `chunk_index` máximo del payload es el nuevo (se reprogramó).
+
+Antes del arreglo, esos dos tests afirmaban lo contrario (`TestReusedChunksKeepTheOldPayload` y
+`TestReusedChunksKeepTheOldChunkIndex`): **se invirtieron**, no se borraron.
 
 ### Qué se espera
 
@@ -734,60 +733,68 @@ mismo texto, el mismo modelo), pero los metadatos sí. Opciones:
 - **Sacar del payload lo que depende del archivo** y dejarlo en otro lado (un punto por archivo
   con los metadatos), para que el payload del chunk sea sólo lo intrínseco al chunk.
 
-### La propuesta (escrita)
+### El arreglo (aplicado)
 
-**Opción A (recomendada) — una operación de payload en el store, y re-escribir los chunks
-reusados.** Es la que respeta el diseño actual: el reuso existe para no re-embebar, y el
-vector de un chunk reusado **no cambia** (mismo texto, mismo modelo). Lo único que cambia son
-los metadatos, y los metadatos no viven en el vector.
+Se eligió la **Opción A** de la propuesta: una operación de payload en el store, y reescribir
+el payload de los chunks reusados. Es la que respeta el diseño actual: el reuso existe para no
+re-embebar, y el vector de un chunk reusado **no cambia** (mismo texto, mismo modelo). Lo único
+que cambia son los metadatos, y los metadatos no viven en el vector.
 
-El arreglo tiene tres pasos, en tres paquetes:
+El arreglo tiene tres pasos, en dos paquetes:
 
-1. **`internal/store/qdrant`** — una operación nueva:
+1. **`internal/store/qdrant`** — la operación nueva:
 
    ```go
-   // SetPayload updates the payload of the given points without touching
-   // their vectors.
-   func (s *Store) SetPayload(ctx context.Context, collection string, ids []string, payload map[string]any) error
+   // SetPayload rewrites the payload of a point without touching its vector.
+   func (s *Store) SetPayload(ctx context.Context, collection string, id string, payload map[string]any) error
    ```
 
-   El cliente de Qdrant ya la trae: `client.SetPayload(ctx, &qdrant.SetPayloadPoints{...})`
-   (`go-client@v1.20.1/qdrant/points.go:140`). Sin ella no hay forma de reescribir el payload
+   El cliente de Qdrant ya la trae: `client.OverwritePayload(ctx, &qdrant.SetPayloadPoints{...})`
+   (`go-client@v1.20.1/qdrant/points.go`). Sin ella no hay forma de reescribir el payload
    de un punto sin re-embebar.
 
-2. **`internal/ingest`** — exponerla en la interfaz `Store` (`ingest.go:33-42`) y, en el
-   reuso, reescribir el payload del chunk reusado. Ojo: el payload del chunk tiene dos mitades
-   — la **intrínseca** (`heading`, `chunk_index`, `content_hash`, `tokens`, `text`) y la **del
-   archivo** (`path`, `dirs`, `file_hash`, `mtime`, `tags`, `lang`). La del archivo es la que
-   cambia; la intrínseca no. Un `SetPayload` por chunk reusado con los campos del archivo
-   basta, y **no** re-embeba.
+   Se usa el **overwrite** y no la mezcla: un tag que se saca del frontmatter tiene que
+   desaparecer del índice, y con una mezcla seguiría pegado ahí. Por eso el payload que se
+   manda es el **completo** (mismos campos que el de un punto nuevo), y no sólo la parte que
+   cambió.
 
-3. **`internal/ingest`** — el `chunk_index` es el único campo intrínseco que puede quedar
-   viejo: si se inserta una sección antes, la posición de las siguientes cambia aunque su
-   texto no. Va en el mismo `SetPayload`.
+2. **`internal/ingest`** — exponerla en la interfaz `Store` y, en el reuso, reescribir el payload
+   del chunk reusado.
 
-**Opción B — cambiar la granularidad del id** (`internal/chunk`): que el id dependa también de
-`tags` y `lang`. Es la más simple de escribir, pero **re-embebe el archivo entero cuando
-cambian los tags** — exactamente lo que el reuso por chunk evita. Y un cambio de tags genera
-ids nuevos para *todos* los chunks del archivo: el manifiesto queda con ids que no existen y
-la próxima corrida reindexa todo. **No recomendada.**
+   El payload del chunk tiene dos mitades — la **intrínseca** (`heading`, `chunk_index`,
+   `content_hash`, `tokens`, `text`) y la **del archivo** (`path`, `dirs`, `file_hash`, `mtime`,
+   `tags`, `lang`). La del archivo es la que cambia; la intrínseca, no. El `chunk_index` es la
+   excepción: si se inserta una sección antes, la posición de las siguientes cambia aunque su
+   texto no.
 
-**Opción C — sacar los metadatos del archivo del payload del chunk** y ponerlos en un punto
-por archivo. Es la más limpia a futuro (el payload del chunk queda sólo con lo intrínseco),
-pero es un **cambio de contrato**: `internal/service` lee `chunk_index` del payload
-(`engine.go:856`) y los filtros por `tags` (`--filter tags=nuevo`) dejarían de funcionar
-contra los chunks. Toca `internal/service` y el índice de payload de Qdrant.
+   Como el payload que se manda es el completo, el `chunk_index` va en el mismo `SetPayload` y
+   no hace falta una operación aparte.
 
-**Qué se pierde mientras tanto:** el índice miente sobre los metadatos de los archivos cuyo
-contenido no cambió de texto pero sí de metadatos — sobre todo los **tags**, que es la edit
-más común del vault. Un filtro por `tags=nuevo` no encuentra el archivo y
-`--filter tags=viejo` sí lo encuentra. El `chunk_index` de los resultados puede estar
-desfasado en uno. El `file_hash` y el `mtime` del payload quedan viejo, pero **el manifiesto
-manda** en esos dos: el prune borra por id de chunk, así que no hay daño en la poda.
+3. **`internal/ingest`** — la operación va **después** del upsert de los chunks nuevos y antes
+   del borrado de los stale. El upsert primero es el invariante del módulo (si el embed falla, el
+   archivo conserva sus puntos); la reescritura del payload va en el medio porque el
+   `chunk_index` del chunk reusado depende de cuántos chunks hay antes que él.
 
-**Por qué no se arregla acá:** las tres opciones tocan `internal/store/qdrant`,
-`internal/chunk` o `internal/service`, que están fuera del alcance de este encargo. No se
-cambia el contrato de `Run` ni de `Options` para cerrar un MEDIUM a medias.
+   Si la reescritura falla, se revierten los puntos nuevos (`rollbackUntracked`), igual que
+   después de un upsert o de un `manifest.Put` fallidos: son puntos que ninguna entrada del
+   manifiesto nombra y el prune no los puede borrar nunca.
+
+**Lo que NO cambia:** el vector del chunk reusado (mismo texto, mismo modelo), los ids de los
+chunks, el contrato de `Run` ni de `Options`, y el payload de los chunks nuevos (sigue siendo el
+mismo). `created` y `updated` del frontmatter, que también se tiraban, ahora viajan en el
+payload de todos los puntos.
+
+**El costo:** un `SetPayload` por chunk reusado. Sólo afecta a los archivos que cambiaron, y es
+el precio de que el índice no mienta sobre los metadatos.
+
+**Por qué no la Opción B** (que el id dependa de los metadatos): re-embebería el archivo entero
+cuando cambian los tags — exactamente lo que el reuso por chunk evita — y dejaría ids viejos en
+el manifiesto.
+
+**Por qué no la Opción C** (sacar los metadatos del payload del chunk y ponerlos en un punto
+por archivo): es un **cambio de contrato**: `internal/service` lee `chunk_index` del payload y
+los filtros por `tags` dejarían de funcionar contra los chunks. Toca `internal/service` y el
+índice de payload de Qdrant.
 
 ---
 
@@ -1048,11 +1055,11 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-6 | HIGH | `ingest.go:215` | ✅ arreglado: cambiar de modelo re-embebe los chunks (antes: el manifiesto declaraba el modelo nuevo, los vectores eran del viejo) |
 | BUG-7 | MEDIUM | `ingest.go:189-195` | ✅ arreglado: vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
 | BUG-8 | MEDIUM | `ingest.go:322-343` | ✅ arreglado: la corrida fallida dejaba puntos sin rastrear (el upsert a medias no se revertía) y el prune de una entrada vieja borraba por hash de contenido, llevándose los puntos del hermano con el mismo contenido |
-| BUG-9 | LOW | `ingest.go:89-91` | 📝 **PROPUESTO**: `resources.batch` no controla el lote de upsert — `argosctl index` manda un `64` hardcodeado; el cableado cae en `cmd/argosctl` + `internal/config` (fuera de alcance) |
+| BUG-9 | LOW | `cmd/argosctl/cmd_index.go` | ✅ arreglado: el lote del upsert sale de la config (`index.upsert_batch`, default 64) — `argosctl index` ya no manda un `64` hardcodeado |
 | BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
 | BUG-11 | LOW | `ingest.go:116-120` | ✅ arreglado: la corrida no era transaccional — el borrado de chunks stale que fallaba dejaba los puntos nuevos sin entrada en el manifiesto (inborables por el prune) |
 | BUG-12 | HIGH | `ingest.go:110-112`, `ingest.go:343-346` | ✅ arreglado (`d0bb481`): el prune borraba del store y del manifiesto todo archivo que no vino en la lista — `--path`, `--limit` o un filtro vacío dejaban el índice a medias o lo borraban entero |
-| **BUG-13** | **MEDIUM** | `ingest.go:229-235`, `ingest.go:249-271` | 📝 **PROPUESTO**: **un chunk reusado conserva el payload viejo** — `tags`, `file_hash`, `mtime` y `chunk_index` quedan desfasados; un cambio de frontmatter no llega al índice. El arreglo necesita una operación de payload en `internal/store/qdrant` (fuera de alcance) |
+| **BUG-13** | **MEDIUM** | `ingest.go` (el reuso y `payloadFor`) | ✅ **arreglado**: **un chunk reusado conservaba el payload viejo** — `tags`, `file_hash`, `mtime` y `chunk_index` quedaban desfasados; un cambio de frontmatter no llegaba al índice. Ahora el payload se reescribe entero (`SetPayload` en el store) |
 | BUG-14 | MEDIUM | `ingest.go:215` | ✅ arreglado: la ruta de archivo vacío descarta el error del `manifest.Put` — el store y el manifiesto quedaban desincronizados y la corrida se reportaba exitosa |
 | BUG-15 | LOW | `ingest.go:201-227` | ✅ arreglado: vaciar un archivo se reportaba como "skipped" — el usuario veía "sin cambios" cuando había perdido contenido del índice |
 | **BUG-16** | **MEDIUM** | `ingest.go:167-180` | ✅ arreglado: la puerta rápida se comía un cambio de contenido si el mtime y el tamaño no cambiaban (`rsync -a`, `cp -p`, resolución de un segundo) — ahora decide sólo el hash |
@@ -1084,10 +1091,10 @@ estado.**
 | entrada | estado | commit |
 |---|---|---|
 | BUG-8 | ✅ arreglado | `1db5017` — la corrida fallida no deja puntos sin rastrear |
-| BUG-9 | 📝 propuesto | `7491589` — el cableado del lote de upsert cae en otro paquete |
+| BUG-9 | ✅ arreglado | `196cadc` — `index.upsert_batch` (default 64) |
 | BUG-10 | ✅ arreglado | `44cc074` — un error del manifiesto no deja puntos sin estado |
 | BUG-11 | ✅ arreglado | `d0428b5` — la corrida fallida no deja puntos sin rastrear |
-| BUG-13 | 📝 propuesto | `d15087c` — el payload del chunk reusado necesita una operación en el store |
+| BUG-13 | ✅ arreglado | `5b9e8ac` — el payload del chunk reusado se reescribe entero (`SetPayload` en el store) |
 | BUG-14 | ✅ arreglado | `6d45c75` — la ruta de archivo vacío reporta el error del manifiesto |
 | BUG-15 | ✅ arreglado | `3b48d88` — vaciar un archivo se reporta como updated |
 | BUG-16 | ✅ arreglado | `cbada73` — el hash del contenido es el único criterio de skip |
@@ -1098,10 +1105,25 @@ reabrió.
 Los tests que documentaban un bug **no se borraron**: se invirtieron. `TestEmptiedFileIsReportedAsUpdated`
 afirmaba el "sin cambios" viejo; `TestChangedFileIsReindexedEvenWithTheSameMTimeAndSize` afirmaba
 que el cambio con el mismo `mtime` se perdía. Los de BUG-13 (`TestReusedChunksKeepTheOldPayload`,
-`TestReusedChunksKeepTheOldChunkIndex`) **siguen documentando el bug**: es lo que prueba que
-sigue abierto.
+`TestReusedChunksKeepTheOldChunkIndex`) **siguen documentando el bug** en esta tanda: es lo que
+prueba que seguía abierto. Se invirtieron en la tanda siguiente (ver abajo).
 
 Cobertura del paquete: **100.0%** (60 tests), sin bajar de la línea de base.
+
+### La tanda del payload reescrito (2026-11-26)
+
+BUG-9 y BUG-13 se cerraron en dos commits separados:
+
+| entrada | estado | commit |
+|---|---|---|
+| BUG-9 | ✅ arreglado | `196cadc` — la clave nueva es `index.upsert_batch` (default 64) |
+| BUG-13 | ✅ arreglado | `5b9e8ac` — `SetPayload` en `internal/store/qdrant` |
+
+Los tests de BUG-13 se invirtieron y se movieron a `ingest_payload_test.go`:
+`TestReusedChunksKeepTheOldPayload` → `TestReusedChunksGetTheNewPayload` y
+`TestReusedChunksKeepTheOldChunkIndex` → `TestReusedChunksGetTheNewChunkIndex`.
+
+Cobertura del paquete: **100.0%** (73 tests), sin bajar de la línea de base.
 
 
 ---

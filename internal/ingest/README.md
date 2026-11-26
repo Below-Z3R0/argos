@@ -16,17 +16,18 @@ vault.Walk ──▶ Run
                 ├─ EnsureCollection (+ EnsurePayloadIndexes si la colección es nueva)
                 │
                 └─ por cada archivo (secuencial):
-                     1. manifest.Get(rel)          → estado previo
-                     2. vault.Hash(path)           → hash del contenido
-                     3. ¿skip?                     → hash + modelo
-                     4. reg.Parse                  → parse.Document
-                     5. layout (docling) opcional  → reemplaza el documento
-                     6. splitter.Split             → []chunk.Chunk
-                     7. diff de chunks             → toEmbed / reused / stale
-                     8. emb.EmbedPassages          → vectores
-                     9. upsertBatches              → upsert a Qdrant
-                    10. DeleteByIDs(stale)         → borra los chunks que ya no existen
-                    11. manifest.Put               → guarda el estado nuevo
+                    1. manifest.Get(rel)          → estado previo
+                    2. vault.Hash(path)           → hash del contenido
+                    3. ¿skip?                     → hash + modelo
+                    4. reg.Parse                  → parse.Document
+                    5. layout (docling) opcional  → reemplaza el documento
+                    6. splitter.Split             → []chunk.Chunk
+                    7. diff de chunks             → toEmbed / reused / stale
+                    8. emb.EmbedPassages          → vectores
+                    9. upsertBatches              → upsert a Qdrant
+                   10. SetPayload(reused)         → reescribe el payload de los reusados
+                   11. DeleteByIDs(stale)         → borra los chunks que ya no existen
+                   12. manifest.Put               → guarda el estado nuevo
                 │
                 └─ prune: borra del store los archivos del manifiesto que no vinieron
                     en la lista — sólo si la lista es el corpus entero
@@ -36,7 +37,7 @@ vault.Walk ──▶ Run
 Dos invariantes de orden, ambas en comentarios del código y **fijadas por tests**:
 
 - **El upsert va antes que el delete.** Si el embed falla, el archivo conserva sus puntos viejos
-  en vez de perderlos. `ingest.go:296` (upsert) → `ingest.go:312` (delete).
+  en vez de perderlos. `ingest.go` (upsert) → `ingest.go` (delete).
 - **El prune corre al final**, después de todos los archivos, no en paralelo ni por archivo.
 
 El módulo tiene **dos puertos** (`ingest.go:26-40`) y ninguna implementación: `Embedder` es el
@@ -44,10 +45,11 @@ subconjunto del modelo que el pipeline necesita y `Store` el subconjunto de Qdra
 pipeline necesita. Los adapters que los implementan en producción viven **afuera** de este
 paquete: el embedder real es `internal/embed` y el store real es `internal/store/qdrant`.
 
-- Cobertura: 100.0 % de las sentencias del paquete (60 tests). Ver `tests.md`.
-- Errores conocidos: ver `bugs.md`. Los abiertos: BUG-9 y BUG-13, los dos **PROPUESTOS**
-  (el arreglo cae en `cmd/argosctl`/`internal/config` y en `internal/store/qdrant`, fuera de
-  este paquete). BUG-8, BUG-10, BUG-11, BUG-12, BUG-14, BUG-15 y BUG-16 están arreglados.
+- Cobertura: 100.0 % de las sentencias del paquete (73 tests). Ver `tests.md`.
+- Errores conocidos: ver `bugs.md`. BUG-9 y BUG-13 están **arreglados**: el lote del upsert sale
+  de `index.upsert_batch` (`cmd/argosctl` + `internal/config`) y el payload del chunk reusado se
+  reescribe entero (`internal/store/qdrant`). BUG-8, BUG-10, BUG-11, BUG-12, BUG-14, BUG-15 y
+  BUG-16 están arreglados.
 
 ## Qué NO hace
 
@@ -191,7 +193,7 @@ Con `--dry-run` el prune **cuenta** pero no borra: `removed++` sin tocar el stor
 
 ### El payload: `dirs` y por qué existe `--path-prefix`
 
-Cada punto lleva este payload (`ingest.go:281-293`):
+Cada punto lleva este payload (`ingest.go`, `payloadFor`):
 
 | clave | tipo | para qué |
 |---|---|---|
@@ -206,20 +208,50 @@ Cada punto lleva este payload (`ingest.go:281-293`):
 | `text` | string | el texto del chunk |
 | `tags` | []string | tags del frontmatter |
 | `lang` | string | idioma detectado |
+| `created` | string | fecha de creación del frontmatter (sólo si está) |
+| `updated` | string | fecha de actualización del frontmatter (sólo si está) |
 
-`dirs` lo calcula `parentDirs` (`ingest.go:398-409`): para `learning/projects/argos/README.md`
+`created` y `updated` salen de `doc.Meta` (`internal/parse` guarda ahí todas las claves del
+frontmatter). Antes se tiraban: el frontmatter de una nota dice cuándo se escribió y cuándo se
+tocó, y ese dato no llegaba al índice.
+
+`dirs` lo calcula `parentDirs` (`ingest.go`): para `learning/projects/argos/README.md`
 devuelve `["learning", "learning/projects", "learning/projects/argos"]`. Un archivo en la raíz no
 tiene ancestros → `dirs` es `nil` (no una lista vacía).
 
 Esto es lo que hace posible el filtro por carpeta: `argosctl search --path-prefix learning/projects`
 mete `dirs` en el filtro de Qdrant, y como el payload trae **todos** los ancestros, un match
 exacto alcanza a todo lo que está debajo de esa carpeta. El índice keyword sobre `dirs` lo crea
-`store/qdrant.EnsurePayloadIndexes` (`internal/store/qdrant/store.go:197-213`) — y solo si la
-colección es nueva (`ingest.go:105-113`): en una colección existente Qdrant ya lo tiene, y
+`store/qdrant.EnsurePayloadIndexes` (`internal/store/qdrant/store.go`) — y solo si la
+colección es nueva (`ingest.go`): en una colección existente Qdrant ya lo tiene, y
 recrearlo en cada indexada serían cinco llamadas que vuelven con "already exists".
 
 El campo `path` (keyword) permite el filtro exacto por archivo; `file_hash` (keyword) es el que
 usa el prune.
+
+### El payload del chunk reusado
+
+Un chunk reusado conserva su **vector**: el texto no cambió y el modelo tampoco, así que
+re-embeberlo sería tirar cómputo. Pero su **payload** sí puede estar viejo: los tags, el lang,
+el mtime, el `file_hash` y el `chunk_index` son datos del archivo, y el archivo puede cambiar sin
+que cambie el texto del chunk.
+
+El caso limpio es el frontmatter: `parse` lo saca del cuerpo, así que los tags no están en el
+texto del chunk. Cambiar `tags: [viejo]` por `tags: [nuevo]` deja los textos idénticos → los ids
+idénticos → los chunks se reusan → **el payload seguía diciendo `viejo`**. Un filtro por
+`--filter tags=nuevo` no encontraba el archivo, y `--filter tags=viejo` sí lo encontraba.
+
+Por eso el reuso **reescribe el payload entero** del punto (`store.SetPayload`, que en
+`internal/store/qdrant` es un *overwrite*): la metadata queda al día y un tag que se sacó del
+frontmatter desaparece del índice. Es un `SetPayload` por chunk reusado, después del upsert de
+los nuevos: el upsert va primero (es el que garantiza que el vector del chunk nuevo exista) y
+la reescritura del payload va después.
+
+Lo que **no** cambia con la reescritura: el vector. El chunk reusado conserva el suyo, que es
+el del modelo con el que se embebió.
+
+El costo: una llamada al store por chunk reusado. Es el precio de que el índice no mienta, y
+sólo afecta a los archivos que cambiaron.
 
 ### `--dry-run`
 
@@ -250,12 +282,13 @@ wait := end == len(points) // wait once, at the end
 El `wait=true` de Qdrant bloquea hasta que el índice aplica el cambio; hacerlo por lote es 3–5x
 más lento que esperar una vez.
 
-**Sobre `resources.batch`.** El comando de indexación **no** usa esa clave de la config: pasa un
-lote de 64 hardcodeado (`cmd/argosctl/main.go:1538`). El default de `resources.batch` en la
-config es `1`, que es el tamaño de lote *del embedder*, no del upsert. El default interno de
-`Options.BatchSize` cuando es `<= 0` es `128` (`ingest.go:95-97`). Los tres números son
-distintos y sólo uno está en la config: ver `bugs.md` (BUG-9, PROPUESTO — el cableado cae en
-`cmd/argosctl` + `internal/config`, fuera de este paquete).
+**Sobre `resources.batch`.** El comando de indexación **no** usa esa clave de la config: el lote
+del upsert sale de `index.upsert_batch` (default **64**), y el del embedder de
+`resources.batch` (default `1`). Son dos números distintos: `resources.batch` decide cuántas
+pasagens van al modelo por llamada, `index.upsert_batch` cuántos puntos van a Qdrant por
+escritura. El default interno de `Options.BatchSize` cuando es `<= 0` es `128`
+(`ingest.go:95-97`), que sólo aparece si un llamador no pasa nada: `argosctl index` siempre
+manda el valor de la config.
 
 **RAM.** El pico de memoria es el lote: los vectores de todos los chunks del archivo se
 materializan juntos en `vecs` antes de convertirse en puntos (`ingest.go:264-295`), y `toEmbed`
@@ -321,6 +354,7 @@ el documento original: el error de Docling **no** es fatal.
 | `emb.EmbedPassages` falla | error por archivo, se sigue |
 | el embedder devuelve otra cantidad de vectores | error por archivo, se sigue |
 | `UpsertWithWait` falla | error por archivo, se sigue |
+| `SetPayload` (chunk reusado) falla | error por archivo, se sigue — los puntos nuevos se revierten |
 | `DeleteByIDs` (stale) falla | error por archivo, se sigue |
 | `manifest.Put` falla | error por archivo, se sigue — **salvo en la ruta de archivo vacío**, donde el error se descarta (BUG-14) |
 | `ctx` cancelado | **aborta** `Run` en el próximo archivo |
@@ -401,6 +435,7 @@ type Store interface {
     UpsertWithWait(ctx context.Context, collection string, points []runtime.Point, wait bool) error
     DeleteByIDs(ctx context.Context, collection string, ids []string) error
     DeleteByPayload(ctx context.Context, collection, field, value string) error
+    SetPayload(ctx context.Context, collection string, id string, payload map[string]any) error
 }
 ```
 
@@ -425,7 +460,7 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `ingest.go` | 510 | El pipeline completo: recorre la lista, decide el skip, parsea, trocea, embebe, escribe, borra los chunks stale, deja el estado en el manifiesto y hace el prune | `Embedder`, `Store`, `Options`, `Event`, `Stats`, `Run` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/parse/layout`, `internal/runtime`, `internal/sparse`, `internal/vault` |
+| `ingest.go` | 549 | El pipeline completo: recorre la lista, decide el skip, parsea, trocea, embebe, escribe, reescribe el payload de los chunks reusados, borra los chunks stale, deja el estado en el manifiesto y hace el prune | `Embedder`, `Store`, `Options`, `Event`, `Stats`, `Run` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/parse/layout`, `internal/runtime`, `internal/sparse`, `internal/vault` |
 | `walk.go` | 35 | El wrapper que indexa el resultado de un recorrido del vault y fuerza `Options.Partial` si el recorrido fue incompleto | `RunWalk` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/vault` |
 
 ### Bloques de `ingest.go`
@@ -435,9 +470,10 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 | `Embedder`, `Store` | Los dos puertos del paquete: el subconjunto del modelo y el subconjunto de Qdrant que el pipeline necesita |
 | `Options`, `Event`, `Stats` | La configuración de una corrida, el aviso de progreso por archivo y el resumen de lo que pasó |
 | `Run` | La orquestación: colección, recorrido secuencial, conteos, errores por archivo y prune al final |
-| `indexFile` | El pipeline de un archivo: skip, parse, layout, corte, diff de chunks, embed, upsert, borrado de stale y `manifest.Put` |
+| `indexFile` | El pipeline de un archivo: skip, parse, layout, corte, diff de chunks, embed, upsert, reescritura del payload de los reusados, borrado de stale y `manifest.Put` |
 | `rollbackUntracked` | Borra los puntos de un archivo fallido que ninguna entrada del manifiesto nombra |
 | `upsertBatches` | El upsert por lotes, con una sola espera al final |
+| `payloadFor` | El payload de un punto: los datos del chunk más los del archivo, con `created` y `updated` del frontmatter |
 | `parentDirs` | Los ancestros de la carpeta del archivo, que son los que hacen posible el filtro por subárbol |
 | `prune` | Borra del store y del manifiesto los archivos que no vinieron en la lista, por id de chunk |
 | `activeLayout`, `actionFor`, `textsOf` | Las tres decisiones chicas: si el documento pasa por Docling, si el archivo es `added` o `updated`, y el texto que se manda a embebir |
@@ -508,6 +544,23 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
   servicio externo al camino crítico de la indexación.
 - **Costo:** un PDF sin capa de texto se indexa como documento vacío si Docling no está
   disponible.
+
+### El payload del chunk reusado se reescribe entero
+
+- **Por qué:** el reuso existe para no re-embeber, y el vector de un chunk reusado sigue siendo
+  válido (mismo texto, mismo modelo). Los **metadatos** sí son del archivo, y el archivo cambia
+  sin que cambie el texto del chunk: los tags del frontmatter, el mtime, el `file_hash` y la
+  posición del chunk dentro del documento. Sin reescribirlos, el índice miente y las mentiras son
+  consultables: `--filter tags=viejo` encontraba un archivo que ya no tenía ese tag (BUG-13).
+- **Alternativa descartada:** hacer depender el id del chunk de los metadatos (tags, lang). Se
+  descartó porque re-embebería el archivo entero cuando cambian los tags — exactamente lo que el
+  reuso evita — y dejaría ids viejos en el manifiesto.
+- **Alternativa descartada:** sacar del payload del chunk los datos del archivo y ponerlos en un
+  punto por archivo. Se descartó porque es un cambio de contrato: los filtros por `tags` dejarían
+  de funcionar contra los chunks, y toca `internal/service`.
+- **Costo:** una llamada al store por chunk reusado, y una Metadata que hay que mandar entera
+  (el store la **sobrescribe**, no la mezcla: si no, un tag borrado del frontmatter seguiría en el
+  índice). El vector no se toca: el chunk reusado conserva el suyo.
 
 ### Los errores de archivo no cortan la corrida
 
