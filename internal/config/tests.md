@@ -24,7 +24,7 @@ imports. Ahí viven las dos comprobaciones contra el catálogo real.
 
 ---
 
-## `config_test.go` — lo que ya existía (87 líneas, 5 tests)
+## `config_test.go` — lo que ya existía (126 líneas, 8 tests)
 
 | Test | Qué cubre | Nota |
 |---|---|---|
@@ -32,6 +32,9 @@ imports. Ahí viven las dos comprobaciones contra el catálogo real.
 | `TestLoadMissingReturnsDefaults` | Archivo inexistente ⇒ no es error, vuelve `Default()`. | Verifica `Resources.Batch`, un campo arbitrario. |
 | `TestSaveLoadRoundTrip` | `Save` → `Load` preserva `Defaults.Reranker` y `Resources.Mode`. | El round-trip mínimo. |
 | `TestValidateRejectsBadValues` | 4 casos: home relativa, home vacía, `mode` desconocido, `pause_at_pct` = 150. | Tabla con `map[string]func(*Config)`. |
+| `TestDefaultUpsertBatchIsSixtyFour` | `Default()` trae `index.upsert_batch = 64` y `DefaultUpsertBatch` es 64. | El default del lote del upsert: el que usa `argosctl index` cuando la config no dice nada. |
+| `TestUpsertBatchOrDefaultFallsBackToTheDefault` | `Index.UpsertBatchOrDefault()` devuelve 64 con 0 y el valor configurado con 32. | El 0 significa "el default": es lo que permite que un archivo escrito a mano valgue. |
+| `TestValidateRejectsANegativeUpsertBatch` | `index.upsert_batch` negativo no valida, y el error nombra la clave. | Un lote negativo es una errata: el upsert no escribiría ningún punto. |
 | `TestSaveIsAtomic` | Después de `Save`, el directorio contiene **sólo** `config.yaml`: no queda el temporal `.config-*.yaml`. | Verifica el `defer os.Remove(tmp.Name())`. |
 
 **Qué no cubrían:** casi toda la resolución de rutas (`Home`, `FilePath`, `defaultHome`,

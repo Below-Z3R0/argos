@@ -635,6 +635,7 @@ func TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip(t *testing.T) {
 		"index.collection":         "mi_coleccion",
 		"index.dims":               "512",
 		"index.quantization":       "none",
+		"index.upsert_batch":       "32",
 		"layout.url":               "http://127.0.0.1:5001",
 		"layout.mode":              "never",
 	}

@@ -280,7 +280,9 @@ func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunki
 			Partial:    partial,
 			LayoutURL:  cfg.Layout.URL,
 			LayoutMode: cfg.Layout.Mode,
-			BatchSize:  64,
+			// The upsert batch comes from the config (index.upsert_batch).
+			// It is not resources.batch: that one is the embedder's.
+			BatchSize: cfg.Index.UpsertBatchOrDefault(),
 			Progress: func(ev ingest.Event) {
 				if time.Since(last) < 2*time.Second && ev.Current != ev.Total {
 					return

@@ -45,9 +45,10 @@ pipeline necesita. Los adapters que los implementan en producción viven **afuer
 paquete: el embedder real es `internal/embed` y el store real es `internal/store/qdrant`.
 
 - Cobertura: 100.0 % de las sentencias del paquete (60 tests). Ver `tests.md`.
-- Errores conocidos: ver `bugs.md`. Los abiertos: BUG-9 y BUG-13, los dos **PROPUESTOS**
-  (el arreglo cae en `cmd/argosctl`/`internal/config` y en `internal/store/qdrant`, fuera de
-  este paquete). BUG-8, BUG-10, BUG-11, BUG-12, BUG-14, BUG-15 y BUG-16 están arreglados.
+- Errores conocidos: ver `bugs.md`. BUG-9 está **arreglado**: el lote del upsert sale de
+  `index.upsert_batch` (`cmd/argosctl` + `internal/config`). El único abierto es BUG-13, todavía
+  **PROPUESTO**: el arreglo cae en `internal/store/qdrant`, fuera de este paquete. BUG-8, BUG-10,
+  BUG-11, BUG-12, BUG-14, BUG-15 y BUG-16 están arreglados.
 
 ## Qué NO hace
 
@@ -250,12 +251,13 @@ wait := end == len(points) // wait once, at the end
 El `wait=true` de Qdrant bloquea hasta que el índice aplica el cambio; hacerlo por lote es 3–5x
 más lento que esperar una vez.
 
-**Sobre `resources.batch`.** El comando de indexación **no** usa esa clave de la config: pasa un
-lote de 64 hardcodeado (`cmd/argosctl/main.go:1538`). El default de `resources.batch` en la
-config es `1`, que es el tamaño de lote *del embedder*, no del upsert. El default interno de
-`Options.BatchSize` cuando es `<= 0` es `128` (`ingest.go:95-97`). Los tres números son
-distintos y sólo uno está en la config: ver `bugs.md` (BUG-9, PROPUESTO — el cableado cae en
-`cmd/argosctl` + `internal/config`, fuera de este paquete).
+**Sobre `resources.batch`.** El comando de indexación **no** usa esa clave de la config: el lote
+del upsert sale de `index.upsert_batch` (default **64**), y el del embedder de
+`resources.batch` (default `1`). Son dos números distintos: `resources.batch` decide cuántas
+pasagens van al modelo por llamada, `index.upsert_batch` cuántos puntos van a Qdrant por
+escritura. El default interno de `Options.BatchSize` cuando es `<= 0` es `128`
+(`ingest.go:95-97`), que sólo aparece si un llamador no pasa nada: `argosctl index` siempre
+manda el valor de la config.
 
 **RAM.** El pico de memoria es el lote: los vectores de todos los chunks del archivo se
 materializan juntos en `vecs` antes de convertirse en puntos (`ingest.go:264-295`), y `toEmbed`

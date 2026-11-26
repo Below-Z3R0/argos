@@ -68,6 +68,7 @@ func TestGetKeyReadsEveryDocumentedKey(t *testing.T) {
 		{"index.collection", cfg.Index.Collection},
 		{"index.dims", "0"},
 		{"index.quantization", cfg.Index.Quantization},
+		{"index.upsert_batch", "64"},
 		{"layout.url", cfg.Layout.URL},
 		{"layout.mode", cfg.Layout.Mode},
 	}
@@ -221,6 +222,11 @@ func TestSetKeyWritesEveryDocumentedKey(t *testing.T) {
 				t.Fatalf("index.quantization = %q", c.Index.Quantization)
 			}
 		}},
+		{"index.upsert_batch", "32", func(t *testing.T, c config.Config) {
+			if c.Index.UpsertBatch != 32 {
+				t.Fatalf("index.upsert_batch = %d", c.Index.UpsertBatch)
+			}
+		}},
 		{"layout.url", "http://127.0.0.1:5002", func(t *testing.T, c config.Config) {
 			if c.Layout.URL != "http://127.0.0.1:5002" {
 				t.Fatalf("layout.url = %q", c.Layout.URL)
@@ -272,6 +278,9 @@ func TestSetKeyRejectsWhatCannotBeParsed(t *testing.T) {
 		{"resources.batch", "muchos", "debe ser un número"},
 		{"search.hybrid", "tal vez", "true o false"},
 		{"index.dims", "muchos", "número o auto"},
+		{"index.upsert_batch", "muchos", "un número"},
+		{"index.upsert_batch", "0", "mayor que 0"},
+		{"index.upsert_batch", "-8", "mayor que 0"},
 	}
 	for _, c := range cases {
 		cfg := base

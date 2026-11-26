@@ -301,78 +301,75 @@ Efecto colateral: un upsert fallido cuesta un `DeleteByIDs` extra.
 ## BUG-9 — `resources.batch` no controla el tamaño del lote de upsert
 
 **Severidad:** LOW
-**Estado:** 📝 **PROPUESTO** — commit `7491589` `docs(ingest): BUG-9 queda propuesto, no
-arreglado`. El arreglo exige tocar otro paquete (`cmd/argosctl` + `internal/config`), fuera del
-alcance de este encargo. La opción está escrita abajo.
-**Dónde:** `internal/ingest/ingest.go:89-91` y `cmd/argosctl/main.go:1495-1505`
+**Estado:** ✅ **arreglado** — commit `feat(config): el lote del upsert sale de la config`
+(el hash exacto va en el mensaje del commit). La clave nueva es `index.upsert_batch`.
+**Dónde:** `internal/config/config.go` (`Index.UpsertBatch`), `cmd/argosctl/cmd_config.go`
+(`getKey`/`setKey`) y `cmd/argosctl/cmd_index.go` (el `BatchSize` de `ingest.Options`)
 
 ### Qué se rompe
 
-Hay **tres** números distintos para "tamaño de lote" y ninguno es el que el usuario cree:
+Había **tres** números distintos para "tamaño de lote" y ninguno era el que el usuario creía:
 
 | número | valor | de dónde sale |
 |---|---|---|
-| `Options.BatchSize` por defecto | **128** | `ingest.go:89-91` (cuando es `<= 0`) |
-| `Options.BatchSize` que manda `argosctl index` | **64** | `cmd/argosctl/main.go:1502`, hardcodeado |
-| `cfg.Resources.Batch` | **1** (default de la config) | `internal/config/config.go:141` |
+| `Options.BatchSize` por defecto | **128** | `ingest.go:95-97` (cuando es `<= 0`) |
+| `Options.BatchSize` que mandaba `argosctl index` | **64** | `cmd/argosctl/cmd_index.go`, hardcodeado |
+| `cfg.Resources.Batch` | **1** (default de la config) | `internal/config/config.go` |
 
-`cfg.Resources.Batch` **no** se pasa a `ingest.Options.BatchSize`: se pasa al **embedder**
-(`cmd/argosctl/main.go:1442`). El `BatchSize: 64` de la llamada a `ingest.Run` es un literal.
+`cfg.Resources.Batch` **no** se pasaba a `ingest.Options.BatchSize`: se pasaba al **embedder**
+(`ORTOptions.BatchSize`). El `BatchSize: 64` de la llamada a `ingest.RunWalk` era un literal.
 
 ### Por qué importa
 
-`argosctl config set resources.batch 32` no cambia nada en el indexado. El usuario ajusta un
-knob documentado y no pasa nada — y si lo que quería era bajar el consumo de RAM, no lo logró.
+`argosctl config set resources.batch 32` no cambiaba nada en el indexado. El usuario ajustaba un
+knob documentado y no pasaba nada — y si lo que quería era bajar el consumo de RAM, no lo logró.
 
 La consecuencia práctica es la RAM: el pico de memoria del indexado es el lote de upsert
 (los vectores de todos los chunks del archivo se materializan juntos antes de convertirse en
-puntos, `ingest.go:227-255`). Con el lote hardcodeado en 64 y un archivo grande, el pico sube
+puntos, `ingest.go:264-295`). Con el lote hardcodeado en 64 y un archivo grande, el pico sube
 sin que el usuario pueda bajarlo.
 
 ### Cómo se verifica
 
 `TestUpsertBatchesWaitsOnlyOnTheLastBatch` y `TestRunSplitsUpsertsInBatches`
 (`ingest_pipeline_test.go`) fijan el comportamiento del lote (`Options.BatchSize` sí se respeta
-dentro del paquete). La falta de cableado en `argosctl` se ve leyendo `main.go:1495-1505`.
+dentro del paquete). El cableado desde la config lo fijan los tests de `internal/config`
+(`TestDefaultUpsertBatchIsSixtyFour`, `TestUpsertBatchOrDefaultFallsBackToTheDefault`) y los de
+`cmd/argosctl` (`TestGetKeyReadsEveryDocumentedKey`, `TestSetKeyWritesEveryDocumentedKey`).
 
-### Qué se espera
+### Qué se esperaba
 
-`cmd/argosctl/main.go` debería pasar `BatchSize: cfg.Resources.Batch` (o un `resources.upsert_batch`
-nuevo y explícito), en vez de un `64` hardcodeado. El default interno de 128 debería bajar a
-algo más conservador, o al menos quedar documentado como "el lote por defecto cuando no se
-dice nada".
+`cmd/argosctl` debería pasar un valor que venga de la config, en vez de un `64` hardcodeado. El
+default interno de 128 debería bajar a algo más conservador, o al menos quedar documentado como
+"el lote por defecto cuando no se dice nada".
 
-### La propuesta (escrita)
+### El arreglo (aplicado)
 
-El arreglo es de una línea, pero **no en este paquete**: el que decide el lote de upsert es
-`cmd/argosctl`, y el valor del knob vive en `internal/config`. Los dos están fuera del alcance
-de este encargo (`internal/ingest` y sus tests).
+Se eligió la **Opción A** de la propuesta: un knob nuevo y explícito para el upsert, separado
+del del embedder. `resources.batch` es el lote del **embedder** (por defecto `1`, conservative:
+una llamada por vez al modelo). El lote del **upsert** es otra cosa: son puntos que ya están en
+memoria, y un lote grande ahí sólo sube el pico de RAM (~1600 MB con 1024 dims, ver `README.md`
+§RAM). Mezclarlos en un knob hace que el usuario baje la RAM sin poder y mueva el embedder sin
+querer.
 
-**Opción A (recomendada) — un knob nuevo y explícito para el upsert.** `resources.batch` es
-el lote del **embedder** (por defecto `1`, conservative: una llamada por vez al modelo). El
-lote del **upsert** es otra cosa: son puntos que ya están en memoria, y un lote grande ahí sólo
-sube el pico de RAM (~1600 MB con 1024 dims, ver `README.md` §RAM). Mezclarlos en un knob hace
-que el usuario baje la RAM sin poder y mueva el embedder sin querer.
+La clave vive en la sección `index`, no en `resources`: el lote del upsert describe **cómo se
+escribe el índice**, que es lo que hace la sección `index`, y no el consumo de la máquina, que es
+lo que hace `resources`.
 
-1. `internal/config/config.go`: agregar `UpsertBatch int \`yaml:"upsert_batch"\`` a `Resources`,
-   con default **64** en `Default()`.
-2. `cmd/argosctl/main.go:1502`: reemplazar el literal `BatchSize: 64` por
-   `BatchSize: cfg.Resources.UpsertBatch`.
-3. `cmd/argosctl/main.go`: agregar `resources.upsert_batch` al `set` de recursos, con el mismo
-   rango que `resources.batch`.
+1. `internal/config/config.go`: `Index.UpsertBatch int` con `yaml:"upsert_batch"`, default
+   **64** en `Default()` (`DefaultUpsertBatch`), `Validate()` rechaza los negativos (el `0` es
+   legal y significa "el default"), y `Index.UpsertBatchOrDefault()` resuelve el `0`.
+2. `cmd/argosctl/cmd_config.go`: `index.upsert_batch` en el `switch` de `set` (entero > 0: un
+   lote de cero no escribe nunca un punto) y en el de `get`.
+3. `cmd/argosctl/cmd_index.go`: el `BatchSize` de `ingest.Options` pasa a ser
+   `cfg.Index.UpsertBatchOrDefault()`.
 
-**Opción B (la mínima) — reusar `resources.batch`.** Pasar `cfg.Resources.Batch` a
-`ingest.Options.BatchSize`. Es una línea, pero ata el lote del upsert al del embedder: con el
-default `1` de la config, cada punto se sube en su propia llamada a Qdrant. El índice se
-vuelve lento y `resources.batch` deja de significar "lote del embedder". **No recomendada.**
+El **default no cambia**: 64 antes hardcodeado, 64 ahora en la config. Lo que cambia es que
+ahora el usuario lo puede mover: `argosctl config set index.upsert_batch 32`.
 
-**Lo que ya está resuelto dentro de este paquete:** `Options.BatchSize` sí se respeta dentro de
-`internal/ingest` (`upsertBatches`, `ingest.go:373-385`), y el default interno de **128** está
-documentado en `README.md` §3 y en el propio `Options`. Lo que falta es el cableado desde la
-config, que es exactamente lo que este encargo no puede tocar.
-
-Mientras tanto, el knob que el usuario puede tocar hoy (`resources.batch`) **sí** baja el lote
-del embedder y, con él, el pico de RAM del modelo — pero no el del upsert.
+**Lo que NO cambia:** el `BatchSize` del embedder sigue siendo `cfg.Resources.Batch`, el default
+interno de `Options.BatchSize` en `internal/ingest` sigue siendo 128 (sólo aparece si un
+llamador no pasa nada) y `resources.batch` sigue significando "lote del embedder".
 
 ---
 
@@ -1048,7 +1045,7 @@ antes de descartarse. El resultado (`skipped`) es el mismo; sólo cambia el cost
 | BUG-6 | HIGH | `ingest.go:215` | ✅ arreglado: cambiar de modelo re-embebe los chunks (antes: el manifiesto declaraba el modelo nuevo, los vectores eran del viejo) |
 | BUG-7 | MEDIUM | `ingest.go:189-195` | ✅ arreglado: vaciar un archivo deja sus chunks huérfanos: el manifiesto pierde la lista y nadie borra los puntos |
 | BUG-8 | MEDIUM | `ingest.go:322-343` | ✅ arreglado: la corrida fallida dejaba puntos sin rastrear (el upsert a medias no se revertía) y el prune de una entrada vieja borraba por hash de contenido, llevándose los puntos del hermano con el mismo contenido |
-| BUG-9 | LOW | `ingest.go:89-91` | 📝 **PROPUESTO**: `resources.batch` no controla el lote de upsert — `argosctl index` manda un `64` hardcodeado; el cableado cae en `cmd/argosctl` + `internal/config` (fuera de alcance) |
+| BUG-9 | LOW | `cmd/argosctl/cmd_index.go` | ✅ arreglado: el lote del upsert sale de la config (`index.upsert_batch`, default 64) — `argosctl index` ya no manda un `64` hardcodeado |
 | BUG-10 | LOW | `ingest.go:311-321` | ✅ arreglado: un `manifest.Put` fallido dejaba el archivo indexado sin estado — los puntos no los podía borrar el prune nunca |
 | BUG-11 | LOW | `ingest.go:116-120` | ✅ arreglado: la corrida no era transaccional — el borrado de chunks stale que fallaba dejaba los puntos nuevos sin entrada en el manifiesto (inborables por el prune) |
 | BUG-12 | HIGH | `ingest.go:110-112`, `ingest.go:343-346` | ✅ arreglado (`d0bb481`): el prune borraba del store y del manifiesto todo archivo que no vino en la lista — `--path`, `--limit` o un filtro vacío dejaban el índice a medias o lo borraban entero |
@@ -1084,7 +1081,7 @@ estado.**
 | entrada | estado | commit |
 |---|---|---|
 | BUG-8 | ✅ arreglado | `1db5017` — la corrida fallida no deja puntos sin rastrear |
-| BUG-9 | 📝 propuesto | `7491589` — el cableado del lote de upsert cae en otro paquete |
+| BUG-9 | ✅ arreglado | `feat(config): el lote del upsert sale de la config` — `index.upsert_batch` (default 64) |
 | BUG-10 | ✅ arreglado | `44cc074` — un error del manifiesto no deja puntos sin estado |
 | BUG-11 | ✅ arreglado | `d0428b5` — la corrida fallida no deja puntos sin rastrear |
 | BUG-13 | 📝 propuesto | `d15087c` — el payload del chunk reusado necesita una operación en el store |
