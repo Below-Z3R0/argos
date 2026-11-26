@@ -259,3 +259,11 @@ go test ./internal/service/... -cover -count=1     # ok  coverage: 100.0% of sta
 go test ./internal/service/... -race -count=1      # ok
 go vet ./internal/service/... && gofmt -l internal/service/   # limpio
 ```
+
+## `warnings_test.go` (2026-11-26)
+
+| Test | Qué fija |
+|---|---|
+| `TestStatusWarnsWhenTheSameModelIsResidentAtTwoDims` | el mismo modelo a 1 y a 2 dims → un warning que nombra las dos medidas y los dos pesos |
+| `TestStatusDoesNotWarnWithASingleDims` | una sola dims → sin warnings |
+| `TestSplitEmbedKey` | el parser de `embed:<modelo>/<dims>`: rechaza `rerank:`, sin `/` y dims no numéricas |

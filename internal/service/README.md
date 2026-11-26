@@ -74,7 +74,7 @@ memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda *
 | `Target` | resolución de una base → `(Name, Collection, ModelID, Dims)` |
 | `SearchRequest` / `SearchResponse` / `Hit` | contrato HTTP (tags JSON) |
 | `ModelStatus` | ciclo de vida de **un** modelo: `not_loaded \| loading \| ready \| error` |
-| `Status` | foto del motor: `collection`, `model`, `embedders_loaded`, `rerankers_loaded`, `provider`, `models`, `ready` |
+| `Status` | foto del motor: `collection`, `model`, `embedders_loaded`, `rerankers_loaded`, `provider`, `models`, `ready`, `warnings` |
 | `Engine` | el motor. `New(cfg, catalog, store, factories)` |
 
 `SearchRequest` acepta: `query`, `db` (nombre o lista `a,b` o `"all"`), `dbs` (lista),
@@ -462,13 +462,16 @@ termine. Es una limitación, no un bug.
   "rerankers_loaded": ["bge-reranker-v2-m3"],
   "provider": "CUDA",
   "models": [{"key": "embed:.../768", "state": "ready", "provider": "CUDA", "load_ms": 14712}],
-  "ready": true
+  "ready": true,
+  "warnings": ["qwen3-embed-0.6b está cargado dos veces: 512 y 1024 (dos sesiones, dos veces los pesos)"]
 }
 ```
 
 - `provider` es el del embedder si hay uno solo, `"mixed"` si hay varios proveedores distintos,
   vacío si no hay ninguno.
 - `ready` = `store.Health(ctx) == nil` (Qdrant responde).
+- `warnings` = estados no fatales que conviene decir: hoy, el mismo modelo residente a dos dims (dos
+  sesiones, dos veces los pesos). Se calcula agrupando las claves `embed:<modelo>/<dims>`.
 - El health check corre **después** de liberar `e.mu`: un Qdrant lento no bloquea una carga.
 
 ### Métricas
