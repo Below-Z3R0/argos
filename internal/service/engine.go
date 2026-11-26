@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -434,6 +435,9 @@ type Status struct {
 	Provider   string        `json:"provider"`
 	Models     []ModelStatus `json:"models"`
 	Ready      bool          `json:"ready"`
+	// Warnings are non-fatal states worth saying out loud. The biggest one
+	// today: the same model resident at two dims, paying for two sessions.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Status reports the live state. The health probe runs after releasing the
@@ -442,9 +446,13 @@ func (e *Engine) Status(ctx context.Context) Status {
 	e.mu.Lock()
 	st := Status{Collection: e.cfg.Index.Collection, Model: e.cfg.Defaults.Embedding}
 	providers := map[string]bool{}
+	byModel := map[string][]int{}
 	for k, v := range e.embedders {
 		st.Embedders = append(st.Embedders, k)
 		providers[v.Provider()] = true
+		if id, dims, ok := splitEmbedKey(k); ok {
+			byModel[id] = append(byModel[id], dims)
+		}
 	}
 	switch len(providers) {
 	case 1:
@@ -468,6 +476,18 @@ func (e *Engine) Status(ctx context.Context) Status {
 	sort.Strings(st.Embedders)
 	sort.Strings(st.Rerankers)
 	sort.Slice(st.Models, func(i, j int) bool { return st.Models[i].Key < st.Models[j].Key })
+	for id, dims := range byModel {
+		if len(dims) < 2 {
+			continue
+		}
+		sort.Ints(dims)
+		parts := make([]string, len(dims))
+		for i, d := range dims {
+			parts[i] = strconv.Itoa(d)
+		}
+		st.Warnings = append(st.Warnings, fmt.Sprintf("%s está cargado dos veces: %s (dos sesiones, dos veces los pesos)", id, strings.Join(parts, " y ")))
+	}
+	sort.Strings(st.Warnings)
 	st.Ready = e.store.Health(ctx) == nil
 	return st
 }
@@ -875,4 +895,21 @@ func num(v any) int {
 	default:
 		return 0
 	}
+}
+
+// splitEmbedKey splits "embed:<model>/<dims>" into its parts.
+func splitEmbedKey(key string) (model string, dims int, ok bool) {
+	rest, found := strings.CutPrefix(key, "embed:")
+	if !found {
+		return "", 0, false
+	}
+	slash := strings.LastIndexByte(rest, '/')
+	if slash <= 0 {
+		return "", 0, false
+	}
+	d, err := strconv.Atoi(rest[slash+1:])
+	if err != nil {
+		return "", 0, false
+	}
+	return rest[:slash], d, true
 }
