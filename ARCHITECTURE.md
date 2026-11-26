@@ -127,8 +127,9 @@ El catálogo tampoco: las dos entradas cargan el mismo con `registry.LoadEffecti
 
 ## Lo que falta
 
-- **Grafo cross-file**: regenerado el 2026-11-26 con `--code-only` (2.495 nodos, 9.592 aristas, sin
-  etiquetas semánticas). Se consulta con
-  `graphify explain "<símbolo>" --graph docs/graph/graphify-out/graph.json`; la ruta por defecto del
-  binario es `./graphify-out`, no `docs/graph`.
+- **Grafo cross-file**: regenerado el 2026-11-26 sobre **código de producción** (989 nodos, 2.583
+  aristas, 56 comunidades). Los `_test.go` quedan afuera con `--exclude '*_test.go'`: incluidos, los
+  hubs del reporte son archivos de test y el mapa de arquitectura se pierde. Sin etiquetas semánticas
+  (los nombres son `Community N`); se consulta con
+  `graphify explain "<símbolo>" --graph docs/graph/graphify-out/graph.json`.
 - **Nada más de arquitectura**: `wiring` y `doctor` existen y `db` tiene el caso de uso de creación.
