@@ -96,6 +96,22 @@ todo lo que no aparece en la lista.
 - **Errores:** modelo no instalado, Qdrant caído o error de parseo → el error
   correspondiente; con `--chunks` se cuentan los chunks antes de indexar.
 
+### Crear y reindexar una base
+
+`dbCreate` resuelve el modelo (catálogo, instalado, dims efectivas), abre el store y le pide a
+`internal/db` la operación completa: `CreateWithCollection` registra la base **y** deja su
+colección lista, con rollback si la colección no se puede dejar. El CLI no sabe qué pasa con la
+colección: sólo pasa el store y recibe el `Meta` final.
+
+`dbReindex` hace lo mismo con la generación: `CreateNextGeneration` calcula el nombre libre
+(`-v2`, `-v3`…) y registra la base nueva sobre el mismo corpus. El nombre de la generación lo
+calcula `internal/db`, no el CLI.
+
+- **Entrada:** los flags (`--name`, `--model`, `--new-model`) y el corpus.
+- **Salida:** las mismas líneas de siempre (base, origen, colección, modelo / nueva generación y
+  siguiente paso).
+- **Errores:** los de `internal/db` y los del store, sin cambios.
+
 ### Configuración por clave
 
 `getKey`, `setKey` y `resetKey` trabajan sobre claves con punto
@@ -163,7 +179,7 @@ inexistente, modelo no instalado, store caído).
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
 | `main.go` | 171 | El arranque: el despacho por tabla (`commands`), versión, ayuda, carga de config y los helpers genéricos (`truncate`, `orNone`, `splitList`…) | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry`, `internal/runtime` |
-| `cmd_db.go` | 480 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
+| `cmd_db.go` | 466 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
 | `cmd_models.go` | 345 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
 | `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
 | `cmd_config.go` | 302 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
@@ -206,9 +222,9 @@ declaración y la siguiente.
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
 | `dbDocs` | 84 | Lista los documentos del manifiesto con ventana `--offset`/`--limit`, en tabla o JSON |
-| `dbCreate` | 76 | Crea la base y su colección en Qdrant, con rollback si la colección no se puede dejar lista |
+| `dbCreate` | 70 | Crea la base con su colección: resuelve el modelo, pide a `internal/db` la operación completa (que hace el rollback) e imprime las cuatro líneas |
 | `dbStats` | 79 | Cuenta archivos y chunks por extensión desde el manifiesto, en tabla o JSON |
-| `dbReindex` | 65 | Reindexa una base con otro modelo, creando la colección de destino |
+| `dbReindex` | 57 | Reindexa una base con otro modelo: pide la siguiente generación a `internal/db` e imprime los dos pasos siguientes |
 | `dbRemove` | 60 | Borra la base y su colección, con las comprobaciones de `--force` |
 
 ### Bloques de `cmd_index.go`
@@ -292,6 +308,15 @@ declaración y la siguiente.
 - **Alternativa descartada:** solo motor local, o solo daemon.
 - **Costo:** una caída del daemon se traduce en una carga de modelo en el
   cliente; `--local` permite elegir el camino explícitamente.
+
+### El CLI no sabe qué pasa con la colección
+
+- **Por qué:** la garantía de "la base y su colección, o nada" es una regla del dominio. En el CLI
+  era un `defer` con un `_ = mgr.Remove(...)` al lado: nadie lo podía testear sin levantar
+  Qdrant, y por eso no estaba testeado.
+- **Alternativa descartada:** dejar el rollback en el CLI.
+- **Costo:** el CLI abre el store antes de crear la base (el puerto se pasa ya construido) y no
+  puede registrar una base sin su colección.
 
 ### `resetKey` edita el YAML crudo
 
