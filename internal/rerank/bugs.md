@@ -495,6 +495,104 @@ el tokenizer (que es de Rust).
 
 ---
 
+
+---
+
+## Tanda adversarial (2026-11-26) — la suite nueva
+
+Cuatro hallazgos, fijados por tests que afirman el comportamiento actual (llevan el comentario
+`// BUG:` con la inversión pendiente). Ningún código de producción se tocó.
+
+## ALTO — `Close` libera el tokenizer mientras `Score` todavía está codificando
+
+**Dónde:** `internal/rerank/rerank.go:198-216` (`Close`) contra `:222-249` (`Score`).
+
+**Qué se rompe:** `Close` toma `r.mu`, pero **`Score` no la toma para codificar**: arma los pares
+con `r.buildPair(query, p)` **antes** de cualquier lock, y `buildPair` llama al tokenizer de Rust.
+Un `Close` que cae en esa ventana libera el tokenizer (`r.tok.Close()`) mientras la librería nativa
+está codificando sobre él.
+
+**Impacto:** la memoria del tokenizer es nativa y la librería no es reentrante: codificar sobre un
+tokenizer cerrado es un `SIGSEGV` o una corrupción de memoria, no un error. Es la misma clase de
+problema que el ALTO de `internal/embed` (`Close` sin `o.mu`), pero acá el hueco es más ancho:
+toda la codificación de los pasajes queda fuera del lock.
+
+**Test:** `TestCloseIsNotSerializedWithTheEncoding`
+(`internal/rerank/adversarial_test.go`). El test exige que `Close` **no** espere a la codificación:
+eso es lo que hace hoy. Cuando se arregle, invertirlo: `Close` tiene que serializarse con el
+encoding.
+
+**Fix propuesto:** `Score` tiene que tomar `r.mu` (o un `RLock`) alrededor de `buildPair`, o
+`buildPair` tiene que tomar el lock por sí mismo. Con un `sync.RWMutex` el `Close` esperaría a los
+lectores.
+
+---
+
+## MEDIO — El escáner del tokenizer depende del orden de las claves: los `added_tokens` que van después de `model` no se leen
+
+**Dónde:** `internal/rerank/rerank.go:556-720` (`specialIDs` y sus escáneres).
+
+**Qué se rompe:** el escáner lee el archivo de arriba abajo y **se detiene en la clave `model`**. Los
+`added_tokens` que están **después** de `model` en el archivo nunca se leen. Un tokenizer que
+declara los marcadores (`<s>`, `</s>`) **sólo** en los `added_tokens`, y que pone `model` primero,
+es rechazado aunque el archivo declare los dos marcadores: el error dice que el tokenizer no
+declara `<s>` y `</s>`.
+
+**Impacto:** el tokenizer de un modelo cuyo archivo tenga ese orden no carga y el reranker se niega
+a abrir. Hoy no muerde al catálogo: los dos tokenizers del catálogo declaran los marcadores **en el
+vocabulario** además de en los `added_tokens`, y ponen `added_tokens` antes de `model`. Es una
+trampa para el próximo modelo que se agregue al catálogo.
+
+**Test:** `TestSpecialIDsMissesTheMarkersWhenTheAddedTokensComeAfterTheModel`
+(`internal/rerank/adversarial_test.go`). El test exige el **error** ("does not declare"): eso es lo
+que pasa hoy. Cuando se arregle, invertirlo: los ids tienen que aparecer.
+
+**Fix propuesto:** el escáner tiene que recorrer el archivo entero, o leer `added_tokens` con un
+`json.RawMessage` y deserializarlo en un segundo pase.
+
+---
+
+## MEDIO — Un `format` que no es `qwen3` se trata como XLM-R sin error ni aviso
+
+**Dónde:** `internal/rerank/rerank.go:115-122` (`New`) y `:334-360` (`buildPair`).
+
+**Qué se rompe:** la condición es `if opts.Format != "qwen3"`. Cualquier otra cosa --`"Qwen3"`,
+`"qwen-3"`, `"qwen3 "`, `"xlmr2"`, `""`-- toma el camino de la plantilla XLM-R, sin error y sin
+aviso. Un typo en el `rerank_format` del catálogo convierte un reranker ChatML en uno de
+cross-encoder: los scores salen, pero el modelo no está receives la consulta como una instrucción.
+
+**Impacto:** silencioso y con resultados plausibles. El modelo equivocado no falla: rankea. Es la
+misma clase de bug que el "MEDIO — `NewORT` no valida el modo de pooling contra el modelo" de
+`internal/embed`, del mismo autor y con la misma consecuencia.
+
+**Test:** `TestUnknownFormatFallsBackToTheXlmrTemplate`
+(`internal/rerank/adversarial_test.go`). El test exige la plantilla XLM-R para un format
+inventado: eso es lo que pasa hoy. Cuando se arregle, invertirlo: un format desconocido tiene que
+ser un error.
+
+**Fix propuesto:** `New` valida `opts.Format ∈ {"qwen3", "xlmr"}` y falla con el resto.
+
+---
+
+## BAJO — El error de un tokenizer que no existe no dice qué archivo faltó
+
+**Dónde:** `internal/rerank/rerank.go:115-122` (`New`), el camino de `specialIDs`.
+
+**Qué se rompe:** cuando el archivo del tokenizer no está, el error que sale es el crudo del
+`open`: `open /ruta/al/tokenizer.json: no such file or directory`. Nunca dice que el archivo que
+falta es el *tokenizer*, y el constructor lo propaga sin envolver (el camino de `openTokenizer` sí
+dice `rerank: tokenizer: ...`).
+
+**Impacto:** diagnóstico. El caller ve una ruta y tiene que adivinar si el archivo que falta es el
+modelo o el tokenizer. Con las dos rutas en la misma configuración, la adivinanza es fácil de
+equivocar.
+
+**Test:** `TestNewReportsATokenizerThatDoesNotOpen`
+(`internal/rerank/adversarial_errors_test.go`). El test exige el error crudo de hoy. Cuando se
+arregle, invertirlo: el error tiene que decir "tokenizer".
+
+**Fix propuesto:** envolver el error de `specialIDs` en `New` con `fmt.Errorf("rerank: tokenizer: %w", err)`.
+
 ## Refactors (no son bugs)
 
 ### R-1 — `runBatch` recalcula el batch y el tensor en cada llamada
