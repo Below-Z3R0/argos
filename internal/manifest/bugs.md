@@ -1279,3 +1279,73 @@ BUG-1 a BUG-6 son de la revisión del 2026-11-18. BUG-7 a BUG-13 son de la
 - **Falta una forma de verificar contra Qdrant.** El manifiesto no puede saber
   si los ids que guarda siguen existiendo. Un `Verify` que compare el manifiesto
   contra la colección detectaría los BUG-1 y BUG-4 antes de que hagan daño.
+
+
+---
+
+## Tanda adversarial `mod/test-documento` (2026-11-26)
+
+Se atacó la base del manifiesto con lo que el encargo pedía: `manifest.db`
+corrupto, una entrada con el hash que no coincide, la base borrada a mano y
+dos procesos escribiendo a la vez. Los tests viven en `adversarial_test.go`.
+
+| ID | `archivo:línea` | Sev. | Qué se rompe |
+|---|---|---|---|
+| BUG-14 | `manifest.go:166-190` | **media** | `Put` y `Delete` no marcan la falla de la base con `ErrDatabase`: el error sale pelado |
+| BUG-15 | `manifest.go:59-87` | **media** | el manifiesto no se da cuenta de que su archivo fue borrado o reemplazado: las escrituras siguientes van a un inode sin nombre |
+
+### BUG-14 · `manifest.go:166-190` · `Put` y `Delete` no marcan `ErrDatabase` · **media**
+
+**Dónde:** `internal/manifest/manifest.go:166-180` (`Put`) y `:183-189`
+(`Delete`), contra `manifest.go:130` (`Get`) y `:230` (`AllWithCorrupt`).
+
+**Qué se rompe:** el módulo define `ErrDatabase` para distinguir "la base se
+cayó" de "el dato está dañado", y `Get` y `All` lo usan. `Put` y `Delete`
+no: su error es el de bbolt pelado (`database not open`).
+
+**Cómo se reproduce:** `TestPutOnAClosedManifestIsNotADatabaseError` y
+`TestDeleteOnAClosedManifestIsNotADatabaseError` — con el manifiesto
+cerrado, `errors.Is(err, ErrDatabase)` da `false`.
+
+**Impacto:** el llamador no puede distinguir "la base se cayó" de "el estado
+era inválido", que es justo la distinción que el tipo existe para hacer. En
+`ingest`, un `Put` que falla porque la base se cayó y un `Put` que falla
+porque el estado no describe ningún archivo llevan al mismo camino, y el
+mensaje que ve el operador no dice qué pasó.
+
+### BUG-15 · `manifest.go:59-87` · el manifiesto no ve que su archivo fue reemplazado · **media**
+
+**Dónde:** `internal/manifest/manifest.go:59-87`, `Open`.
+
+**Qué se reproduce:** `TestTheManifestDoesNotNoticeThatItsFileWasReplaced`.
+
+**Qué se rompe:** bbolt tiene el archivo abierto por descriptor. Si el
+archivo se borra (o se reemplaza) mientras el proceso lo tiene abierto, las
+escrituras siguientes van al inode viejo, que ya no tiene nombre: el
+manifiesto acepta las escrituras **sin error** y el estado desaparece.
+
+**Cómo se reproduce:** se abre el manifiesto, se borra el archivo, se hace un
+`Put` (sale bien), se cierra y se abre de nuevo: el manifiesto nuevo está
+**vacío**.
+
+**Impacto:** el caso real es el operador que borra `manifest.db` para
+empezar de cero con el indexador corriendo: el indexador sigue escribiendo
+en el archivo viejo y el manifiesto nuevo queda vacío. La próxima corrida
+cree que no hay nada indexado y reindexa el vault entero, sin que ningún
+error diga qué pasó. La segunda mitad del daño es que el manifiesto viejo
+sigue en memoria: el prune de esa corrida razona sobre un estado que ya no
+existe en el disco.
+
+### Lo que NO se rompió
+
+- **`manifest.db` corrupto:** `Open` falla con `invalid database` y **no
+  pisa el archivo** (`TestOpenFailsOnGarbageFileAndKeepsIt`, preexistente).
+- **Una entrada con el hash que no coincide:** `Get` devuelve el estado
+  guardado y el `rel` de la clave (preexistente).
+- **Dos procesos escribiendo a la vez:** bbolt serializa con el lock del
+  archivo y el segundo `Open` dice que otro proceso lo tiene
+  (`TestSecondOpenOfTheSameFileTimesOut`,
+  `TestOpenSaysWhenAnotherProcessHoldsTheManifest`, preexistentes).
+- **`Open` sobre un directorio** (`TestOpenOnADirectoryFailsWithAClearError`)
+  y **sobre un padre que es un archivo**
+  (`TestOpenOnAPathWhoseParentIsAFileFails`): el error dice qué pasó.

@@ -122,3 +122,20 @@ siempre" a "el mensaje culpa a otro proceso solo cuando es el lock".
 - **Prune end-to-end.** Igual motivo: el prune es de `ingest`.
 - **Multi-proceso.** El test del lock cubre el caso de un segundo `Open` en el mismo
   proceso, que es el mismo `flock`. Dos procesos reales se comportan igual.
+
+
+---
+
+## `adversarial_test.go` (nuevo, `mod/test-documento`)
+
+Ataque a la base del manifiesto.
+
+| Test | Qué afirma |
+|---|---|
+| `TestPutOnAClosedManifestIsNotADatabaseError` | **BUG-14**: `Put` sobre un manifiesto cerrado no marca la falla con `ErrDatabase` |
+| `TestDeleteOnAClosedManifestIsNotADatabaseError` | **BUG-14**: lo mismo en `Delete` |
+| `TestTheManifestDoesNotNoticeThatItsFileWasReplaced` | **BUG-15**: con el archivo borrado a mano, el `Put` sale bien y el estado se pierde: el manifiesto nuevo queda vacío |
+| `TestOpenOnADirectoryFailsWithAClearError` | `Open` sobre un directorio falla con un error que dice qué pasó |
+| `TestOpenOnAPathWhoseParentIsAFileFails` | `Open` con un padre que es un archivo falla al crear el directorio |
+
+Cobertura del paquete: **100,0 %** (mismo piso que antes de la tanda).

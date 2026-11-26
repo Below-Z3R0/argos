@@ -370,3 +370,187 @@ siempre está vacío: es ruido en la firma.
 
 `html.go:13`: "HTML extracts headings (h1-h3)". El código (`html.go:95`) maneja los seis
 niveles. El comentario quedó viejo; el README de este módulo ya dice h1–h6.
+
+
+---
+
+## Tanda adversarial `mod/test-documento` (2026-11-26)
+
+Once casos atacados con entradas raras (DOCX con `<w:br/>`, PDF con bytes que
+no son UTF-8, HTML con `<title>` sin cerrar, Markdown con finales de línea CR).
+Cada entrada tiene su test en `adversarial_test.go`, que **afirma el
+comportamiento actual**: cuando se arregle, hay que invertir el test.
+
+| ID | `archivo:línea` | Sev. | Qué se rompe |
+|---|---|---|---|
+| BUG-15 | `docx.go:40-42` | **media** | de dos `<w:t>` en la misma corrida `<w:r>` solo se indexa el último |
+| BUG-16 | `docx.go:40-42` | **baja** | el `<w:tab/>` de Word se pierde y las palabras quedan pegadas |
+| BUG-17 | `docx.go:178-188` | **media** | el texto de un enlace se escribe al final del párrafo, no en su lugar |
+| BUG-18 | `pdf.go:61` | **media** | el PDF no sanea el UTF-8 inválido: los bytes llegan al cuerpo del chunk |
+| BUG-19 | `html.go:104-124` | **media** | el HTML no sanea el UTF-8 inválido (BUG-12 lo arregló en `markdown.go` y `text.go`, no acá) |
+| BUG-20 | `html.go:105` | **media** | un `<title>` sin cerrar se come el documento entero y lo deja sin secciones |
+| BUG-21 | `html.go:103` | **media** | un `<nav>`/`<script>` sin cerrar descarta todo el resto del documento en silencio |
+| BUG-22 | `markdown.go:207` | **baja** | las almohadillas de cierre del ATX (`## Título ##`) no se quitan |
+| BUG-23 | `markdown.go:207` | **baja** | el heading setext (`Título\n=====`) no se reconoce: el documento pierde su estructura |
+| BUG-24 | `markdown.go:207` | **baja** | `#\tTítulo` (tabulador) no es un heading: CommonMark lo acepta |
+| BUG-25 | `markdown.go:42` | **media** | los finales de línea CR solos no se cortan: el `.md` se lee entero y el cuerpo de la sección queda vacío |
+| BUG-26 | `markdown.go:161-171` | **baja** | un heading vacío empuja una miga vacía y el hijo queda con la miga `" > Sub"` |
+| BUG-27 | `text.go:26` | **baja** | el BOM de UTF-8 no se quita en `text.go` (BUG-03 lo arregló en `markdown.go`) |
+
+### BUG-15 · `docx.go:40-42` · de dos `<w:t>` en la misma corrida solo se indexa el último · **media**
+
+**Dónde:** `internal/parse/docx.go:40-42`, el tipo `docxParagraph`.
+
+```go
+Runs []struct {
+    Text string `xml:"t"`
+} `xml:"r"`
+```
+
+**Qué se rompe:** el campo `Text` es uno solo por corrida. Cuando una
+corrida de Word trae dos `<w:t>` (lo habitual cuando el texto tiene un
+`<w:tab/>`, un `<w:br/>` o un cambio de formato en el medio), la segunda
+pieza **pisa** a la primera y la primera se pierde del índice.
+
+**Cómo se reproduce:** `TestDOCXTextBeforeABreakIsLost` — un párrafo con
+`<w:r><w:t>linea</w:t><w:br/><w:t>lineb</w:t></w:r>` produce el cuerpo
+`"lineb"`: la palabra "linea" no está en ningún lado.
+
+**Impacto:** contenido escrito que no se puede buscar. El `.docx` se indexa
+igual y el síntoma es invisible: el archivo aparece en el índice y le faltan
+partes. El impacto real depende de cuántos `.docx` del vault traigan texto
+partido en varias `<w:t>` de la misma corrida, que es la forma normal de
+Word.
+
+### BUG-16 · `docx.go:40-42` · el `<w:tab/>` de Word se pierde · **baja**
+
+**Cómo se reproduce:** `TestDOCXTabBetweenRunsGluesTheWords` — el cuerpo es
+`"unodos"` en vez de `"uno dos"`.
+
+**Impacto:** el tokenizador cuenta una palabra donde el autor escribió dos.
+El contenido está, pero la búsqueda por una de las dos palabras no lo
+encuentra. Es el mismo efecto que BUG-16 de `chunk` (la frase partida), pero
+del lado del parser.
+
+### BUG-17 · `docx.go:178-188` · el texto del enlace se escribe al final · **media**
+
+**Dónde:** `internal/parse/docx.go:178-188`, `paragraphText`.
+
+```go
+for _, r := range p.Runs { text.WriteString(r.Text) }
+for _, link := range p.Links { for _, r := range link.Runs { text.WriteString(r.Text) } }
+```
+
+**Qué se rompe:** el texto de las corridas normales se escribe primero y el
+de los enlaces después, sin importar en qué orden venían en el XML. Un
+párrafo con un enlace en el medio queda con las palabras desordenadas.
+
+**Cómo se reproduce:** `TestDOCXHyperlinkTextIsMovedToTheEnd` — el cuerpo es
+`"antes despuesLINK"` cuando el autor escribió `"antes LINK despues"`.
+
+**Impacto:** el embedding de un párrafo con enlaces representa el texto en
+otro orden. En una búsqueda por frase, el párrafo no matchea.
+
+### BUG-18 · `pdf.go:61` · el PDF no sanea el UTF-8 inválido · **media**
+
+**Dónde:** `internal/parse/pdf.go:61`, el texto que sale de `pdftotext`.
+
+**Qué se rompe:** BUG-12 (arreglado) sanea el UTF-8 inválido en
+`markdown.go` y en `text.go`, pero `pdf.go` copia la salida de `pdftotext`
+tal cual. Un PDF con una capa de texto mal codificada mete bytes inválidos
+en el cuerpo del chunk.
+
+**Cómo se reproduce:** `TestPDFInvalidUTF8ReachesTheBody` — un `pdftotext`
+falso que devuelve `caf\xff\xe1 texto`.
+
+**Impacto:** el tokenizador del modelo decodifica los bytes inválidos como
+basura y el vector no representa el contenido. Es el mismo bug que BUG-12,
+en un pathway que quedó sin el arreglo.
+
+### BUG-19 · `html.go:104-124` · el HTML no sanea el UTF-8 inválido · **media**
+
+El mismo razonamiento que BUG-18, del lado del HTML. `TestHTMLInvalidUTF8ReachesTheBody`.
+
+### BUG-20 · `html.go:105` · un `<title>` sin cerrar se come el documento · **media**
+
+**Dónde:** `internal/parse/html.go:105`, el flag `inTitle`.
+
+**Qué se rompe:** `inTitle` se baja en el `</title>`. Si el `</title>` nunca
+llega, el flag queda arriba y **todo** el texto que sigue va al título: el
+documento queda con cero secciones y su contenido no se indexa.
+
+**Cómo se reproduce:** `TestHTMLUnclosedTitleSwallowsTheBody` — el título
+sale `"Sin cerrar<body><p>texto</p></body></html>"` y no hay ninguna sección.
+
+**Impacto:** el archivo se indexa sin una sola sección. No es un error: es
+un archivo vacío en el índice, que es peor porque no dice nada.
+
+### BUG-21 · `html.go:103` · un `<nav>` sin cerrar descarta el documento · **media**
+
+**Dónde:** `internal/parse/html.go:103`, el contador `inSkip`.
+
+**Qué se rompe:** `inSkip` sube con `<nav>`, `<script>`, `<style>`,
+`<header>` y `<footer>`, y baja con el tag de cierre. Sin el cierre, el
+contador queda arriba y todo el resto del documento se descarta.
+
+**Cómo se reproduce:** `TestHTMLUnclosedNavDropsTheRestOfTheDocument` — el
+documento queda con cero secciones.
+
+**Impacto:** el mismo que BUG-20: contenido perdido en silencio.
+
+### BUG-22 a BUG-24 · `markdown.go:207` · los bordes de CommonMark · **baja**
+
+Tres casos del mismo lugar, el recognizer de headings:
+
+- **BUG-22:** `## Título ##` deja el heading en `"Título ##"`. La miga y el
+  encabezado de cada chunk de esa sección llevan un `##` pegado.
+  `TestMarkdownClosingHashesStayInTheHeading`.
+- **BUG-23:** el heading setext (`Título` abajo de `=====`) no se reconoce:
+  el texto del título queda como cuerpo y el documento pierde su estructura.
+  `TestMarkdownSetextHeadingIsNotASection`.
+- **BUG-24:** `#\tTítulo` (tabulador en vez de espacio) no es un heading.
+  `TestMarkdownHeadingAfterATabIsNotAHeading`.
+
+**Impacto:** degradan la búsqueda (la miga y el título) pero no pierden
+contenido: el texto del documento llega igual al índice.
+
+### BUG-25 · `markdown.go:42` · los finales de línea CR solos no se cortan · **media**
+
+**Dónde:** `internal/parse/markdown.go:42`, el `ReadString('\n')` del lector
+por líneas.
+
+**Qué se rompe:** el parser corta por `\n` y quita el `\r` final, pero un
+archivo con finales de línea CR (Mac clásico, sin `\n`) se lee como **una
+sola línea**: el texto del archivo termina dentro del heading y el cuerpo
+de la sección queda vacío.
+
+**Cómo se reproduce:** `TestMarkdownWithOnlyCarriageReturnsLosesTheBody` — un
+`.md` con `"# A\r\rtexto B\r"` produce una sección con cuerpo `""` y el
+heading `"A\r\rtexto B"`.
+
+**Impacto:** **contenido perdido**. El archivo se indexa sin cuerpo y su
+texto no se puede buscar. Es el bug más caro de esta tanda en `parse`
+porque el archivo no da ninguna señal: se indexa, aparece en el índice, y
+está vacío.
+
+### BUG-26 · `markdown.go:161-171` · un heading vacío rompe la miga de sus hijos · **baja**
+
+**Dónde:** `internal/parse/markdown.go:161-171`, `start()`.
+
+**Qué se rompe:** un heading vacío (`## ` con nada después) empuja una
+sección de nivel 2 con la miga `""`. El heading de nivel 3 que viene
+después cuelga de ella y su miga queda `" > Sub"`: con el separador
+adelante.
+
+**Cómo se reproduce:** `TestMarkdownEmptyHeadingBreaksTheBreadcrumbOfItsChildren`.
+
+**Impacto:** la miga viaja al encabezado de cada chunk del subárbol y al
+campo `heading` del payload: el filtro por heading no encuentra nada.
+
+### BUG-27 · `text.go:26` · el BOM de UTF-8 no se quita · **baja**
+
+**Dónde:** `internal/parse/text.go:26`.
+
+BUG-03 (arreglado) quita el BOM en `markdown.go`. `text.go` no lo hace: la
+primera palabra de un `.txt` con BOM queda con un `\ufeff` adelante y el
+tokenizador la cuenta como un token distinto. `TestTextKeepsTheByteOrderMark`.
