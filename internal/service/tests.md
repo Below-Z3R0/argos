@@ -277,3 +277,11 @@ go vet ./internal/service/... && gofmt -l internal/service/   # limpio
 | `TestStatusWarnsWhenTheSameModelIsResidentAtTwoDims` | el mismo modelo a 1 y a 2 dims → un warning que nombra las dos medidas y los dos pesos |
 | `TestStatusDoesNotWarnWithASingleDims` | una sola dims → sin warnings |
 | `TestSplitEmbedKey` | el parser de `embed:<modelo>/<dims>`: rechaza `rerank:`, sin `/` y dims no numéricas |
+
+## `rss_test.go` (2026-11-26)
+
+| Test | Qué fija |
+|---|---|
+| `TestParseRSSMB` | el parser de `/proc/self/status`: valor normal, ausente, basura y vacío → `-1` |
+| `TestRSSDelta` | el delta nunca se inventa: si falta una punta, `-1`; si bajó, `0` |
+| `TestStatusReportsTheProcessRSS` | en Linux `Status().RSSMB` es un número medido, no el marcador de desconocido |

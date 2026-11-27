@@ -184,3 +184,11 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 - **`models sync`**: está cubierto el caso sin modelos y el de un id que no
   existe. El hash de los archivos, no: `models sync --from-store` sobre un
   modelo con los archivos en disco.
+
+## `doctor --mem` (2026-11-26)
+
+| Test | Qué fija |
+|---|---|
+| `TestSizeMB`, `TestMemUsageMB` | el parser de `docker stats` (`210MiB / 2GiB`) y las unidades que no conoce |
+| `TestMBNeverPrintsAZeroForUnknown` | `-1` se imprime `---`; `0` es `0 MB` |
+| `TestPrintMemNestsTheModelsUnderTheProcess` | los modelos van debajo de `argosd` con su delta y la tabla dice que no se suman |
