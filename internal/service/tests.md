@@ -222,6 +222,8 @@ factory (`Factories.Embedder`) es la costura. Ningún test la exercise con ONNX.
 | `TestSearchWithAMissingCollectionDoesNotTouchTheModel` | La colección que no está corta la búsqueda y el embedder nunca se construye |
 | `TestSearchWithoutACollectionConfiguredIsAnInvalidRequest` | Sin `index.collection` el error es `ErrInvalidRequest` y el mensaje dice qué configurar |
 | `TestSearchTellsWhichCollectionIsMissing` | El mensaje nombra la colección que falta |
+| `TestResolveWithoutACollectionFailsWithAnActionableMessage` | `Resolve("")` sin colección configurada falla con `ErrInvalidRequest` y el hint de `index.collection` |
+| `TestResolveWithACollectionUsesIt` | La colección configurada es la que resuelve la base por defecto |
 
 ## 3. Qué se skipea y por qué
 

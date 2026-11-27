@@ -204,6 +204,9 @@ func cmdSnapshot(args []string) error {
 		return err
 	}
 	collection := cfg.Index.Collection
+	if collection == "" && dbName == "" {
+		return fmt.Errorf("no hay colección configurada; usá --db <base> o poné index.collection en la configuración")
+	}
 	if dbName != "" {
 		mgr := dbpkg.New(filepath.Join(cfg.Paths.Home, "dbs"))
 		meta, err := mgr.Get(dbName)

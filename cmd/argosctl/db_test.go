@@ -55,7 +55,7 @@ func TestDBCreateNeedsExactlyOnePath(t *testing.T) {
 	cfg := testConfig(t, home)
 
 	for _, args := range [][]string{nil, {"a", "b"}} {
-		err := dbCreate(cfg, mgr, args)
+		_, err := dbCreate(cfg, mgr, args)
 		if !errors.Is(err, errUsage) {
 			t.Fatalf("db create %v: se esperaba un error de uso, vino %v", args, err)
 		}
@@ -73,7 +73,7 @@ func TestDBCreateRefusesAModelThatIsNotInstalled(t *testing.T) {
 
 	// El modelo del catálogo por defecto no está instalado: la base no se
 	// puede crear y hay que decirlo antes de tocar el vector store.
-	err := dbCreate(cfg, mgr, []string{corpus})
+	_, err := dbCreate(cfg, mgr, []string{corpus})
 	if err == nil {
 		t.Fatal("db create con un modelo sin instalar tuvo que fallar")
 	}
@@ -96,7 +96,7 @@ func TestDBCreateRollsBackWhenQdrantIsUnreachable(t *testing.T) {
 	}
 
 	out, _ := captureOutput(t, func() {
-		err := dbCreate(cfg, mgr, []string{corpus, "--name", "notas"})
+		_, err := dbCreate(cfg, mgr, []string{corpus, "--name", "notas"})
 		if err == nil {
 			t.Fatal("db create sin Qdrant tuvo que fallar")
 		}
@@ -137,7 +137,7 @@ func TestDBCreateAcceptsTheFlagsBeforeOrAfterThePath(t *testing.T) {
 		{corpus, "--name", "dos", "--model", "qwen3-embed-0.6b"},
 	} {
 		captureOutput(t, func() {
-			err := dbCreate(cfg, mgr, args)
+			_, err := dbCreate(cfg, mgr, args)
 			if err == nil {
 				t.Fatal("db create sin Qdrant tuvo que fallar")
 			}

@@ -394,7 +394,11 @@ func TestConfigGetNeedsExactlyOneKey(t *testing.T) {
 	}
 }
 
-func TestConfigGetPrintsTheValueOfTheKey(t *testing.T) {
+// TestConfigGetPrintsTheEmptyCollectionWhenThereIsNone es el test invertido
+// del que decía que el default de index.collection era "argos_vault": ese
+// nombre no corresponde a ninguna base. Ahora el default es vacío: no hay
+// colección hasta que se cree una base.
+func TestConfigGetPrintsTheEmptyCollectionWhenThereIsNone(t *testing.T) {
 	newHome(t)
 
 	out, _ := captureOutput(t, func() {
@@ -402,8 +406,8 @@ func TestConfigGetPrintsTheValueOfTheKey(t *testing.T) {
 			t.Fatalf("config get: %v", err)
 		}
 	})
-	if strings.TrimSpace(out) != "argos_vault" {
-		t.Fatalf("config get index.collection = %q", strings.TrimSpace(out))
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("config get index.collection = %q, want the empty default", strings.TrimSpace(out))
 	}
 }
 
@@ -495,6 +499,8 @@ func TestResetKeyNeedsAKey(t *testing.T) {
 	}
 }
 
+// TestResetKeyBringsBackTheDefault es el test invertido del que esperaba
+// "argos_vault": el default de index.collection es vacío.
 func TestResetKeyBringsBackTheDefault(t *testing.T) {
 	home := newHome(t)
 
@@ -515,7 +521,7 @@ func TestResetKeyBringsBackTheDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("releer la config: %v", err)
 	}
-	if cfg.Index.Collection != "argos_vault" {
+	if cfg.Index.Collection != "" {
 		t.Fatalf("la clave no volvió al default: collection = %q", cfg.Index.Collection)
 	}
 }
@@ -540,7 +546,7 @@ func TestResetKeyOnlyRemovesThatOneKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("releer la config: %v", err)
 	}
-	if cfg.Index.Collection != "argos_vault" {
+	if cfg.Index.Collection != "" {
 		t.Fatalf("la clave reseteada no volvió al default: %q", cfg.Index.Collection)
 	}
 	if cfg.Index.Dims != 512 {

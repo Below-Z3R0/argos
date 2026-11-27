@@ -218,6 +218,12 @@ func setKey(cfg *config.Config, key, value string) error {
 		}
 		cfg.Search.Hybrid = b
 	case "index.collection":
+		// An empty collection is not a collection: it means "nothing is
+		// configured yet". `config reset index.collection` is the way back
+		// to the default.
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("index.collection no puede quedar vacío; usá `config reset index.collection`")
+		}
 		cfg.Index.Collection = value
 	case "index.dims":
 		if value == "auto" {

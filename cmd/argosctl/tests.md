@@ -193,6 +193,26 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestMBNeverPrintsAZeroForUnknown` | `-1` se imprime `---`; `0` es `0 MB` |
 | `TestPrintMemNestsTheModelsUnderTheProcess` | los modelos van debajo de `argosd` con su delta y la tabla dice que no se suman |
 
+## `index.collection` (2026-11-27, `mod/errores-default`)
+
+La colección del indexado y de la búsqueda sin base: vacía por default, la
+primera base la deja como configuración inicial y `config set` la cambia siempre.
+
+| Test | Qué fija |
+|---|---|
+| `TestConfigSetIndexCollectionChangesItAlways` | `config set index.collection` cambia el valor siempre: un segundo set lo cambia otra vez |
+| `TestConfigSetIndexCollectionRefusesAnEmptyValue` | un `set` con valor vacío falla y dice que la vuelta al default es `config reset`; la config no se toca |
+| `TestSetInitialCollectionSetsItWhenItIsEmpty` | la primera base deja su colección como `index.collection` y lo dice |
+| `TestSetInitialCollectionLeavesAConfiguredCollectionAlone` | una colección ya configurada no se toca: la primera base no pisa la elección del usuario |
+| `TestTheDefaultConfigHasNoCollection` | el default de `index.collection` es vacío: `argos_vault` no era una colección del sistema |
+| `TestAConfigWithoutACollectionIsValid` | una config sin colección es legal (`Validate()` no la rechaza) |
+| `TestTheConfigFileWithoutACollectionLoads` | un archivo sin la clave `collection` carga con el default vacío |
+| `TestTheConfigFileWithACollectionLoads` | un archivo con la clave sigue mandando |
+| `TestTheIndexOfAConfigWithoutACollectionFails` | indexar sin base y sin colección falla con un error que lo dice (no escribe en una colección "") |
+| `TestTheIndexDryRunWithoutACollectionStillListsTheVault` | el dry-run no necesita colección: no escribe nada, así que no hay destino que revisar |
+| `TestConfigGetPrintsTheEmptyCollectionWhenThereIsNone` | **el test invertido**: `config get index.collection` devuelve vacío, no `argos_vault` |
+| `TestResetKeyBringsBackTheDefault` | **el test invertido**: `config reset index.collection` vuelve al default vacío |
+
 ## Los errores del daemon (2026-11-27, `mod/errores-default`)
 
 El camino por `argosd` y los errores que el daemon devuelve.

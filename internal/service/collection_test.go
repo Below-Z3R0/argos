@@ -99,6 +99,43 @@ func TestSearchWithAMissingCollectionDoesNotTouchTheModel(t *testing.T) {
 	}
 }
 
+// TestResolveWithoutACollectionFailsWithAnActionableMessage pins que la
+// resolución de la base por defecto sin colección configurada falla con un
+// mensaje que dice qué hacer: sin colección no hay nada que resolver.
+func TestResolveWithoutACollectionFailsWithAnActionableMessage(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Index.Collection = ""
+	e := New(cfg, catalog(), &fakeStore{}, Factories{
+		Embedder: func(registry.Model, int) (Embedder, error) { return &countingEmbedder{}, nil },
+	})
+
+	_, err := e.Resolve("")
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("error = %v, want ErrInvalidRequest", err)
+	}
+	if !strings.Contains(err.Error(), "index.collection") {
+		t.Fatalf("error = %v, want the hint about index.collection", err)
+	}
+}
+
+// TestResolveWithACollectionUsesIt pins que la colección configurada es la
+// que resuelve la base por defecto.
+func TestResolveWithACollectionUsesIt(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Index.Collection = "mi_coleccion"
+	e := New(cfg, catalog(), &fakeStore{}, Factories{
+		Embedder: func(registry.Model, int) (Embedder, error) { return &countingEmbedder{}, nil },
+	})
+
+	target, err := e.Resolve("")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if target.Collection != "mi_coleccion" {
+		t.Fatalf("collection = %q, want mi_coleccion", target.Collection)
+	}
+}
+
 // TestSearchWithoutACollectionConfiguredIsAnInvalidRequest pins el otro
 // extremo: sin colección configurada no hay nada que buscar y el motor lo
 // dice con el mensaje que dice qué hacer.

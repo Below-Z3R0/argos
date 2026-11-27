@@ -40,14 +40,18 @@ func cmdDB(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%w: db <create|list|info|rm>", errUsage)
 	}
-	cfg, _, err := loadConfig()
+	cfg, cfgPath, err := loadConfig()
 	if err != nil {
 		return err
 	}
 	mgr := dbpkg.New(filepath.Join(cfg.Paths.Home, "dbs"))
 	switch args[0] {
 	case "create":
-		return dbCreate(cfg, mgr, args[1:])
+		meta, err := dbCreate(cfg, mgr, args[1:])
+		if err != nil {
+			return err
+		}
+		return setInitialCollection(cfg, cfgPath, meta.Collection)
 	case "list":
 		return dbList(mgr)
 	case "info":
@@ -65,7 +69,7 @@ func cmdDB(args []string) error {
 	}
 }
 
-func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
+func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) (dbpkg.Meta, error) {
 	// Flags are accepted before or after the path: `db create ~/x --name y`
 	// is what people type, and the stdlib parser stops at the first argument.
 	var name, model string
@@ -87,12 +91,12 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 		}
 	}
 	if len(positional) != 1 {
-		return fmt.Errorf("%w: db create <carpeta> [--name N] [--model M]", errUsage)
+		return dbpkg.Meta{}, fmt.Errorf("%w: db create <carpeta> [--name N] [--model M]", errUsage)
 
 	}
 	cat, err := registry.LoadEffective()
 	if err != nil {
-		return err
+		return dbpkg.Meta{}, err
 	}
 	modelID := model
 	if modelID == "" {
@@ -100,23 +104,23 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 	}
 	m, err := cat.Get(modelID)
 	if err != nil {
-		return err
+		return dbpkg.Meta{}, err
 	}
 	modelStore := wiring.OpenModels(cfg)
 	if _, ok := modelStore.Status(m.Task, m.ID); !ok {
-		return fmt.Errorf("%s no está instalado (argosctl models install %s)", m.ID, m.ID)
+		return dbpkg.Meta{}, fmt.Errorf("%s no está instalado (argosctl models install %s)", m.ID, m.ID)
 	}
 	dims := effectiveDims(m, cfg.Index.Dims)
 	// The dims de la base van a la colección y no se pueden cambiar: una
 	// base con una medida que el modelo no produce queda sin indexar.
 	if err := validateDims(m, dims); err != nil {
-		return err
+		return dbpkg.Meta{}, err
 	}
 	warnTruncation(m, dims)
 
 	st, err := wiring.OpenStore(cfg)
 	if err != nil {
-		return err
+		return dbpkg.Meta{}, err
 	}
 	defer st.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -131,13 +135,29 @@ func dbCreate(cfg config.Config, mgr *dbpkg.Manager, args []string) error {
 		Quantization: cfg.Index.Quantization,
 	})
 	if err != nil {
-		return err
+		return dbpkg.Meta{}, err
 	}
 
 	fmt.Printf("base       %s\n", meta.Name)
 	fmt.Printf("origen     %s\n", meta.Source)
 	fmt.Printf("colección  %s (%d dims, quant %s)\n", meta.Collection, meta.Dims, orNone(meta.Quantization))
 	fmt.Printf("modelo     %s\n", meta.Model)
+	return meta, nil
+}
+
+// setInitialCollection points index.collection at the collection of the base
+// that was just created, but only when it is empty: the first base is the
+// initial configuration of the index. A collection that is already set is
+// the user's choice and this command does not touch it.
+func setInitialCollection(cfg config.Config, cfgPath, collection string) error {
+	if cfg.Index.Collection != "" {
+		return nil
+	}
+	cfg.Index.Collection = collection
+	if err := cfg.Save(cfgPath); err != nil {
+		return fmt.Errorf("la base se creó pero no pude guardar index.collection en %s: %w", cfgPath, err)
+	}
+	fmt.Printf("index.collection  %s (configuración inicial)\n", collection)
 	return nil
 }
 

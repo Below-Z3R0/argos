@@ -87,7 +87,7 @@ func TestDBCreateRefusesDimsTheModelCannotProduce(t *testing.T) {
 	cfg.Index.Dims = 2048
 
 	captureOutput(t, func() {
-		err := dbCreate(cfg, mgr, []string{corpus, "--name", "notas"})
+		_, err := dbCreate(cfg, mgr, []string{corpus, "--name", "notas"})
 		if err == nil {
 			t.Fatal("db create con dims imposibles tuvo que fallar")
 		}
@@ -117,7 +117,7 @@ func TestDBCreateRefusesToTruncateAModelWithoutMRL(t *testing.T) {
 	cfg.Index.Dims = 512
 
 	captureOutput(t, func() {
-		err := dbCreate(cfg, mgr, []string{corpus, "--name", "notas", "--model", "e5-base"})
+		_, err := dbCreate(cfg, mgr, []string{corpus, "--name", "notas", "--model", "e5-base"})
 		if err == nil {
 			t.Fatal("db create con dims truncados sin MRL tuvo que fallar")
 		}

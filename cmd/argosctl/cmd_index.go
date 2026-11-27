@@ -194,6 +194,12 @@ func cmdIndex(args []string) error {
 	if *dry {
 		return nil
 	}
+	if *dbName == "" && cfg.Index.Collection == "" {
+		// Indexar sin base usa la colección de la config. Si no hay
+		// ninguna, no hay destino: indexar a una colección vacía
+		// escribiría en un sitio que nadie busca.
+		return fmt.Errorf("no hay colección configurada; usá --db <base> o poné index.collection en la configuración")
+	}
 	return runIndex(cfg, walked, chunkCfg, *full, manifestPath, partial, baseDims)
 }
 
