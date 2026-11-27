@@ -31,6 +31,10 @@ var (
 	ErrInvalidRequest   = errors.New("invalid request")
 	ErrModelUnavailable = errors.New("model unavailable")
 	ErrStoreUnavailable = errors.New("store unavailable")
+	// ErrCollectionNotFound marks a collection that is not in the store.
+	// It is a 404 and not a 503: reintentar no la hace aparecer, y el
+	// que tiene que cambiar algo es el que pide la búsqueda.
+	ErrCollectionNotFound = errors.New("collection not found")
 	// ErrInsufficientRAM marks a load refused by the RAM guard. It is a
 	// distinct sentinel so a caller can tell "this machine has no room" from
 	// "the model is broken"; it still satisfies errors.Is(err,
@@ -53,7 +57,27 @@ type Store interface {
 	Search(ctx context.Context, collection string, vector []float32, limit int, filter map[string]string) ([]runtime.Hit, error)
 	SearchHybrid(ctx context.Context, collection string, dense []float32, sparseIdx []uint32, sparseVal []float32, limit int, filter map[string]string) ([]runtime.Hit, error)
 	Health(ctx context.Context) error
+	// CollectionExists is the preflight: it says whether a collection is
+	// there. The engine asks before it loads a model, so a missing
+	// collection is not masked by a RAM error.
+	CollectionExists(ctx context.Context, collection string) (bool, error)
 }
+
+// CollectionNotFoundError names the collection that is missing and says what
+// to do about it. It is a distinct type and not only a message: the API maps
+// it to 404 and the CLI shows it as it is.
+type CollectionNotFoundError struct {
+	Collection string
+}
+
+// Error is the message the user reads: the name of the collection and the
+// two ways out.
+func (e *CollectionNotFoundError) Error() string {
+	return fmt.Sprintf("la colección %q no existe; creá una base o cambiá index.collection", e.Collection)
+}
+
+// Is makes errors.Is(err, ErrCollectionNotFound) true.
+func (e *CollectionNotFoundError) Is(target error) bool { return target == ErrCollectionNotFound }
 
 // Reranker scores query/passage pairs.
 type Reranker interface {
@@ -297,6 +321,12 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 	ranked := make([][]runtime.Hit, 0, len(targets))
 	queryVectors := map[string][]float32{}
 	for _, target := range targets {
+		// The collection is checked BEFORE the model is loaded: with the
+		// model first, the RAM guard answered "insufficient ram" and the
+		// real cause (the collection is not there) never reached the user.
+		if err := e.checkCollection(ctx, target.Collection); err != nil {
+			return SearchResponse{}, err
+		}
 		emb, err := e.embedderFor(target)
 		if err != nil {
 			return SearchResponse{}, err
@@ -389,6 +419,25 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 		resp.DB, resp.Collection, resp.Model = "all", "all", "mixed"
 	}
 	return resp, nil
+}
+
+// checkCollection is the preflight of the search: it asks the store whether
+// the collection is there before any model is loaded. A missing collection is
+// a 404 with a name and a hint, not a RAM error.
+func (e *Engine) checkCollection(ctx context.Context, collection string) error {
+	if collection == "" {
+		return fmt.Errorf("%w: no hay colección configurada; creá una base o poné index.collection en la configuración", ErrInvalidRequest)
+	}
+	exists, err := e.store.CollectionExists(ctx, collection)
+	if err != nil {
+		// The store could not answer: that is a store failure, and it is
+		// not the same as "the collection is not there".
+		return fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
+	}
+	if !exists {
+		return &CollectionNotFoundError{Collection: collection}
+	}
+	return nil
 }
 
 // fuseHits merges per-database rankings with reciprocal rank fusion. A chunk

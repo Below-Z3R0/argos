@@ -214,6 +214,15 @@ factory (`Factories.Embedder`) es la costura. Ningún test la exercise con ONNX.
 
 ---
 
+### 2.7 `collection_test.go` (nuevo, 4 tests — `mod/errores-default`)
+
+| Test | Qué prueba |
+|---|---|
+| `TestSearchSaysTheCollectionIsMissingBeforeLoadingTheModel` | **El error enmascarado.** Sin colección y sin RAM, el error es `ErrCollectionNotFound` y no "RAM insuficiente": el preflight va antes de cargar el modelo |
+| `TestSearchWithAMissingCollectionDoesNotTouchTheModel` | La colección que no está corta la búsqueda y el embedder nunca se construye |
+| `TestSearchWithoutACollectionConfiguredIsAnInvalidRequest` | Sin `index.collection` el error es `ErrInvalidRequest` y el mensaje dice qué configurar |
+| `TestSearchTellsWhichCollectionIsMissing` | El mensaje nombra la colección que falta |
+
 ## 3. Qué se skipea y por qué
 
 **Nada se skipea.** No hay `t.Skip` en el paquete.

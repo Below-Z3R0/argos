@@ -253,6 +253,9 @@ func (s *raceStore) SearchHybrid(context.Context, string, []float32, []uint32, [
 
 func (s *raceStore) Health(context.Context) error { return nil }
 
+// CollectionExists: the collection is there.
+func (s *raceStore) CollectionExists(context.Context, string) (bool, error) { return true, nil }
+
 func TestConcurrentSearchesAreSafe(t *testing.T) {
 	cfg := testConfig(t)
 	var builds atomicCounter

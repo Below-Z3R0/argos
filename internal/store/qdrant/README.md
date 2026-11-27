@@ -313,7 +313,7 @@ Los que lo usan hoy: `cmd/argosd` y `cmd/argosctl`, más `internal/ingest` a tra
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `store.go` | 569 | La capa gRPC: colección, índices de payload, escritura, búsqueda dense e híbrida, borrado, reescritura de payload y conteo. | `Store`, `Point`, `Hit`, `New`, `NewWithREST`, `EnsureCollection`, `Health`, `CollectionDim`, `EnsurePayloadIndexes`, `Upsert`, `UpsertWithWait`, `SetPayload`, `Search`, `SearchHybrid`, `DeleteByPayload`, `DeleteByIDs`, `Count`, `DeleteCollection`, `ErrCollectionNotFound`, `ErrCollectionSchema` | `internal/runtime` |
+| `store.go` | 579 | La capa gRPC: colección, índices de payload, escritura, búsqueda dense e híbrida, borrado, reescritura de payload y conteo. | `Store`, `Point`, `Hit`, `New`, `NewWithREST`, `EnsureCollection`, `Health`, `CollectionExists`, `CollectionDim`, `EnsurePayloadIndexes`, `Upsert`, `UpsertWithWait`, `SetPayload`, `Search`, `SearchHybrid`, `DeleteByPayload`, `DeleteByIDs`, `Count`, `DeleteCollection`, `ErrCollectionNotFound`, `ErrCollectionSchema` | `internal/runtime` |
 | `snapshots.go` | 117 | Los snapshots por la API REST: crear, listar, borrar y restaurar, con la ruta del nodo como primer intento de restauración. | `Snapshot`, `CreateSnapshot`, `ListSnapshots`, `DeleteSnapshot`, `RestoreSnapshot` | — (sólo stdlib) |
 
 ### Bloques de `store.go`
@@ -323,6 +323,8 @@ Los que lo usan hoy: `cmd/argosd` y `cmd/argosctl`, más `internal/ingest` a tra
 | `New` / `NewWithREST` | La conexión gRPC y los dos ajustes que no tienen default en un despliegue remoto: el endpoint REST y el directorio de snapshots. |
 | `EnsureCollection` | Crea la colección si falta y **verifica** el esquema si existe: dimensión, métrica, vector sparse y modificador IDF. |
 | `Health` | Comprueba que el servidor responda pidiendo la lista de colecciones, que existe aunque no haya ninguna colección. |
+| `CollectionExists(ctx, name)` | El preflight: dice si la colección está, sin traer el esquema ni la dimensión. Un fallo del store es un error; que no esté es `false, nil`. |
+| `CollectionExists` | El preflight barato: una llamada que dice si la colección está. `internal/service` la usa antes de cargar el modelo, para que un "no está" no se esconda detrás de un error de RAM. |
 | `CollectionDim` | Lee la dimensión de una colección existente y distingue los tres fallos: no está, tiene otro esquema o reporta dimensión 0. |
 | `EnsurePayloadIndexes` | Los seis índices de payload, idempotente y decidiendo por el código gRPC. |
 | `Upsert` / `UpsertWithWait` | La escritura, con el control de `wait` y el payload armado sin possibility de panic. |

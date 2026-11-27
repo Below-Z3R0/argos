@@ -87,6 +87,8 @@ para probar que los errores del servidor llegan al caller envueltos.
 | `TestDeleteCollectionDropsIt` | La colección y sus puntos desaparecen |
 | `TestDeleteCollectionMissingIsNotAnError` | Colección ausente → nil. El base puede haberse borrado fuera de banda |
 | `TestCollectionDim` | La dimensión se lee bien |
+| `TestCollectionExistsTellsIfTheCollectionIsThere` | El preflight dice sí para la colección que está y no para la que no está, sin fallar |
+| `TestCollectionExistsReportsTheTransportFailure` | Un store que no puede contestar **falla**: "no sé" no es "no está" |
 | `TestHealthDoesNotNeedACollection` | Health funciona sin ninguna colección |
 | `TestErrorsPropagate` | Un error del servidor llega al caller y conserva la causa |
 
