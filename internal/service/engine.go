@@ -143,6 +143,9 @@ type ModelStatus struct {
 	Provider string `json:"provider,omitempty"`
 	Error    string `json:"error,omitempty"`
 	LoadMS   int64  `json:"load_ms,omitempty"`
+	// RSSMB is how much the process grew while the model loaded. It is an
+	// estimate: the whole process is measured, not the model. -1 is unknown.
+	RSSMB int `json:"rss_mb"`
 }
 
 // New creates an engine.
@@ -443,6 +446,9 @@ type Status struct {
 	// Warnings are non-fatal states worth saying out loud. The biggest one
 	// today: the same model resident at two dims, paying for two sessions.
 	Warnings []string `json:"warnings,omitempty"`
+	// RSSMB is the resident memory of the whole process. The models live
+	// inside it, so their rss_mb is a part of this number, not an addition.
+	RSSMB int `json:"rss_mb"`
 }
 
 // Status reports the live state. The health probe runs after releasing the
@@ -499,6 +505,7 @@ func (e *Engine) Status(ctx context.Context) Status {
 		st.Degraded = true
 		st.DegradedReason = "embedder no cargado"
 	}
+	st.RSSMB = rssMB()
 	return st
 }
 
@@ -742,6 +749,7 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 		err = e.checkRAM(m)
 	}
 	var emb Embedder
+	before := rssMB()
 	if err == nil {
 		emb, err = e.fact.Embedder(m, t.Dims)
 		if err == nil && emb == nil {
@@ -749,12 +757,14 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 		}
 	}
 
+	delta := rssDelta(before, rssMB())
 	e.mu.Lock()
 	if err == nil {
 		e.embedders[key] = emb
 		state.State = "ready"
 		state.Provider = emb.Provider()
 		state.LoadMS = time.Since(start).Milliseconds()
+		state.RSSMB = delta
 	} else {
 		state.State = "error"
 		state.Error = err.Error()
@@ -772,6 +782,9 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": t.ModelID})
 	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "ready"})
 	e.metrics.Set("argos_models_loaded", float64(loaded), runtime.Labels{"kind": "embed"})
+	if delta >= 0 {
+		e.metrics.Set("argos_model_rss_mb", float64(delta), runtime.Labels{"model": t.ModelID})
+	}
 	return emb, nil
 }
 
@@ -811,6 +824,7 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 		err = e.checkRAM(m)
 	}
 	var rr Reranker
+	before := rssMB()
 	if err == nil {
 		rr, err = e.fact.Reranker(m)
 		if err == nil && rr == nil {
@@ -818,12 +832,14 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 		}
 	}
 
+	delta := rssDelta(before, rssMB())
 	e.mu.Lock()
 	if err == nil {
 		e.rerankers[id] = rr
 		state.State = "ready"
 		state.Provider = rr.Provider()
 		state.LoadMS = time.Since(start).Milliseconds()
+		state.RSSMB = delta
 	} else {
 		state.State = "error"
 		state.Error = err.Error()
@@ -841,6 +857,9 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": id})
 	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "ready"})
 	e.metrics.Set("argos_models_loaded", float64(loaded), runtime.Labels{"kind": "rerank"})
+	if delta >= 0 {
+		e.metrics.Set("argos_model_rss_mb", float64(delta), runtime.Labels{"model": id})
+	}
 	return rr, nil
 }
 
