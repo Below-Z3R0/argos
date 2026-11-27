@@ -12,12 +12,17 @@ import (
 // package: this command only decides how a result looks.
 func cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	mem := fs.Bool("mem", false, "memoria por componente: proceso, modelos y contenedores")
+	asJSON := fs.Bool("json", false, "salida JSON (con --mem)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	cfg, cfgPath, err := loadConfig()
 	if err != nil {
 		return err
+	}
+	if *mem {
+		return cmdDoctorMem(cfg, *asJSON)
 	}
 	fmt.Printf("%-8s %s\n", "config", cfgPath)
 
