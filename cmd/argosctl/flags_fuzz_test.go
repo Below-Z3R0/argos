@@ -293,7 +293,7 @@ func TestDBCreateWithANameFlagWithoutAValueUsesTheFolderName(t *testing.T) {
 	// The collection is unreachable, so the base is rolled back: the point
 	// of the test is the flag, not the creation.
 	_, _ = captureOutput(t, func() {
-		_ = dbCreate(testConfig(t, home), mgr, []string{corpus, "--name"})
+		_, _ = dbCreate(testConfig(t, home), mgr, []string{corpus, "--name"})
 	})
 }
 

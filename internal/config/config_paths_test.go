@@ -683,7 +683,6 @@ func TestValidateRejectsEveryBadValue(t *testing.T) {
 		"relative compose":  func(c *Config) { c.Paths.Compose = "relative/path" },
 		"unknown mode":      func(c *Config) { c.Resources.Mode = "turbo" },
 		"empty qdrant url":  func(c *Config) { c.Qdrant.URL = "" },
-		"empty collection":  func(c *Config) { c.Index.Collection = "" },
 		"unknown layout":    func(c *Config) { c.Layout.Mode = "sometimes" },
 		"unknown quant":     func(c *Config) { c.Index.Quantization = "fp16" },
 		"negative dims":     func(c *Config) { c.Index.Dims = -1 },
@@ -705,6 +704,18 @@ func TestValidateRejectsEveryBadValue(t *testing.T) {
 				t.Fatalf("expected a validation error for %q", name)
 			}
 		})
+	}
+}
+
+// TestValidateAcceptsAnEmptyCollection es el test invertido del que decía
+// que la colección vacía era inválida: `index.collection` es vacío por
+// defecto (no hay colección hasta que se crea una base) y una config así es
+// legal.
+func TestValidateAcceptsAnEmptyCollection(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Index.Collection = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("una colección vacía es legal (es el default): %v", err)
 	}
 }
 

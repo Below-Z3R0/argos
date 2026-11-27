@@ -109,9 +109,12 @@ real.
 ## BUG-2 — `index.collection` por defecto no corresponde a ninguna base
 
 **Severidad: MEDIUM**
-**`internal/config/config.go:139`** (consumo en `internal/service/engine.go:169`)
+**`internal/config/config.go:175`** (consumo en `internal/service/engine.go:207`)
 
-**Estado: PROPUESTA** (cambio de contrato; fuera del alcance de este módulo).
+**Estado: ARREGLADO** — `mod/errores-default` (la rama y el hash están en el commit
+`feat(config): index.collection es configurable y la primera base lo deja como
+configuración inicial`). El default es `""`, `Validate()` no lo exige, `db create` lo
+setea si está vacío y `config set index.collection <nombre>` lo cambia siempre.
 
 **Motivo técnico.** El default `argos_vault` y la derivación `"argos_" + meta.Name`
 (`internal/db/db.go:114-116`) son dos fuentes de verdad para el mismo nombre. La
@@ -122,6 +125,19 @@ claro cuando no hay base por defecto— toca `internal/service`, `internal/db` y
 el campo pero cambiar el default a `""` también es un cambio de contrato: `Validate()`
 exige `index.collection` no vacío y `cmd/argosctl` lo usa como destino del indexado sin
 `--db`.
+
+**Lo que se hizo (opción 2 de abajo).** El campo queda, pero el default es `""`:
+- `Validate()` ya no exige la colección: una config sin colección es legal.
+- `db create` deja la colección de la base nueva como `index.collection` **sólo si está
+  vacío**, e informa que lo hizo. Una colección ya configurada es la elección del
+  usuario y no se toca.
+- `argosctl config set index.collection <nombre>` la cambia siempre.
+- `Engine.Resolve("")` con la colección vacía falla con `ErrInvalidRequest` y un mensaje
+  que dice qué configurar, en vez de apuntar a una colección que no existe.
+- `argosctl index` y `argosctl snapshot` sin base y sin colección fallan con un error
+  que dice qué hacer, en vez de escribir en una colección llamada "".
+- Si la colección configurada no existe en Qdrant, el preflight de `internal/service`
+  responde `ErrCollectionNotFound` (404), no "RAM insuficiente".
 
 **Opción escrita.** (1) *La colección viene de la base*: sacar `Index.Collection` del
 modelo de config; `Resolve("")` resuelve la base activa y, si no hay ninguna, falla con
@@ -136,7 +152,7 @@ store estuviera vacío, y en el camino del MCP se traduce a "RAM insuficiente" �
 síntoma ya reportado en `docs/phase1-bugs.md`.
 
 ```go
-Index: Index{Collection: "argos_vault", Dims: 0, Quantization: "int8"},
+Index: Index{Collection: "", Dims: 0, Quantization: "int8"},
 ```
 
 Ninguna base del sistema se llama `argos_vault`. El sistema de bases deriva el nombre de la
@@ -184,7 +200,11 @@ la colección por defecto exista en Qdrant es de `cmd/argosctl`, no de este paqu
 **Severidad: LOW**
 **`internal/config/config.go:109`** (default en `config.go:141`, validación en `config.go:255`)
 
-**Estado: PROPUESTA** (cambio de contrato o de diseño).
+**Estado: PROPUESTA** (cambio de contrato o de diseño). **Sigue abierto a propósito:**
+el dueño decidió (2026-11-27) que `pause_at_pct` **no se borra** y que el guardián de RSS
+se implementa en otro encargo (`guardian-index.md`, sobre `internal/ingest` y
+`cmd/argosctl/cmd_index.go`). Esta rama deja el campo, su default 90, su validación y sus
+tests exactamente como estaban.
 
 **Motivo técnico.** Las dos salidas son (a) implementar el guardián de RSS donde puede
 medirse —`cmd/argosd`/`cmd/argosctl index`, leyendo `VmRSS`— o (b) sacar el campo del
@@ -644,7 +664,7 @@ colección.
 | # | Bug | Severidad | Ubicación | Estado | Commit |
 |---|---|---|---|---|---|
 | BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706`, `19dc40f` |
-| BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:139` | **PROPUESTA** | — |
+| BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:175` | **ARREGLADO** | `mod/errores-default` |
 | BUG-5 | La precedencia real es `archivo > env > default` | MEDIUM | `config.go:172` | **PROPUESTA** | — |
 | BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **PROPUESTA** | — |
 | BUG-6 | `paths.vault` no se validaba | LOW | `config.go:254` | **ARREGLADO** | `ceadb28` |
@@ -655,7 +675,7 @@ colección.
 | BUG-11 | `index.dims` aceptaba hasta 8192, pero el catálogo llega a 1024 | LOW | `config.go:24` | **ARREGLADO** | `d5e84c1` |
 | BUG-12 | `index.dims: 0` y `defaults.embedding` no estaban atados | LOW | `config.go:139` | **ARREGLADO** | `a99e4b8` |
 
-**8 ARREGLADOS, 3 PROPUESTAS, 0 ACEPTADOS.** Cada ARREGLADO tiene su test y su commit;
+**9 ARREGLADOS, 2 PROPUESTAS, 0 ACEPTADOS.** Cada ARREGLADO tiene su test y su commit;
 cada PROPUESTA tiene escrito por qué no se puede cerrar acá y cuál es la opción.
 
 Los `archivo:línea` de arriba son los de **después** de los cambios. Los originales de

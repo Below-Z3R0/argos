@@ -192,6 +192,12 @@ func New(cfg config.Config, catalog *registry.Catalog, store Store, fact Factori
 // Resolve maps a base name (or "" for the config default) to its target.
 func (e *Engine) Resolve(name string) (Target, error) {
 	if name == "" {
+		// Without a collection there is nothing to search: the config
+		// says which collection the search without a base uses, and an
+		// empty one is a configuration that was never made.
+		if e.cfg.Index.Collection == "" {
+			return Target{}, fmt.Errorf("%w: no hay colección configurada; creá una base (argosctl db create) o poné index.collection en la configuración", ErrInvalidRequest)
+		}
 		modelID := e.cfg.Defaults.Embedding
 		m, err := e.catalog.Get(modelID)
 		if err != nil {

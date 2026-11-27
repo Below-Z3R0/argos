@@ -209,15 +209,19 @@ Sidecar opcional para OCR y PDFs con layout complejo. `mode: auto` decide por do
 
 ```yaml
 index:
-  collection: argos_vault
+  collection: ""
   dims: 0
   quantization: int8
   upsert_batch: 64
 ```
 
-- `collection`: **obligatoria**. El default `argos_vault` no corresponde a ninguna base real: la
-  colección de una base se deriva en `internal/db` como el prefijo `argos_` más el nombre de la
-  base. Es la colección del indexado **sin** una base, no el nombre de una base.
+- `collection`: la colección del indexado y de la búsqueda **sin** una base. El default es **vacío**:
+  el sistema no tiene ninguna colección hasta que se crea una base, y `db create` deja la suya
+  como configuración inicial (sólo si el valor está vacío; una colección ya configurada es la
+  elección del usuario y no se toca). Se cambia con `argosctl config set index.collection <nombre>`.
+  No es el nombre de una base: la colección de una base se deriva en `internal/db` como el prefijo
+  `argos_` más el nombre de la base. Con la colección vacía, la búsqueda sin `--db` falla con un
+  error que dice qué configurar.
 - `dims`: 0 = la dimensión por defecto del modelo (ver el catálogo). Cambiarla cambia el espacio
   vectorial y **exige una colección nueva**. Rango válido `0..1024`: 1024 es la dimensión más
   grande que produce cualquier modelo del catálogo, así que un valor mayor sólo puede fallar
@@ -306,7 +310,7 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 - **Salida:** nada. `nil` significa que todo lo que hay adentro es usable.
 - **Errores:** el primer problema encontrado, con el nombre del campo: `paths.home is required`,
   `paths.home must be absolute, got %q`, `paths.vault is required`, `resources.mode %q is not
-  auto|cpu|gpu|mixed`, `qdrant.url is required`, `index.collection is required`,
+  auto|cpu|gpu|mixed`, `qdrant.url is required`,
   `index.quantization %q is not none|int8`, `index.dims must be >= 0, got %d`,
   `index.dims is larger than any catalog model (%d), got %d`, `index.upsert_batch must be >= 0,
   got %d`, `resources.devices.%s %q is not auto|cpu|gpu`, `chunking.min_tokens must be 0..max_tokens, got
@@ -380,7 +384,7 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `config.go` | 465 | Define el modelo del config, arma los defaults, carga y guarda el archivo, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `Save`, `Validate`, `Home`, `DefaultUpsertBatch` | — |
+| `config.go` | 471 | Define el modelo del config, arma los defaults, carga y guarda el archivo, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `Save`, `Validate`, `Home`, `DefaultUpsertBatch` | — |
 
 ### Bloques de `config.go`
 

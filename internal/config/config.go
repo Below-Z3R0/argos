@@ -76,6 +76,11 @@ type Layout struct {
 
 // Index names the collection.
 type Index struct {
+	// Collection is the collection of the index without a base. It is
+	// empty by default: the system has no collection until a base is
+	// created, and `db create` sets this one. A name that points to
+	// nothing is a search that finds nothing (and an error that says
+	// so).
 	Collection string `yaml:"collection"`
 	// Dims overrides the model's default vector size (0 = the model's
 	// default, see the catalogue). Changing it changes the vector space: it
@@ -172,7 +177,7 @@ func Default() Config {
 		Qdrant:    Qdrant{URL: firstNonEmpty(envOr("ARGOS_QDRANT_URL"), "127.0.0.1:6334"), SnapshotsPath: "/qdrant/snapshots"},
 		Service:   Service{URL: firstNonEmpty(os.Getenv("ARGOS_SERVICE_URL"), "http://127.0.0.1:7712")},
 		Layout:    Layout{URL: firstNonEmpty(os.Getenv("ARGOS_LAYOUT_URL"), "http://127.0.0.1:5001"), Mode: firstNonEmpty(os.Getenv("ARGOS_LAYOUT"), "auto")},
-		Index:     Index{Collection: "argos_vault", Dims: 0, Quantization: "int8", UpsertBatch: DefaultUpsertBatch},
+		Index:     Index{Collection: "", Dims: 0, Quantization: "int8", UpsertBatch: DefaultUpsertBatch},
 		Search:    Search{Hybrid: true},
 		Resources: Resources{Mode: "auto", Devices: Devices{Embed: "auto", Rerank: "auto"}, Threads: 0, Batch: 1, PauseAtPct: 90},
 	}
@@ -312,9 +317,6 @@ func (c Config) Validate() error {
 	}
 	if c.Qdrant.URL == "" {
 		return errors.New("qdrant.url is required")
-	}
-	if c.Index.Collection == "" {
-		return errors.New("index.collection is required")
 	}
 	switch c.Layout.Mode {
 	case "", "auto", "always", "never":

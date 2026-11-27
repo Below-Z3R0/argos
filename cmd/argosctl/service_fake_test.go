@@ -40,6 +40,9 @@ func writeFakeConfig(t *testing.T, home, serviceURL string) {
 	cfg.Paths.Vault = filepath.Join(home, "vault")
 	cfg.Service.URL = serviceURL
 	cfg.Qdrant.URL = "127.0.0.1:1"
+	// La colección por defecto está vacía (no hay base todavía); estos
+	// tests son de otras cosas, así que la config tiene una.
+	cfg.Index.Collection = "mi_coleccion"
 	if err := os.MkdirAll(cfg.Paths.Vault, 0o755); err != nil {
 		t.Fatal(err)
 	}

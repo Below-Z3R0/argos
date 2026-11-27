@@ -123,7 +123,8 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 
 | Test | Qué prueba |
 |---|---|
-| `TestValidateRejectsEveryBadValue` | 20 casos, uno por rama de rechazo: home vacía, home relativa, **vault vacía**, **vault relativa**, **compose relativa**, `mode` desconocido, `qdrant.url` vacía, `collection` vacía, `layout.mode` desconocido, `quantization` desconocida, `dims` negativa, `dims` > 1024, device de embed inválido, device de rerank inválido, `min_tokens` > `max_tokens`, `min_tokens` negativa, `overlap` ≥ `max_tokens`, `overlap` negativa, `pause_at_pct` > 100, `pause_at_pct` negativa. |
+| `TestValidateRejectsEveryBadValue` | 19 casos, uno por rama de rechazo: home vacía, home relativa, **vault vacía**, **vault relativa**, **compose relativa**, `mode` desconocido, `qdrant.url` vacía, `layout.mode` desconocido, `quantization` desconocida, `dims` negativa, `dims` > 1024, device de embed inválido, device de rerank inválido, `min_tokens` > `max_tokens`, `min_tokens` negativa, `overlap` ≥ `max_tokens`, `overlap` negativa, `pause_at_pct` > 100, `pause_at_pct` negativa. |
+| `TestValidateAcceptsAnEmptyCollection` | **El caso invertido** (`mod/errores-default`): la `collection` vacía ya no es un rechazo. `index.collection` es vacío por default (no hay colección hasta que se crea una base) y una config así es legal. El test que afirmaba el comportamiento viejo se invirtió y renombró. |
 | `TestValidateAcceptsTheAllowedValues` | Tabla de los valores permitidos por campo: `mode` ∈ {`""`, `auto`, `cpu`, `gpu`, `mixed`}; `layout.mode` ∈ {`""`, `auto`, `always`, `never`}; `quantization` ∈ {`""`, `none`, `int8`}; devices ∈ {`""`, `auto`, `cpu`, `gpu`}. Un test que sólo prueba el rechazo no dice si el conjunto permitido es el correcto. Cada valor es un subtest con nombre (`resources.mode=mixed`). |
 | `TestValidateIgnoresChunkingWhenMaxTokensIsZero` | Con `max_tokens: 0` los checks de `chunking` no corren (rama `config.go:247`). |
 | `TestValidateAcceptsTheBoundaries` | `dims: 1024` (el máximo del catálogo), `pause_at_pct: 0` y `100`, `min_tokens == max_tokens`, `overlap == max_tokens - 1` — los bordes válidos. `dims: 1025` se rechaza. |
@@ -179,7 +180,7 @@ intocable).
 
 | Qué | Dónde |
 |---|---|
-| Que `argosctl`/`argosd` **consuman** `config.Index.Collection` con el nombre derivado (`argos_<base>`), no con el default `argos_vault` — es BUG-2 (propuesto) y se verifica en `internal/service` o `internal/db`, no en `config`. |
+| Que `argosctl`/`argosd` **consuman** `config.Index.Collection` con el nombre derivado (`argos_<base>`), no con un default que no corresponde a ninguna base — era BUG-2, **cerrado** en `mod/errores-default`: el default es vacío y `db create` deja su colección como configuración inicial. Se verifica en `cmd/argosctl` y `internal/service`, no en `config`. |
 | Que `resources.pause_at_pct` tenga efecto — BUG-4 (propuesto), se verifica en `internal/ingest` o en el indexer. |
 | Que el compose pase a respetar el env sobre el archivo — BUG-5 (propuesto), se verifica en `cmd/argosctl` y `cmd/argosd`. |
 | Que `argosctl init` distinga "el usuario pidió `--no-compose`" de "el directorio no existe" — es la parte de BUG-3 que quedó en `cmd/argosctl`. |
