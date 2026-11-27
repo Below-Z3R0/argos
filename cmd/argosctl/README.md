@@ -149,6 +149,11 @@ vuelva al default del código y no se materialicen los demás.
 
 ### Diagnóstico
 
+`doctor --mem` no corre las sondas: pide `GET /v1/status`, lee `docker stats` y `/proc/meminfo`, y
+arma una tabla por componente (`argosd`, cada modelo residente con su delta, cada contenedor `argos-*`)
+con `TOTAL ARGOS` y el uso del host. `--json` da la misma estructura. Lo que no se pudo medir sale
+`---`, nunca `0`.
+
 `cmdDoctor` pide el informe a `internal/doctor` y lo imprime: cada chequeo
 sale con su símbolo (`✓`, `✗`, `·`) y el comando devuelve
 `doctor encontró problemas` si algún chequeo obligatorio falló. Las sondas

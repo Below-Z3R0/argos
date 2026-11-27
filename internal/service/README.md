@@ -74,7 +74,7 @@ memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda *
 | `Target` | resolución de una base → `(Name, Collection, ModelID, Dims)` |
 | `SearchRequest` / `SearchResponse` / `Hit` | contrato HTTP (tags JSON) |
 | `ModelStatus` | ciclo de vida de **un** modelo: `not_loaded \| loading \| ready \| error` |
-| `Status` | foto del motor: `collection`, `model`, `embedders_loaded`, `rerankers_loaded`, `provider`, `models`, `ready`, `degraded`, `degraded_reason`, `warnings` |
+| `Status` | foto del motor: `collection`, `model`, `embedders_loaded`, `rerankers_loaded`, `provider`, `models`, `ready`, `degraded`, `degraded_reason`, `warnings`, `rss_mb` |
 | `Engine` | el motor. `New(cfg, catalog, store, factories)` |
 
 `SearchRequest` acepta: `query`, `db` (nombre o lista `a,b` o `"all"`), `dbs` (lista),
@@ -474,6 +474,9 @@ termine. Es una limitación, no un bug.
 - `degraded` = `ready && len(embedders_loaded) == 0`: Qdrant responde pero no hay embedder
   cargado, así que una búsqueda no tiene con qué trabajar. `degraded_reason` dice por qué
   (`"embedder no cargado"`) y **solo aparece** cuando hay degradación.
+- `rss_mb` = `VmRSS` del proceso en MB; `-1` si no se pudo medir. `ModelStatus.rss_mb` es el **delta**
+  medido al cargar ese modelo (estimación: se mide el proceso entero, no el modelo), y esa memoria ya
+  está dentro del `rss_mb` del proceso.
 - `warnings` = estados no fatales que conviene decir: hoy, el mismo modelo residente a dos dims (dos
   sesiones, dos veces los pesos). Se calcula agrupando las claves `embed:<modelo>/<dims>`.
 - El health check corre **después** de liberar `e.mu`: un Qdrant lento no bloquea una carga.
@@ -493,6 +496,7 @@ termine. Es una limitación, no un bug.
 | `argos_rerank_seconds` | histograma | — |
 | `argos_model_load_seconds` | histograma | `model` |
 | `argos_model_load_total` | contador | `model`, `state=ready\|error` |
+| `argos_model_rss_mb{model}` | delta de RSS al cargar el modelo (gauge) |
 | `argos_models_loaded` | gauge | `kind=embed\|rerank` |
 | `argos_model_unload_total` | contador | `model` |
 

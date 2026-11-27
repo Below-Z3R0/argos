@@ -65,10 +65,18 @@ func collectMem(cfg config.Config) memReport {
 	}
 	rep.Containers = dockerMem()
 	rep.HostUsedMB, rep.HostTotalMB = hostMem()
+	// Nothing measured is not a zero: it is unknown.
+	rep.TotalMB = -1
+	measured := false
 	for _, r := range append([]memRow{rep.Process}, rep.Containers...) {
-		if r.RSSMB > 0 {
-			rep.TotalMB += r.RSSMB
+		if r.RSSMB < 0 {
+			continue
 		}
+		if !measured {
+			rep.TotalMB = 0
+			measured = true
+		}
+		rep.TotalMB += r.RSSMB
 	}
 	return rep
 }
@@ -196,12 +204,16 @@ func printMem(out io.Writer, rep memReport) {
 	for _, c := range rep.Containers {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Component, c.Kind, mb(c.RSSMB), c.Detail)
 	}
-	fmt.Fprintln(w, "─────────────────────────────────────────────────────────")
-	fmt.Fprintf(w, "TOTAL ARGOS\t\t%s\t\n", mb(rep.TotalMB))
-	if rep.HostTotalMB > 0 {
-		fmt.Fprintf(w, "host\t\t%s\t%d / %d MB en uso\n", mb(rep.HostUsedMB), rep.HostUsedMB, rep.HostTotalMB)
-	}
 	w.Flush()
+	fmt.Fprintln(out, "─────────────────────────────────────────────────────────")
+	fmt.Fprintf(out, "TOTAL ARGOS   %s\n", mb(rep.TotalMB))
+	if rep.HostTotalMB > 0 {
+		pct := 0
+		if rep.HostTotalMB > 0 {
+			pct = rep.HostUsedMB * 100 / rep.HostTotalMB
+		}
+		fmt.Fprintf(out, "host          %d / %d MB en uso (%d%%)\n", rep.HostUsedMB, rep.HostTotalMB, pct)
+	}
 	fmt.Fprintln(out, "\nLos modelos viven dentro de argosd: su RSS es un delta y no se suma aparte.")
 }
 
