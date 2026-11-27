@@ -1,6 +1,6 @@
 # Tests — cmd/argosctl
 
-> 12 archivos de test, 3.817 líneas. Cobertura: **69,3 %** de las sentencias
+> 14 archivos de test, 4.001 líneas. Cobertura: **66,9 %** de las sentencias
 > (`go test ./cmd/argosctl/ -cover -count=1`). Sin red, sin Qdrant y sin ONNX:
 > los dobles son el `HOME` temporal, un puerto cerrado, un daemon falso de
 > `httptest` y scripts falsos.

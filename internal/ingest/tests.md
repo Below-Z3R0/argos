@@ -14,11 +14,15 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 | tests | 8 | **91** |
 | cobertura | 78.4% | **100.0%** |
 | `ingest_test.go` | 273 líneas | 288 líneas (doble con `SetPayload`) |
+| `adversarial_test.go` | — | 202 líneas (nuevo, `mod/test-documento`) |
 | `ingest_pipeline_test.go` | — | 1014 líneas (nuevo) |
 | `ingest_prune_test.go` | — | 420 líneas (nuevo) |
 | `ingest_regresion_test.go` | — | 214 líneas (nuevo, 2026-11-19) |
 | `ingest_partial_test.go` | — | 124 líneas (nuevo, 2026-11-19) |
+| `ingest_walk_partial_test.go` | — | 88 líneas (nuevo) |
 | `ingest_payload_test.go` | — | 406 líneas (nuevo, 2026-11-26) |
+| `ingest_overlimit_test.go` | — | 105 líneas (nuevo) |
+| `ingest_dims_test.go` | — | 84 líneas (nuevo) |
 | `guardian_test.go` | — | 353 líneas (nuevo, 2026-11-27, el guardián de RSS) |
 
 ---
@@ -116,7 +120,7 @@ sabe de qué chunk vino.
 | `TestNameChunkLeavesOtherErrorsAlone` | un error que **no** es un rechazo viaja sin tocar: el texto no cambia. |
 | `TestNameChunkIgnoresAnIndexOutOfRange` | un índice que el caller no puede resolver no inventa un chunk: el mensaje no nombra ninguno. |
 
-### `ingest_pipeline_test.go` — los 27 nuevos
+### `ingest_pipeline_test.go` — los 28 nuevos
 
 #### Colección y contexto
 
@@ -154,7 +158,7 @@ sabe de qué chunk vino.
 |---|---|
 | `TestStaleChunkIsDeletedAfterTheUpsert` | cambiar el texto de un chunk cambia su id → el id viejo queda stale, se borra **después** del upsert (se verifica el orden con `store.calls`) y el punto viejo desaparece. |
 | `TestDocumentWithoutChunksIsRecordedAndSkipped` | un documento sin chunks se registra igual en el manifiesto, así la próxima corrida lo saltea sin parsearlo de nuevo. |
-| `TestEmptyingAFileLeavesOrphanPoints` | **BUG-7**: vaciar un archivo deja sus chunks huérfanos en el store (el manifiesto pierde la lista, nadie borra los puntos) y se reporta como `skipped`. Documenta el bug. |
+| `TestEmptyingAFileDeletesItsPoints` | **BUG-7 (arreglado)**: vaciar un archivo **borra sus chunks huérfanos** del store antes de grabar el manifiesto (los ids viejos se borran primero): el archivo vacío no deja puntos en el índice y el manifiesto ya no lista chunks. Se reporta como `updated`, no como `skipped` (BUG-15). El test que afirmaba el bug se **invirtió y se renombró**: antes se llamaba `TestEmptyingAFileLeavesOrphanPoints`. |
 
 #### Layout (Docling)
 
@@ -171,7 +175,7 @@ sabe de qué chunk vino.
 | `TestPruneStoreErrorAbortsTheRun` | un prune que falla en el store **aborta** la corrida. |
 | `TestPruneManifestErrorAbortsTheRun` | si el manifiesto no se puede actualizar después de borrar en el store, la corrida falla (el archivo se vuelve a prunear en la próxima). |
 | `TestDryRunCountsPrunedFilesWithoutDeletingThem` | el dry run **cuenta** lo que se borraría (`Removed == 1`) pero no borra ni del store ni del manifiesto. |
-| `TestPruneByFileHashAlsoRemovesTheIdenticalSibling` | **BUG-5**: dos archivos con contenido idéntico; al borrar uno, el prune borra los puntos del otro. El archivo sano desaparece del índice. Documenta el bug. |
+| `TestPruneKeepsTheIdenticalSibling` | **BUG-5 (arreglado)**: dos archivos con contenido idéntico; al borrar uno, el prune borra **por id de chunk**, así que los puntos del hermano quedan intactos. El test que afirmaba el bug se **invirtió y se renombró**: antes se llamaba `TestPruneByFileHashAlsoRemovesTheIdenticalSibling`. |
 
 #### Lotes
 
@@ -182,11 +186,12 @@ sabe de qué chunk vino.
 
 ---
 
-## 2 bis. La regresión del 2026-11-19 (`ingest_regresion_test.go`)
+## 2 bis. La regresión del 2026-11-19 (`ingest_regresion_test.go`) y el prune por id (`ingest_prune_test.go`)
 
-Estos tests **documentan bugs abiertos**: cada uno **falla** cuando el bug se corrige, y el
-mensaje dice qué invertir. Están en un archivo aparte para que se distingan de los tests que
-afirman el comportamiento correcto.
+Estos tests **documentaban bugs abiertos**: cada uno **fallaba** cuando el bug se corrige, y el
+mensaje dice qué invertir. Están en archivos aparte para que se distingan de los tests que
+afirman el comportamiento correcto. Los tres de `ingest_regresion_test.go` y los ocho de
+`ingest_prune_test.go` que se listan abajo.
 
 | test | qué fija |
 |---|---|
@@ -196,6 +201,10 @@ afirman el comportamiento correcto.
 | `TestAFailedUpsertLeavesNoUntrackedPoints` | **BUG-8 (MEDIUM, arreglado)**: un upsert que falla a mitad se revierte — el store queda como antes, sin puntos cuyos ids no están en el manifiesto (esos puntos no los puede borrar el prune nunca). |
 | `TestAManifestPutErrorLeavesNoUntrackedPoints` | **BUG-10 (LOW, arreglado)**: un `manifest.Put` fallido revierte el upsert — el store queda vacío y el manifiesto no dice que el archivo esté indexado. |
 | `TestPruneOfALegacyEntryDoesNotTakeThePointsOfASibling` | **BUG-8 (MEDIUM, arreglado)**: el prune de una entrada del manifiesto sin ids de chunk borra por `path`, no por `file_hash` — el hermano con el mismo contenido conserva sus puntos. |
+| `TestRenameKeepsThePointsOfTheRenamedFile` | un **rename** conserva el hash del contenido: el prune borra los puntos de la ruta vieja y el archivo renombrado conserva los suyos (antes, al borrar por `file_hash`, se llevaba los recién escritos). |
+| `TestDeletingADuplicateKeepsTheOtherCopy` | dos archivos con **contenido idéntico**: borrar uno no se lleva los puntos del otro (el prune borra por id de chunk, no por hash de contenido). |
+| `TestEmptyingAFileFailsWhenTheDeleteFails` | si el borrado de los chunks viejos **falla**, el error queda por archivo y la corrida sigue: el manifiesto no olvida los ids mientras los puntos siguen ahí. |
+| `TestPruneFallsBackToFileHashForEntriesWithoutIDs` | una entrada vieja del manifiesto (sin ids de chunk) no tiene otro handle: el prune cae al hash de contenido, que es lo único que trae. |
 | `TestAFailedStaleDeleteLeavesNoUntrackedPoints` | **BUG-11 (LOW, arreglado)**: el borrado de los chunks stale falla **después** del upsert → se revierte también — el store queda como antes, sin puntos cuyos ids no están en el manifiesto. |
 | `TestARollbackFailureIsReportedWithTheUpsertError` | el rollback **también** puede fallar: el error nombra las dos cosas — el que pasó y el del rollback (`"… (rollback: …)"`), en vez de tapar el primero. |
 | `TestARollbackFailureIsReportedWithTheManifestError` | lo mismo cuando lo que falla es el `manifest.Put`: el error del rollback no tapa el del manifiesto. |

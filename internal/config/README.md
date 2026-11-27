@@ -387,7 +387,7 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `config.go` | 465 | Define el modelo del config, arma los defaults, carga y guarda el archivo, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `Save`, `Validate`, `Home`, `DefaultUpsertBatch` | — |
+| `config.go` | 469 | Define el modelo del config, arma los defaults, carga y guarda el archivo, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `Save`, `Validate`, `Home`, `DefaultUpsertBatch` | — |
 
 ### Bloques de `config.go`
 

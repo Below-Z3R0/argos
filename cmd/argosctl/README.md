@@ -227,14 +227,15 @@ inexistente, modelo no instalado, store caído).
 |---|---|---|---|---|
 | `main.go` | 171 | El arranque: el despacho por tabla (`commands`), versión, ayuda, carga de config y los helpers genéricos (`truncate`, `orNone`, `splitList`…) | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry`, `internal/runtime` |
 | `cmd_db.go` | 479 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
-| `cmd_models.go` | 345 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
+| `cmd_models.go` | 351 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
 | `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
-| `cmd_config.go` | 313 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo, y la clave nueva `index.upsert_batch` | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
+| `cmd_config.go` | 321 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo, y la clave nueva `index.upsert_batch` | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
 | `cmd_index.go` | 410 | La familia `index`: recorrer el vault, validar las dims de la base contra el modelo, resolver el umbral del guardián de RSS, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_index_probe.go` | 168 | Las sondas del indexado: dims efectivos, validación de las dims contra el catálogo, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_search.go` | 246 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
-| `cmd_doctor.go` | 45 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
-| `cmd_misc.go` | 418 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
+| `cmd_doctor.go` | 50 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
+| `cmd_doctor_mem.go` | 229 | El informe de memoria de `doctor --mem`: el RSS del proceso, la RAM del host, los contenedores de Argos y el delta por modelo | `cmdDoctorMem` (privado); nada importable (`package main`) | `internal/config` |
+| `cmd_misc.go` | 427 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
 
 ### Archivos de prueba
 
@@ -244,15 +245,19 @@ principal), pero son los que sostienen el CLI.
 | Archivo | Líneas | Qué prueba |
 |---|---|---|
 | `catalog_test.go` | 352 | `models list`, `models catalog`, `models show` y `doctor`: tabla, filtros, default y descargas interrumpidas |
-| `cli_test.go` | 123 | `paths` y los bordes de `doctor` (home no escribible, colección inexistente) |
+| `cli_test.go` | 127 | `paths` y los bordes de `doctor` (home no escribible, colección inexistente) |
+| `cmd_doctor_mem_test.go` | 70 | `doctor --mem`: el parser de `docker stats` (`210MiB / 2GiB`), las unidades que no conoce y la tabla de modelos |
 | `cmd_index_pause_test.go` | 97 | El flag `--pause-at-pct`: la resolución del umbral, el rango válido y la ayuda del comando |
-| `config_test.go` | 580 | `getKey`, `setKey` y `resetKey`: cada clave documentada (incluido `index.upsert_batch`), valores inválidos y defaults |
+| `config_test.go` | 587 | `getKey`, `setKey` y `resetKey`: cada clave documentada (incluido `index.upsert_batch`), valores inválidos y defaults |
 | `db_docs_bug_test.go` | 116 | `db docs` con `--limit`/`--offset` negativos: error de uso en vez de panic (BUG-1) |
 | `db_remove_test.go` | 34 | `db rm` borra una base con `meta.json` ilegible y Qdrant caído (R-1) |
 | `db_test.go` | 535 | `db create`, `list`, `info`, `stats`, `docs`, `reindex` y `rm` |
-| `dims_test.go` | 125 | Las dims que van a la colección: `validateDims` contra el catálogo y `db create` que rechaza las que el modelo no produce |
+| `dims_test.go` | 131 | Las dims que van a la colección: `validateDims` contra el catálogo y `db create` que rechaza las que el modelo no produce |
+| `flags_fuzz_test.go` | 510 | Las invocaciones mal formadas: flags sin valor, errores de la biblioteca estándar que no son de uso, y el fuzz de `--help` |
 | `init_test.go` | 189 | `init`: raíz de estado, `.env` del stack, y los bordes de doctor y config |
+| `panic_test.go` | 292 | Los caminos que antesпанiqueaban: ventanas del prune que se desbordan, pins cortos y `--db all` recursivo |
 | `run_test.go` | 286 | El despacho `run`, los alias y `exitCode` |
+| `service_fake_test.go` | 675 | El daemon falso de `httptest`: `search`, `service`, `eval`, `index --dry-run`, `snapshot`, `models` y `config` |
 
 ### Bloques de `cmd_config.go`
 
@@ -261,48 +266,49 @@ declaración y la siguiente.
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `setKey` | 106 | Escribe una clave de config validando el tipo, y deja `index.dims` en `auto` cuando el valor es `auto` |
-| `cmdConfig` | 63 | Despacha `path`, `list`, `get`, `set` y `reset` de la config |
-| `getKey` | 60 | Lee una clave con punto de la config ya cargada |
+| `setKey` | 112 | Escribe una clave de config validando el tipo, y deja `index.dims` en `auto` cuando el valor es `auto` |
+| `cmdConfig` | 64 | Despacha `path`, `list`, `get`, `set` y `reset` de la config |
+| `getKey` | 63 | Lee una clave con punto de la config ya cargada |
 | `resetKey` | 44 | Borra una clave del YAML crudo para que vuelva el default del código |
 
 ### Bloques de `cmd_db.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `dbDocs` | 84 | Lista los documentos del manifiesto con ventana `--offset`/`--limit`, en tabla o JSON |
-| `dbCreate` | 75 | Crea la base con su colección: resuelve el modelo, valida sus dims contra el catálogo, pide a `internal/db` la operación completa (que hace el rollback) e imprime las cuatro líneas |
-| `dbStats` | 79 | Cuenta archivos y chunks por extensión desde el manifiesto, en tabla o JSON |
-| `dbReindex` | 62 | Reindexa una base con otro modelo: valida las dims del modelo nuevo, pide la siguiente generación a `internal/db` e imprime los dos pasos siguientes |
-| `dbRemove` | 60 | Borra la base y su colección, con las comprobaciones de `--force` |
+| `dbDocs` | 88 | Lista los documentos del manifiesto con ventana `--offset`/`--limit`, en tabla o JSON |
+| `dbStats` | 80 | Cuenta archivos y chunks por extensión desde el manifiesto, en tabla o JSON |
+| `dbCreate` | 76 | Crea la base con su colección: resuelve el modelo, valida sus dims contra el catálogo, pide a `internal/db` la operación completa (que hace el rollback) e imprime las cuatro líneas |
+| `dbReindex` | 62 | Reindexa una base con otro modelo: valida las dims del modelo nuevo, pide la siguiente generación de `internal/db` e imprime los dos pasos siguientes |
+| `dbRemove` | 61 | Borra la base y su colección, con las comprobaciones de `--force` |
 
 ### Bloques de `cmd_index.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `cmdIndex` | 177 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
-| `runIndex` | 123 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial, las dims de la base y el umbral del guardián de RSS |
+| `cmdIndex` | 182 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
+| `runIndex` | 135 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial, las dims de la base y el umbral del guardián de RSS |
 | `chunkStats` | 58 | Cuenta los chunks con el tokenizador real del modelo de embedding |
-| `pauseAtPctFor` | 6 | Resuelve el umbral del guardián: el flag sobreescribe la config para esa corrida |
+| `pauseAtPctFor` | 8 | Resuelve el umbral del guardián: el flag sobreescribe la config para esa corrida |
 
 ### Bloques de `cmd_misc.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
 | `cmdSnapshot` | 88 | Los cuatro subcomandos de snapshot contra la colección de la base pedida |
-| `cmdService` | 57 | Estado, carga y descarga de modelos en `argosd` |
-| `cmdEval` | 54 | Corre el set de eval contra el servicio residente y calcula recall@k y MRR |
-| `cmdInit` | 51 | Crea la raíz de estado, guarda la config y escribe el `.env` del stack |
-| `memoryStates` | 35 | Pregunta a `argosd` qué modelos tiene cargados en memoria |
+| `cmdService` | 67 | Estado, carga y descarga de modelos en `argosd` |
+| `cmdEval` | 55 | Corre el set de eval contra el servicio residente y calcula recall@k y MRR |
+| `cmdInit` | 52 | Crea la raíz de estado, guarda la config y escribe el `.env` del stack |
+| `memoryStates` | 36 | Pregunta a `argosd` qué modelos tiene cargados en memoria |
+| `cmdCompletion` | 39 | El script de autocompletado para bash, zsh y fish |
 
 ### Bloques de `cmd_models.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `modelsShow` | 66 | Ficha de un modelo: task, dims, licencia, archivos y pins |
-| `modelsList` | 64 | Tabla de los modelos del catálogo con RAM, disco, instalado y default |
-| `modelsCatalog` | 53 | Catálogo completo del registro con filtros por task y tier |
-| `modelsRemove` | 49 | Borra un modelo instalado, negándose si es el default o lo usa una base |
+| `modelsShow` | 73 | Ficha de un modelo: task, dims, licencia, archivos y pins |
+| `modelsList` | 65 | Tabla de los modelos del catálogo con RAM, disco, instalado y default |
+| `modelsCatalog` | 54 | Catálogo completo del registro con filtros por task y tier |
+| `modelsRemove` | 50 | Borra un modelo instalado, negándose si es el default o lo usa una base |
 | `modelsVerify` | 38 | Verifica el sha256 de los archivos instalados contra el pin |
 
 ## Decisiones
@@ -327,9 +333,9 @@ declaración y la siguiente.
   se parten por su eje (instalar/verificar y las sondas del indexado), no
   por tamaño arbitrario, y los helpers genéricos (`splitList`, `truncate`)
   se quedan en `main.go` porque los usan dos o más familias.
-- **Costo:** el mismo paquete `main`, diez archivos y una tabla de despacho
+- **Costo:** el mismo paquete `main`, once archivos y una tabla de despacho
   que sigue siendo la única fuente de enrutado. La cobertura está en
-  43,3 % de las sentencias (`go test ./cmd/argosctl/ -cover -count=1`),
+  66,9 % de las sentencias (`go test ./cmd/argosctl/ -cover -count=1`),
   concentrada en las familias que tienen red de tests.
 
 ### La consulta va antes de los flags
