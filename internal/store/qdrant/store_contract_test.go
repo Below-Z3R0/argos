@@ -685,6 +685,49 @@ func TestCollectionDimMissingCollectionIsAnError(t *testing.T) {
 	}
 }
 
+// TestCollectionExistsTellsIfTheCollectionIsThere covers the preflight the
+// service does before loading a model: it has to say yes for a collection
+// that is there and no for one that is not, without failing.
+func TestCollectionExistsTellsIfTheCollectionIsThere(t *testing.T) {
+	s, f := startFake(t)
+	ctx := context.Background()
+	f.seed("argos_notas", 512, true)
+
+	exists, err := s.CollectionExists(ctx, "argos_notas")
+	if err != nil {
+		t.Fatalf("CollectionExists: %v", err)
+	}
+	if !exists {
+		t.Fatal("the collection is there and CollectionExists said no")
+	}
+
+	exists, err = s.CollectionExists(ctx, "no_existe")
+	if err != nil {
+		t.Fatalf("CollectionExists of a missing collection: %v", err)
+	}
+	if exists {
+		t.Fatal("the collection is not there and CollectionExists said yes")
+	}
+}
+
+// TestCollectionExistsReportsTheTransportFailure pins that a store que no
+// puede contestar falla: "no sé" no es "no está".
+func TestCollectionExistsReportsTheTransportFailure(t *testing.T) {
+	s, f := startFake(t)
+	f.existsErr = status.Error(codes.Unavailable, "el servidor no contesta")
+
+	exists, err := s.CollectionExists(context.Background(), "argos_notas")
+	if err == nil {
+		t.Fatal("expected an error when the store cannot answer")
+	}
+	if exists {
+		t.Fatal("exists = true with an error")
+	}
+	if !strings.Contains(err.Error(), "argos_notas") {
+		t.Fatalf("error %q does not name the collection", err)
+	}
+}
+
 // TestCollectionDimRejectsUnnamedSchema covers the old schema: the collection
 // exists but has no named "dense" vector, so its size cannot be read. A
 // silent 0 here is indistinguishable from a collection with no points.

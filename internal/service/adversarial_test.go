@@ -50,6 +50,9 @@ func (s *advStore) SearchHybrid(ctx context.Context, coll string, vec []float32,
 
 func (s *advStore) Health(context.Context) error { return nil }
 
+// CollectionExists: the collection is there.
+func (s *advStore) CollectionExists(context.Context, string) (bool, error) { return true, nil }
+
 func (s *advStore) seenLimits() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

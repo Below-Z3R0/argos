@@ -53,15 +53,15 @@ memoria anónima residente; la segunda llamada al mismo `(modelo, dims)` tarda *
 - **Salida:** el `*Engine` con la superficie de abajo: `Search` devuelve un `SearchResponse`,
   `Status` un `Status`, `Load`/`LoadModel`/`UnloadModel` un error o nada, `Unload` nada, `Metrics`
   el texto Prometheus, `Ready` un error y `Resolve` un `Target`.
-- **Errores:** los de cada método, con los cuatro centinelas de más abajo: `ErrInvalidRequest`,
-  `ErrModelUnavailable`, `ErrStoreUnavailable` y `ErrInsufficientRAM`.
+- **Errores:** los de cada método, con los cinco centinelas de más abajo: `ErrInvalidRequest`,
+  `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrCollectionNotFound` y `ErrInsufficientRAM`.
 
 #### Interfaces (el contrato que el motor inyecta)
 
 | Interfaz | Método | Quién lo implementa en producción |
 |---|---|---|
 | `Embedder` | `EmbedQuery(ctx, text) ([]float32, error)`, `Dim() int`, `Provider() string` | `internal/embed` (ORT) |
-| `Store` | `Search`, `SearchHybrid`, `Health` | `internal/store/qdrant` |
+| `Store` | `Search`, `SearchHybrid`, `Health`, `CollectionExists` | `internal/store/qdrant` |
 | `Reranker` | `Score(ctx, query, passages) ([]float32, error)`, `Provider() string` | `internal/rerank` (ONNX) |
 
 `Provider()` es lo que el motor expone en `Status.provider`: `"CPU"`, `"CUDA"`, `"ROCM"`,
@@ -242,9 +242,10 @@ memoria anónima residente. Ver BUG-3 en `bugs.md`.
   `hits[]` y `warnings[]`. Los hits vienen del store, se fusionan, se reranquean (si corresponde)
   y se filtran por `min_score` y `max_per_file`.
 - **Errores:** `query vacía` si la query viene en blanco; `ErrInvalidRequest` si el `mode` no es
-  `dense` ni `hybrid`, si el selector no matchea ninguna base o si la base o el modelo no
-  existen; `ErrModelUnavailable` si el embedder no se puede cargar o falla la inferencia;
-  `ErrStoreUnavailable` si el store falla; el error del contexto si se cancela.
+  `dense` ni `hybrid`, si el selector no matchea ninguna base, si la base o el modelo no
+  existen o si no hay colección configurada; `ErrCollectionNotFound` si la colección resuelta no
+  está en el store; `ErrModelUnavailable` si el embedder no se puede cargar o falla la
+  inferencia; `ErrStoreUnavailable` si el store falla; el error del contexto si se cancela.
 
 ```
 Search(ctx, req)
@@ -256,6 +257,7 @@ Search(ctx, req)
   ├─ targets(req)                        ← resolución del selector
   ├─ sv := sparse.Encode(query)          ← índices/valores BM25
   ├─ por cada target:
+  │    ├─ checkCollection(collection)    ← preflight: ¿está la colección?
   │    ├─ emb := embedderFor(target)      ← carga perezosa
   │    ├─ vec := cache[modelo/dims] ?? emb.EmbedQuery(query)   ← 1 embed por modelo+dims
   │    └─ store.Search | store.SearchHybrid  → ErrStoreUnavailable si falla
@@ -381,10 +383,11 @@ El reranker se cachea por `id` en `e.rerankers`; la carga pasa por el mismo
 
 ```go
 var (
-    ErrInvalidRequest   = errors.New("invalid request")     // engine.go:30
-    ErrModelUnavailable = errors.New("model unavailable")   // engine.go:31
-    ErrStoreUnavailable = errors.New("store unavailable")   // engine.go:32
-    ErrInsufficientRAM  = errors.New("insufficient ram")    // engine.go:38
+    ErrInvalidRequest      = errors.New("invalid request")     // engine.go:30
+    ErrModelUnavailable    = errors.New("model unavailable")   // engine.go:31
+    ErrStoreUnavailable    = errors.New("store unavailable")   // engine.go:32
+    ErrCollectionNotFound  = errors.New("collection not found")// engine.go:36
+    ErrInsufficientRAM     = errors.New("insufficient ram")    // engine.go:42
 )
 ```
 
@@ -560,7 +563,7 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `engine.go` | 888 | El motor: mantiene los modelos pesados vivos, resuelve el selector de bases, arma la búsqueda híbrida, fusiona los resultados, reranquea, expone el estado y las métricas | `Embedder`, `Store`, `Reranker`, `Factories`, `SearchRequest`, `Hit`, `SearchResponse`, `Target`, `Engine`, `ModelStatus`, `Status`, `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrInsufficientRAM`, `New`, `Resolve`, `Search`, `Status`, `Load`, `LoadModel`, `Unload`, `UnloadModel`, `Metrics`, `Ready`, `Close` | `internal/config`, `internal/db`, `internal/registry`, `internal/resources`, `internal/runtime`, `internal/sparse` |
+| `engine.go` | 993 | El motor: mantiene los modelos pesados vivos, resuelve el selector de bases, arma la búsqueda híbrida, fusiona los resultados, reranquea, expone el estado y las métricas | `Embedder`, `Store`, `Reranker`, `Factories`, `SearchRequest`, `Hit`, `SearchResponse`, `Target`, `Engine`, `ModelStatus`, `Status`, `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrCollectionNotFound`, `CollectionNotFoundError`, `ErrInsufficientRAM`, `New`, `Resolve`, `Search`, `Status`, `Load`, `LoadModel`, `Unload`, `UnloadModel`, `Metrics`, `Ready`, `Close` | `internal/config`, `internal/db`, `internal/registry`, `internal/resources`, `internal/runtime`, `internal/sparse` |
 | `trim_linux.go` | 12 | Devuelve las arenas libres de glibc al kernel con `malloc_trim`, para que descargar un modelo baje el RSS | — (privado: `trimHeap`) | — (solo cgo) |
 | `trim_other.go` | 5 | El stub de `trimHeap` para los sistemas sin cgo o sin Linux: no hace nada | — (privado: `trimHeap`) | — (sin dependencias) |
 
@@ -568,7 +571,8 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Bloque | Qué resuelve |
 |---|---|
-| `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrInsufficientRAM`, `ramHeadroomMB` | Los centinelas que el API traduce a 400/503/502 y el margen de RAM del guard |
+| `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrCollectionNotFound`, `ErrInsufficientRAM`, `ramHeadroomMB` | Los centinelas que el API traduce a códigos HTTP y el margen de RAM del guard |
+| `CollectionNotFoundError` | El error con nombre y hint de la colección que falta: `la colección "X" no existe; creá una base o cambiá index.collection` |
 | `Embedder`, `Store`, `Reranker` | Los tres puertos del motor: qué necesita del modelo, del store y del reranker |
 | `Factories` | Las dos funciones que construyen los objetos pesados: los tests inyectan dobles, `main` inyecta ONNX |
 | `SearchRequest`, `Hit`, `SearchResponse` | El contrato de datos con la capa HTTP |
@@ -576,7 +580,8 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 | `New` | El ensamblado: mapas vacíos, mutex de carga, registro de métricas y el lector de RAM del host |
 | `Resolve` | El nombre de base (o "") al target: default de la config o la base registrada en `internal/db` |
 | `targets` | El selector: una base, una lista, todas, por modelo, menos las excluidas |
-| `Search` | El pipeline completo: defaults, modo, embed cacheado por modelo, búsqueda, fusión, rerank y filtros |
+| `Search` | El pipeline completo: defaults, modo, preflight de la colección, embed cacheado por modelo, búsqueda, fusión, rerank y filtros |
+| `checkCollection` | El preflight: pregunta al store si la colección está **antes** de cargar el modelo, para que un "no está" no salga como "insufficient ram" |
 | `fuseHits` | La fusión por rank inverso entre las listas de cada base |
 | `Status` | La foto del motor: qué está cargado, con qué proveedor y en qué estado |
 | `Load`, `LoadModel`, `dimsForModel`, `UnloadModel`, `Unload` | El ciclo de vida: precargar por tipo o por id, y cerrar sesiones |

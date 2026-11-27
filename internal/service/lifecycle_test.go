@@ -24,10 +24,12 @@ type errStore struct {
 	searchErr error
 	hybridErr error
 	healthErr error
-	limits    []int
-	lastColl  string
-	lastVec   []float32
-	lastSpar  []uint32
+	// collectionMissing makes the preflight fail with a 404.
+	collectionMissing bool
+	limits            []int
+	lastColl          string
+	lastVec           []float32
+	lastSpar          []uint32
 }
 
 func (s *errStore) Search(_ context.Context, coll string, vec []float32, limit int, _ map[string]string) ([]runtime.Hit, error) {
@@ -52,6 +54,11 @@ func (s *errStore) SearchHybrid(_ context.Context, coll string, vec []float32, i
 }
 
 func (s *errStore) Health(context.Context) error { return s.healthErr }
+
+// CollectionExists: the collection is there unless the test says it is not.
+func (s *errStore) CollectionExists(context.Context, string) (bool, error) {
+	return !s.collectionMissing, nil
+}
 
 // countingEmbedder cuenta cuántas veces se construyó la sesión.
 type countingEmbedder struct {

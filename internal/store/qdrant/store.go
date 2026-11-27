@@ -155,6 +155,16 @@ func (s *Store) Health(ctx context.Context) error {
 	return nil
 }
 
+// CollectionExists is the cheap preflight: it asks Qdrant whether the
+// collection is there without fetching its schema or its dimension.
+func (s *Store) CollectionExists(ctx context.Context, name string) (bool, error) {
+	exists, err := s.client.CollectionExists(ctx, name)
+	if err != nil {
+		return false, fmt.Errorf("qdrant: collection %s: %w", name, err)
+	}
+	return exists, nil
+}
+
 // CollectionDim returns the vector size of an existing collection.
 // ErrCollectionNotFound marks a collection that does not exist. It is separate
 // from a transport error: the store is fine, the collection is not there.

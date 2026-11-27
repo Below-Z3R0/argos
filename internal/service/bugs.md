@@ -32,6 +32,7 @@
 | BUG-16 | LOW | `engine.go:126`, `engine.go:153` | `ramAvailable` no es configurable desde afuera del paquete: no hay env var ni campo de config para ajustarlo en producción. |
 | BUG-17 | LOW | `engine.go:827-842` | `str()`/`num()` silencian los tipos de payload inesperados: un `path` ausente o de tipo raro produce un hit con `path` vacío. |
 | BUG-18 | MEDIUM | `engine.go:714-716`, `engine.go:797-810` | El guard de RAM comparte el centinela `ErrModelUnavailable` con el resto de los fallos de carga: el cliente no puede distinguir "no hay RAM" de "el modelo no existe" ni de "la sesión ONNX falló". El mensaje "RAM insuficiente" viaja en el body de un 503. |
+| BUG-20 | HIGH | `engine.go:325` | **La colección que no existe salía como "RAM insuficiente"**: el motor cargaba el modelo antes de tocar la colección, así que con poca RAM el guard ganaba y la causa real nunca se veía. **Arreglado** (`mod/errores-default`): el preflight va antes de `embedderFor`. |
 
 ---
 
@@ -551,6 +552,26 @@ invita a esperar.
 **Fix propuesto:** usar `%w: %w` en los tres wraps del motor y ordenar el `switch` del API para mirar
 los sentinelas de contexto primero. Test que lo cubre: `TestSearchEmbedErrorDoesNotCarryTheContextSentinel`
 (documenta hoy el camino que sí conserva el sentinel).
+
+### BUG-20 — La colección que no existe salía como "RAM insuficiente" (HIGH)
+
+**Dónde:** `internal/service/engine.go:325` (el `embedderFor` antes del store).
+**Qué se rompía:** `Engine.Search` construía el embedder **antes** de tocar la colección. El guard
+de RAM vive en la carga del modelo: con poca RAM el guard rechazaba la carga y el error que salía
+era "RAM insuficiente", cuando la causa real era que la colección no existía. El usuario pedía
+memoria para un problema de índice.
+**Cómo se reproduce:** un store sin la colección y un guard que rechace la carga → el error es
+`ErrInsufficientRAM`, no `ErrCollectionNotFound`.
+**Impacto:** es el bug que el `internal/mcp` reportaba como "el sistema miente sobre la causa": un
+agente que recibe "RAM insuficiente" busca memoria y nunca descubre que falta el índice.
+**Fix (aplicado, `mod/errores-default`):** el store gana `CollectionExists` y el motor lo consulta
+**antes** de `embedderFor` (`Engine.checkCollection`). Si la colección no está, el error es
+`ErrCollectionNotFound` con el nombre de la colección y un hint. Si el store no puede contestar,
+el error es `ErrStoreUnavailable` (no "no está"): "no sé" no es "no está".
+**Tests:** `TestSearchSaysTheCollectionIsMissingBeforeLoadingTheModel`,
+`TestSearchWithAMissingCollectionDoesNotTouchTheModel`,
+`TestSearchWithoutACollectionConfiguredIsAnInvalidRequest`,
+`TestSearchTellsWhichCollectionIsMissing` (`collection_test.go`).
 
 ## Refactors propuestos (no aplicados)
 

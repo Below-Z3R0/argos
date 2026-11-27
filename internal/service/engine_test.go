@@ -49,6 +49,9 @@ func (f *fakeStore) SearchHybrid(context.Context, string, []float32, []uint32, [
 
 func (f *fakeStore) Health(context.Context) error { return nil }
 
+// CollectionExists: the collection is there, so the search reaches the store.
+func (f *fakeStore) CollectionExists(context.Context, string) (bool, error) { return true, nil }
+
 type fakeReranker struct{}
 
 func (fakeReranker) Score(_ context.Context, _ string, passages []string) ([]float32, error) {
