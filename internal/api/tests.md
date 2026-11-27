@@ -78,8 +78,9 @@ Cobertura que dejaban: 41.3%. Los caminos de error del motor, las rutas de model
 
 | Test | Qué prueba |
 |---|---|
-| `TestSearchErrorTable` | **12 casos en tabla**: cada centinela del motor → su código HTTP. `ErrInvalidRequest`→400, `ErrModelUnavailable`→503, `ErrStoreUnavailable`→502, `context.Canceled`→504, `context.DeadlineExceeded`→504, error desconocido→500. Incluye las variantes **envueltas** (`fmt.Errorf("%w")`), que prueban que el `errors.Is` funciona. Verifica además que el cuerpo mentione el error y que el `Content-Type` sea `text/plain` |
+| `TestSearchErrorTable` | **14 casos en tabla**: cada centinela del motor → su código HTTP **y** su `code` JSON. `ErrInvalidRequest`→400/`invalid_request`, `ErrCollectionNotFound`→404/`collection_not_found`, `ErrModelUnavailable`→503/`model_unavailable`, `ErrStoreUnavailable`→502/`store_unavailable`, `context.Canceled`→504/`timeout`, `context.DeadlineExceeded`→504/`timeout`, error desconocido→500/`internal_error`. Incluye las variantes **envueltas** (`fmt.Errorf("%w")`), que prueban que el `errors.Is` funciona. Verifica además que el cuerpo mentione el error y que el `Content-Type` sea `application/json` |
 | `TestSearchErrorTablePrecedence` | Un error que envuelve `ErrModelUnavailable` **y** `ErrStoreUnavailable` da 503: el switch evalúa en orden y el modelo gana |
+| `TestSearchWithAMissingCollectionIsA404` | La colección que no existe es un **404** con `code: collection_not_found` y un mensaje que dice qué falta. No es un 503 (reintentar no la hace aparecer) ni un 500 |
 
 Esta es la parte que no se debe tocar sin revisar `argosctl` y el tool MCP.
 

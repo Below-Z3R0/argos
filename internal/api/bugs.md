@@ -26,7 +26,7 @@ antes/después, sin aplicar).
 | BUG-006 | LOW | ✅ arreglado | `fd58616` | El body tiene que ser **un** valor JSON: la basura o un segundo objeto ahora son 400 (antes: 200 y se perdían) |
 | BUG-007 | LOW | arreglado | `d14110b` | Las cuatro rutas de lectura validan el método: POST/PUT/DELETE → **405** (antes: 200). El 405 ahora manda `Allow` |
 | BUG-008 | LIMITACIÓN | ✅ aceptado | `068b0c4` | Sin límite de concurrencia: es política de despliegue, no del módulo. Lo que se pierde está escrito |
-| BUG-009 | LIMITACIÓN | ✅ aceptado | `b9097bf` | Los errores usan `http.Error` (`text/plain`), la convención de `net/http`. Cambiarlo a JSON cambia el contrato: queda anotado, no aplicado |
+| BUG-009 | LIMITACIÓN | ✅ **arreglado** | `b9097bf` | Los errores usaban `http.Error` (`text/plain`), la convención de `net/http`. Ahora todos los errores son el mismo sobre JSON (`code` + `message`): el encargo de errores reales lo aplicó |
 | BUG-010 | LOW | ✅ arreglado | `8d8f3ab` | Un `model` de solo espacios → `"all"`; un id con padding llega al catálogo recortado (antes: "modelo desconocido") |
 
 **Los cuatro cambios de contrato, declarados.** Ninguno se aplicó en silencio:
@@ -445,40 +445,35 @@ decisión de cuánto es "mucho" es del que despliega, no del módulo.
 ## BUG-009 — `Content-Type` de las respuestas de error no es JSON
 
 **Severidad:** LIMITACIÓN
-**Archivo:** `server.go` — los cinco `http.Error` del módulo
-**Estado:** ✅ **aceptado** — es la convención de `net/http` y el contrato ya está
-escrito. Sin cambios de código.
+**Archivo:** `server.go` — los handlers y el middleware de recuperación
+**Estado:** ✅ **arreglado** — el encargo de errores reales (`mod/errores-default`) lo aplicó:
+todos los errores del API responden el sobre `{"error":{"code":"...","message":"..."}}` con
+`Content-Type: application/json`.
 
 **Qué se rompía.** Las respuestas de **éxito** JSON usan `application/json`
-(`writeJSON` — verificado). Las de **error** usan `http.Error`, que pone
+(`writeJSON` — verificado). Las de **error** usaban `http.Error`, que pone
 `text/plain; charset=utf-8` con el texto del error como cuerpo.
 
-**Por qué importaba.** Un cliente tiene que parsear dos formatos distintos según el
-status. Es la convención de `net/http` y los clientes actuales (`argosctl`,
-`internal/mcp/daemon/client.go:88-90`) la manejan bien: leen el cuerpo crudo y lo
-meten en el mensaje de error.
+**Por qué importaba.** Un cliente tenía que parsear dos formatos distintos según el
+status. El status dice la clase del fallo, pero no cuál: `collection_not_found` y
+`store_unavailable` son ambos "el store no pudo", y un cliente que ramifica sobre
+la causa necesita distinguirlos.
 
-**Por qué se acepta (y qué se pierde).** `http.Error` **es** la manera canónica de
-`net/http` de responder un error: no inventó un formato, usa el que la biblioteca
-reserva para eso. Los dos clientes del repo leen el cuerpo crudo y lo muestran como
-mensaje, así que un JSON los obligaría a deserializar para mostrar la misma frase.
-El README ya dice que "el código HTTP es lo que los clientes usan; no parsear el
-cuerpo": con `text/plain` esa instrucción es literal.
+**Por qué se aplicó ahora.** El CLI tenía que decidir entre "el daemon no contesta" (fallback
+al pipeline local) y "el daemon contestó con un error" (mostrar el error). Con texto plano no
+había forma: la única señal era el prefijo `argosd:` del mensaje. Con el sobre, el `code` dice
+qué pasó y el `message` se muestra tal cual.
 
-**Qué se pierde.** Un cliente genérico que quiera el error **estructurado** (un
-`code` de máquina, no una frase) tiene que parsear texto en castellano o inferir el
-código desde el status. Con JSON sería `{"error": "..."}` y listo. Hoy el status ya
-le da esa información: 400 es del cliente, 503 es reintentable, 504 es timeout.
+**El cambio de contrato.** El cuerpo de todos los errores pasa de texto plano a JSON. Los
+clientes:
+
+| Cliente | Qué hace | Dónde |
+|---|---|---|
+| `argosctl` | parsea el sobre y muestra el mensaje sin el prefijo `argosd:` | `cmd/argosctl/cmd_search.go` (`serviceError`) |
+| `internal/mcp/daemon` | **muestra el cuerpo crudo**: el sobre JSON entero en el mensaje | `internal/mcp/daemon/client.go:99` — **fuera de alcance**: hay otra rama abierta sobre `internal/mcp/*`. El arreglo (parsear el sobre en `StatusError`) queda pendiente de esa rama |
 
 **Nota (sigue valiendo).** `/metrics` es `text/plain; version=0.0.4` a propósito
 (Prometheus), y `/readyz` y `/healthz` son texto plano a propósito. Todo correcto.
-
-**Lo que NO se va a hacer.** Cambiar el `Content-Type` de las respuestas de error a
-`application/json` **cambia el contrato**: el cuerpo de todos los errores cambia de
-`texto plano` a `{"error": "..."}`, y los clientes que lo muestran crudo empiezan a
-mostrar JSON con comillas y llaves. Es un cambio de contrato, no un fix: si algún
-día se quiere, va con su tabla antes/después y el cambio simultáneo de los dos
-clientes. Queda anotado acá, no aplicado.
 
 ---
 

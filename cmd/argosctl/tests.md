@@ -192,3 +192,17 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestSizeMB`, `TestMemUsageMB` | el parser de `docker stats` (`210MiB / 2GiB`) y las unidades que no conoce |
 | `TestMBNeverPrintsAZeroForUnknown` | `-1` se imprime `---`; `0` es `0 MB` |
 | `TestPrintMemNestsTheModelsUnderTheProcess` | los modelos van debajo de `argosd` con su delta y la tabla dice que no se suman |
+
+## Los errores del daemon (2026-11-27, `mod/errores-default`)
+
+El camino por `argosd` y los errores que el daemon devuelve.
+
+| Test | Qué fija |
+|---|---|
+| `TestSearchShowsTheRealErrorOfTheDaemon` | el mensaje del daemon llega como vino (sin el prefijo `argosd:`) cuando el cuerpo trae el sobre |
+| `TestSearchDoesNotFallBackWhenTheDaemonAnswersAnError` | un 5xx del daemon es un error: **no** hay fallback local (una sola llamada al daemon) |
+| `TestSearchFailsWhenTheDaemonAnswersSomethingThatIsNotTheAnswer` | un 200 que no parsea es un error (`respuesta ilegible`), no un motivo para el camino local |
+| `TestSearchFallsBackWhenTheDaemonIsNotThere` | el daemon que no contesta sí cae al motor local, y el error no es del daemon |
+| `TestServiceErrorKeepsTheRawBodyWhenItIsNotTheEnvelope` | un cuerpo que no es el sobre se muestra crudo, con el prefijo |
+| `TestServiceErrorPrefersTheMessageOverTheCode` | el `code` no le llega a la persona: el mensaje es el que se muestra |
+| `TestIsTransportError` | qué fallos habilitan el fallback local: `connection refused`, `ECONNRESET`, timeout. Un `os.ErrNotExist` no |

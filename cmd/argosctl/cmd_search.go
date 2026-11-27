@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -163,6 +166,48 @@ func localEngineSearch(cfg config.Config, db, modelFilter, excludeDB, query stri
 	return nil
 }
 
+// daemonError is the envelope of an error of argosd: a code a client can
+// branch on and the message a person reads.
+type daemonError struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// serviceError turns the answer of argosd into the error the CLI shows. When
+// the body carries the envelope, the message is shown as it is: the code is
+// for the machines and the message is already for the person. A body that is
+// not the envelope (an older argosd, a proxy) is shown as it came.
+func serviceError(raw []byte) error {
+	var env daemonError
+	if err := json.Unmarshal(raw, &env); err == nil && env.Error.Code != "" {
+		msg := env.Error.Message
+		if msg == "" {
+			msg = env.Error.Code
+		}
+		return errors.New(msg)
+	}
+	return fmt.Errorf("argosd: %s", strings.TrimSpace(string(raw)))
+}
+
+// isTransportError says whether the failure is of the transport: the daemon
+// is not there or the connection died. Only that case falls back to the local
+// pipeline: every other failure is an answer and it has to be shown.
+func isTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
 // searchViaService calls argosd. It returns done=false to fall back to the
 // local pipeline when the service is not running.
 func searchViaService(cfg config.Config, db, modelFilter, excludeDB, query string, k, maxPerFile int, minScore float64, rerank, mode string, depth int, asJSON, explain bool, filter map[string]string) (bool, error) {
@@ -173,25 +218,31 @@ func searchViaService(cfg config.Config, db, modelFilter, excludeDB, query strin
 		"filter": filter,
 	})
 	if err != nil {
-		return false, err
+		return true, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(cfg.Service.URL, "/")+"/v1/search", strings.NewReader(string(payload)))
 	if err != nil {
-		return false, err
+		return true, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return false, nil // service down: local fallback
+		// The daemon is not there: the local pipeline is the only path left.
+		if isTransportError(err) {
+			return false, nil
+		}
+		return true, fmt.Errorf("argosd: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != http.StatusOK {
-		return true, fmt.Errorf("argosd: %s", strings.TrimSpace(string(raw)))
+		return true, serviceError(raw)
 	}
 	if asJSON {
+		// The --json path prints the body of the daemon as it is: the
+		// contract is "lo que dijo argosd", parseado o no.
 		fmt.Println(strings.TrimSpace(string(raw)))
 		return true, nil
 	}
@@ -211,7 +262,10 @@ func searchViaService(cfg config.Config, db, modelFilter, excludeDB, query strin
 		} `json:"hits"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return false, nil
+		// The daemon answered 200 with something that is not the answer:
+		// that is a broken answer, not a reason to run the local pipeline
+		// and hide it behind a model load.
+		return true, fmt.Errorf("argosd: respuesta ilegible: %w", err)
 	}
 	for _, w := range out.Warnings {
 		fmt.Fprintln(os.Stderr, "aviso:", w)

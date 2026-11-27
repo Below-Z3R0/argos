@@ -135,7 +135,7 @@ func cmdService(args []string) error {
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("argosd: %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+			return fmt.Errorf("argosd: %s: %w", resp.Status, serviceError(raw))
 		}
 		// Warnings go to stderr: stdout stays the JSON of the status.
 		var st struct {
@@ -408,7 +408,7 @@ func rankOf(cfg config.Config, db, query, wantPath string, k int, rerank, mode s
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return 0, fmt.Errorf("argosd: %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		return 0, fmt.Errorf("argosd: %s: %w", resp.Status, serviceError(raw))
 	}
 	var out struct {
 		Hits []struct {
