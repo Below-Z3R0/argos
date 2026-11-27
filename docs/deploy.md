@@ -1,7 +1,21 @@
 # Despliegue en Docker
 
-Decisión: **Qdrant, `argosd` y `argos-mcp` corren en contenedores**. Los modelos viven en un volumen,
-no en la imagen.
+Decisión: **Qdrant, `argosd` y `argos-mcp` corren en contenedores**. Los modelos y el índice viven en
+el host, no en la imagen ni en un volumen anónimo de Docker.
+
+## Dónde vive cada cosa
+
+| Qué | Dónde | Tipo |
+|---|---|---|
+| Config, modelos, bases (metadata y manifiestos) | `~/Services/argos` | bind, la misma ruta dentro y fuera |
+| Vectores de Qdrant | `~/Services/argos/qdrant/storage` → `/qdrant/storage` | bind (uid 1000:1000) |
+| Snapshots de Qdrant | `~/Services/argos/qdrant/snapshots` → `/qdrant/snapshots` | bind |
+| Caché de docling | `~/Services/argos/docling` → `/var/lib/docling` | bind (regenerable) |
+| Vault | `~/Documents/Knowledge` | bind `:ro` |
+
+Todo el estado queda bajo `~/Services/argos`, así que un `rsync` de esa carpeta (más el vault) es el
+backup completo, y `docker system prune --volumes` ya no puede borrar el índice. Los archivos de Qdrant
+son del uid 1000 por el `user: "1000:1000"` del servicio.
 
 ```
 ┌────────────┐   gRPC   ┌──────────────┐   HTTP   ┌────────────┐
