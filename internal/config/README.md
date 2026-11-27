@@ -253,8 +253,14 @@ resources:
 
 Los límites de contenedor **no** viven acá: son de Docker y se ajustan con `argosctl resources`.
 `devices` elige el proveedor de ejecución por modelo (`auto` = GPU discreta, luego integrada, luego
-CPU). `pause_at_pct` es el guardián de RSS: al superarlo, frena la admisión de archivos. Se parsea
-y se valida, pero **nadie lo lee**: es configuración muerta (ver `bugs.md`, BUG-4).
+CPU).
+
+`pause_at_pct` **tiene efecto**: es el umbral del guardián de RSS que `argosctl index` aplica
+mientras indexa. El guardián mide la memoria del proceso antes de cada archivo y deja de admitir
+archivos cuando pasa ese porcentaje de la RAM total; si la memoria no baja en 5 minutos, la
+corrida aborta diciendo cuántos archivos quedaron sin procesar. Vive en `internal/ingest`
+(`guardian.go`) y el flag `--pause-at-pct` de `argosctl index` lo sobreescribe en la propia
+corrida (`-1` usa la config, `0` desactiva, `1..100` fija el umbral).
 
 `resources.mode` tiene el mismo problema, más leve: sólo lo leen `argosctl config get/set`. Ningún
 consumidor usa `Mode` para decidir el dispositivo de ejecución — para eso están `devices.embed` y
@@ -273,8 +279,9 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
   *intención* del usuario, la medición vive en otro paquete.
 - **No aplica límites de contenedor.** Son de Docker; acá sólo se guarda el ajuste de la
   aplicación.
-- **No implementa el guardián de RSS.** `pause_at_pct` se guarda y se valida, pero el guard que lo
-  consuma es de otro paquete (ver `bugs.md`, BUG-4).
+- **No implementa el guardián de RSS.** `pause_at_pct` se guarda y se valida acá; el guard que lo
+  consume es de otro paquete (`internal/ingest`, `guardian.go`) y el CLI decide el valor de la
+  corrida (`--pause-at-pct`).
 
 ## Features
 

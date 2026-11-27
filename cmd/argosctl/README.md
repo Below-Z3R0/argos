@@ -95,6 +95,21 @@ todo lo que no aparece en la lista.
 escribir y corta la corrida si no coinciden. El base se lee del `--db`; sin
 `--db` no hay base y la comprobación se saltea.
 
+`cmdIndex` le pasa también el **umbral del guardián de RSS**
+(`ingest.Options.PauseAtPct`): el pipeline mide la memoria del proceso antes
+de cada archivo y deja de admitir archivos cuando pasa ese porcentaje de la
+RAM total. El valor sale de `resources.pause_at_pct` de la config (default
+**90**) y el flag `--pause-at-pct` lo sobreescribe **en esa corrida**:
+
+| `--pause-at-pct` | qué hace |
+|---|---|
+| `-1` (default) | usa el valor de `resources.pause_at_pct` |
+| `0` | desactiva el guardián |
+| `1..100` | fija el umbral para esta corrida |
+
+Un valor fuera de `-1..100` es error de uso. El guardián que lo aplica vive en
+`internal/ingest` (`guardian.go`); el CLI sólo decide el número.
+
 - **Entrada:** la config, el catálogo y el modelo de embedding por defecto.
 - **Salida:** el resumen por extensión y, al indexar, los contadores de
   chunks, vectores nuevos, reusados y errores.
@@ -215,7 +230,7 @@ inexistente, modelo no instalado, store caído).
 | `cmd_models.go` | 345 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
 | `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
 | `cmd_config.go` | 313 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo, y la clave nueva `index.upsert_batch` | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
-| `cmd_index.go` | 389 | La familia `index`: recorrer el vault, validar las dims de la base contra el modelo, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
+| `cmd_index.go` | 410 | La familia `index`: recorrer el vault, validar las dims de la base contra el modelo, resolver el umbral del guardián de RSS, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_index_probe.go` | 168 | Las sondas del indexado: dims efectivos, validación de las dims contra el catálogo, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_search.go` | 246 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
 | `cmd_doctor.go` | 45 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
@@ -230,6 +245,7 @@ principal), pero son los que sostienen el CLI.
 |---|---|---|
 | `catalog_test.go` | 352 | `models list`, `models catalog`, `models show` y `doctor`: tabla, filtros, default y descargas interrumpidas |
 | `cli_test.go` | 123 | `paths` y los bordes de `doctor` (home no escribible, colección inexistente) |
+| `cmd_index_pause_test.go` | 97 | El flag `--pause-at-pct`: la resolución del umbral, el rango válido y la ayuda del comando |
 | `config_test.go` | 580 | `getKey`, `setKey` y `resetKey`: cada clave documentada (incluido `index.upsert_batch`), valores inválidos y defaults |
 | `db_docs_bug_test.go` | 116 | `db docs` con `--limit`/`--offset` negativos: error de uso en vez de panic (BUG-1) |
 | `db_remove_test.go` | 34 | `db rm` borra una base con `meta.json` ilegible y Qdrant caído (R-1) |
@@ -264,9 +280,10 @@ declaración y la siguiente.
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `cmdIndex` | 171 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
-| `runIndex` | 117 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial y las dims de la base |
+| `cmdIndex` | 177 | Recorre el vault, resuelve la base, arma los filtros, decide si el prune puede correr y muestra el resumen por extensión |
+| `runIndex` | 123 | Cablea el pipeline real: modelo, Qdrant, manifiesto, splitter e `ingest.RunWalk` con el flag de recorrido parcial, las dims de la base y el umbral del guardián de RSS |
 | `chunkStats` | 58 | Cuenta los chunks con el tokenizador real del modelo de embedding |
+| `pauseAtPctFor` | 6 | Resuelve el umbral del guardián: el flag sobreescribe la config para esa corrida |
 
 ### Bloques de `cmd_misc.go`
 
