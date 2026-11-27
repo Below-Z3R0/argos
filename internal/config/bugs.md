@@ -184,7 +184,16 @@ la colección por defecto exista en Qdrant es de `cmd/argosctl`, no de este paqu
 **Severidad: LOW**
 **`internal/config/config.go:109`** (default en `config.go:141`, validación en `config.go:255`)
 
-**Estado: PROPUESTA** (cambio de contrato o de diseño).
+**Estado: ✅ ARREGLADO** — `88409cc` `feat(ingest): el guardián de RSS frena la admisión de archivos`.
+
+El guardián de RSS vive en `internal/ingest` (`guardian.go`): mide el RSS del proceso antes de
+cada archivo, deja de admitir archivos cuando pasa el porcentaje, avisa al operador, espera 2 s y
+reintenta; a los 5 minutos aborta la corrida diciendo el porcentaje, el RSS, el total y cuántos
+archivos quedaron sin procesar. `argosctl index` lo activa con el flag `--pause-at-pct` (`-1`
+usa la config, `0` desactiva, `1..100` fija el umbral de esa corrida). El default de 90 se
+mantiene y la validación 0–100 no se toca.
+
+**Lo que queda de este bug.** Nada: la clave tiene efecto y su consumidor es `internal/ingest`.
 
 **Motivo técnico.** Las dos salidas son (a) implementar el guardián de RSS donde puede
 medirse —`cmd/argosd`/`cmd/argosctl index`, leyendo `VmRSS`— o (b) sacar el campo del
@@ -646,7 +655,7 @@ colección.
 | BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706`, `19dc40f` |
 | BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:139` | **PROPUESTA** | — |
 | BUG-5 | La precedencia real es `archivo > env > default` | MEDIUM | `config.go:172` | **PROPUESTA** | — |
-| BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **PROPUESTA** | — |
+| BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **ARREGLADO** | `88409cc` |
 | BUG-6 | `paths.vault` no se validaba | LOW | `config.go:254` | **ARREGLADO** | `ceadb28` |
 | BUG-7 | `Load()` no validaba cuando el archivo no existe | LOW | `config.go:172` | **ARREGLADO** | `02eb9f3` |
 | BUG-8 | Las claves YAML desconocidas se ignoraban en silencio | LOW | `config.go:204` | **ARREGLADO** | `3c74cb5` |
@@ -655,7 +664,7 @@ colección.
 | BUG-11 | `index.dims` aceptaba hasta 8192, pero el catálogo llega a 1024 | LOW | `config.go:24` | **ARREGLADO** | `d5e84c1` |
 | BUG-12 | `index.dims: 0` y `defaults.embedding` no estaban atados | LOW | `config.go:139` | **ARREGLADO** | `a99e4b8` |
 
-**8 ARREGLADOS, 3 PROPUESTAS, 0 ACEPTADOS.** Cada ARREGLADO tiene su test y su commit;
+**9 ARREGLADOS, 2 PROPUESTAS, 0 ACEPTADOS.** Cada ARREGLADO tiene su test y su commit;
 cada PROPUESTA tiene escrito por qué no se puede cerrar acá y cuál es la opción.
 
 Los `archivo:línea` de arriba son los de **después** de los cambios. Los originales de

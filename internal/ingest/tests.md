@@ -1,6 +1,6 @@
 # Tests de `internal/ingest`
 
-> **76 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
+> **91 tests, 100% de cobertura de statements.** Antes: 8 tests, 78.4%.
 > Todo con dobles: **sin Qdrant, sin modelo, sin red, sin `~/.config`**.
 > Cada test corre en milisegundos y es determinista.
 
@@ -11,7 +11,7 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 
 | | antes | después |
 |---|---|---|
-| tests | 8 | **73** |
+| tests | 8 | **91** |
 | cobertura | 78.4% | **100.0%** |
 | `ingest_test.go` | 273 líneas | 288 líneas (doble con `SetPayload`) |
 | `ingest_pipeline_test.go` | — | 1014 líneas (nuevo) |
@@ -19,6 +19,7 @@ go test ./internal/ingest/... -cover -coverprofile=/tmp/cov -count=1 && go tool 
 | `ingest_regresion_test.go` | — | 214 líneas (nuevo, 2026-11-19) |
 | `ingest_partial_test.go` | — | 124 líneas (nuevo, 2026-11-19) |
 | `ingest_payload_test.go` | — | 406 líneas (nuevo, 2026-11-26) |
+| `guardian_test.go` | — | 353 líneas (nuevo, 2026-11-27, el guardián de RSS) |
 
 ---
 
@@ -256,21 +257,62 @@ el modelo produce tienen que ser la misma.
 
 ---
 
+## 2 sexties. El guardián de RSS (`guardian_test.go`)
+
+Estos tests fijan el contrato nuevo de `Options.PauseAtPct`: la admisión de archivos se frena
+cuando la memoria del proceso pasa el umbral, y una medición imposible no frena nada.
+
+| test | qué fija |
+|---|---|
+| `TestTheGuardianWaitsUntilTheMemoryDropsAndThenContinues` | la secuencia de RSS inyectada (95, 95, 50 con umbral 90) produce **2 esperas** y la corrida sigue: los dos archivos se indexan y el aviso `index: RSS 0,1/0,1 GB (95%) > 90%, esperando…` sale |
+| `TestTheGuardianAbortsWhenTheMemoryNeverDrops` | con la memoria siempre arriba el guardián aborta: el error dice el porcentaje (95%), el RSS, el total y **2 archivo(s) sin procesar**, y esperó las veces del presupuesto |
+| `TestTheGuardianDoesNotBlockWhenTheMemoryCannotBeMeasured` | si la RSS no se puede medir, la corrida **no** se frena: los 2 archivos se indexan y el aviso `no pude medir la memoria` sale **una sola vez** |
+| `TestTheGuardianDoesNotBlockWhenTheTotalCannotBeMeasured` | lo mismo cuando el total de RAM falla: el guardián no duerme y la corrida termina |
+| `TestTheGaugesFailWhenTheFileIsNotThere` | los medidores reales fallan con un error cuando `/proc/self/status` o `/proc/meminfo` no se pueden leer |
+| `TestTheWarningOfAFailedMeasurementGoesOutOnce` | el aviso de una medición fallida sale **una sola vez**, aunque el guardián se vuelva a preguntar |
+| `TestTheGuardianIsOffWhenTheThresholdIsZero` | `PauseAtPct: 0` → los medidores **no** se leen nunca: el guardián está apagado |
+| `TestTheRealGaugesReadTheMemoryOfTheMachine` | los medidores reales leen la máquina: el RSS del proceso es positivo y el total de RAM es mayor a 1 GB |
+| `TestTheParsersReadTheLinesTheyNeed` | `VmRSS:` y `MemTotal:` se parsean en MB; los cuatro casos de error (línea ausente, valor vacío, valor no numérico) fallan |
+| `TestThePercentageIsTheShareOfTheTotal` | el porcentaje es la parte del total, y un total desconocido da 0 |
+| `TestTheBytesAreWrittenInGigabytes` | los megabytes salen en gigabytes con un decimal y coma: 7168 MB → `7,0` |
+| `TestTheDefaultBudgetIsFiveMinutes` | el presupuesto por defecto son 150 intentos de 2 s: 5 minutos |
+| `TestTheEnvironmentVariableLowersTheBudget` | `ARGOS_PAUSE_MAX_RETRIES` baja el presupuesto (y un valor roto o negativo deja el default) |
+| `TestTheGuardianMeasuresBeforeEachFile` | el guardián mide **una vez por archivo**, nunca en medio de uno |
+| `TestTheGuardianWritesToStderrByDefault` | sin `Options.Log` el guardián escribe en `stderr` y usa los medidores reales |
+
+**Sin `time.Sleep` real.** El `Sleep` inyectado registra las esperas y no duerme: los tests
+corren en milisegundos.
+
+---
+
 ## 3. Cobertura por función
 
 ```
 Run             100.0%
-indexFile        98.4%  →  100.0% con TestDeleteStaleErrorIsRecordedPerFile
+indexFile       100.0%
 upsertBatches   100.0%
 parentDirs      100.0%
 prune           100.0%
 activeLayout    100.0%
 actionFor       100.0%
 textsOf         100.0%
+nameChunk       100.0%
+rollbackUntracked 100.0%
+payloadFor      100.0%
+newGuardian     100.0%
+admit           100.0%
+disable         100.0%
+rssMB           100.0%
+totalRAMMB      100.0%
+parseRSSMB      100.0%
+parseMemTotal   100.0%
+memoryPct       100.0%
+formatGB        100.0%
+envInt          100.0%
 total           100.0%
 ```
 
-Las ocho funciones del módulo están cubiertas por completo, incluyendo todas las ramas de error.
+Las funciones del módulo están cubiertas por completo, incluyendo todas las ramas de error.
 
 ---
 

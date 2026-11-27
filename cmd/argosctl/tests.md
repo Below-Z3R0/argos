@@ -192,3 +192,16 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestSizeMB`, `TestMemUsageMB` | el parser de `docker stats` (`210MiB / 2GiB`) y las unidades que no conoce |
 | `TestMBNeverPrintsAZeroForUnknown` | `-1` se imprime `---`; `0` es `0 MB` |
 | `TestPrintMemNestsTheModelsUnderTheProcess` | los modelos van debajo de `argosd` con su delta y la tabla dice que no se suman |
+
+## `--pause-at-pct` (2026-11-27)
+
+El flag que sobreescribe `resources.pause_at_pct` en la propia corrida de indexado. El guardián
+que lo aplica vive en `internal/ingest` (`guardian.go`); acá se fija el **cableado** del flag.
+
+| Test | Qué fija |
+|---|---|
+| `TestPauseAtPctForResolvesTheThresholdOfTheRun` | la resolución del umbral: `-1` deja el valor de la config (90), `0` desactiva el guardián y `1..100` sobreescribe la config para esa corrida |
+| `TestIndexRejectsAPauseAtPctOutOfRange` | `--pause-at-pct 101` y `--pause-at-pct -2` son error de uso: el rango es el de la config (0..100) |
+| `TestIndexDocumentsThePauseAtPctFlag` | la ayuda del comando menciona el flag y dice que `0` lo desactiva |
+| `TestThePauseAtPctOfTheFlagReachesTheConfig` | el flag sobreescribe la config **sin modificarla**: la config sigue con 90 después de la corrida |
+| `TestTheIndexRunCarriesTheThresholdOfTheGuardian` | `index --dry-run --pause-at-pct 0` corre: el flag no rompe el comando |
