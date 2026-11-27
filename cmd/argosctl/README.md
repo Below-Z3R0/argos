@@ -66,10 +66,17 @@ error del handler. Un alias (`-v`, `--version`) es una entrada más del mapa.
 ### Búsqueda con dos caminos
 
 `cmdSearch` pide la consulta antes de los flags (lo que la gente escribe) y
-después intenta `argosd` si hay `service.url`. Si el daemon no responde, cae
-al motor local (`localEngineSearch`), que pide el motor armado a
-`internal/wiring` y carga el modelo en el proceso. `--local` fuerza ese camino
-sin tocar la red.
+después intenta `argosd` si hay `service.url`. Si el daemon **no contesta**
+(fallo de transporte: connection refused, timeout), cae al motor local
+(`localEngineSearch`), que pide el motor armado a `internal/wiring` y carga el
+modelo en el proceso. `--local` fuerza ese camino sin tocar la red.
+
+Si el daemon **contesta con un error**, no hay fallback: el error es la
+respuesta y se muestra como vino. `serviceError` lee el sobre de `argosd`
+(`{"error":{"code":"...","message":"..."}}`) y muestra el mensaje sin el
+prefijo `argosd:`; un cuerpo que no es el sobre (un daemon viejo, un proxy) se
+muestra crudo. Un 200 que no parsea tampoco es un motivo para caer al local:
+es un error (`respuesta ilegible`).
 
 El flag `--filter` se repite (`--filter tag=go --filter year=2026`) y lo
 recoge el tipo `kvFlag`: implementa `flag.Value` con `String` y `Set`, y
@@ -79,8 +86,10 @@ expone el mapa con `Map`.
 - **Salida:** tabla con score, archivo y sección; con `--json`, el JSON crudo;
   con `--explain`, también tokens y posición del chunk.
 - **Errores:** consulta vacía o `--mode` inválido → error de uso; Qdrant
-  caído → el error del store; en modo híbrido `--min-score` avisa que el score
-  es RRF y no comparable con coseno.
+  caído → el error del store; la colección que no existe → el mensaje real
+  (`la colección "X" no existe; creá una base o cambiá index.collection`); el
+  daemon contesta con un error → ese error, sin fallback local; en modo
+  híbrido `--min-score` avisa que el score es RRF y no comparable con coseno.
 
 ### Indexado y prune
 
@@ -217,9 +226,9 @@ inexistente, modelo no instalado, store caído).
 | `cmd_config.go` | 313 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo, y la clave nueva `index.upsert_batch` | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
 | `cmd_index.go` | 389 | La familia `index`: recorrer el vault, validar las dims de la base contra el modelo, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_index_probe.go` | 168 | Las sondas del indexado: dims efectivos, validación de las dims contra el catálogo, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
-| `cmd_search.go` | 246 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
+| `cmd_search.go` | 300 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
 | `cmd_doctor.go` | 45 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
-| `cmd_misc.go` | 418 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
+| `cmd_misc.go` | 427 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
 
 ### Archivos de prueba
 
@@ -341,6 +350,16 @@ declaración y la siguiente.
 - **Alternativa descartada:** solo motor local, o solo daemon.
 - **Costo:** una caída del daemon se traduce en una carga de modelo en el
   cliente; `--local` permite elegir el camino explícitamente.
+
+### El fallback local es solo para el daemon que no contesta
+
+- **Por qué:** el fallback existía para cuando el daemon no está, no para cuando
+  el daemon contesta con un error. Con `(false, nil)` en cualquier fallo, un
+  error real (la colección que no existe) se cambiaba por una carga de modelo y
+  el mensaje que veía el usuario era el del camino local, no el del daemon.
+- **Alternativa descartada:** seguir con el fallback pero avisando por stderr.
+- **Costo:** un daemon que responde con un 5xx obliga al cliente a mirar el
+  daemon; el mensaje lo dice.
 
 ### El CLI no sabe qué pasa con la colección
 

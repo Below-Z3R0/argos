@@ -74,10 +74,11 @@ lectura.
   elapsed_ms, `hits[]`, `warnings[]`), con 200. Los nombres JSON los define `internal/service`.
 - **Errores:** **405** si el método no es POST; **400** si el body supera 1 MiB, si el JSON está
   malformado, si trae más de un valor JSON, o si `query` viene vacía; **400** si el motor devuelve
-  `service.ErrInvalidRequest`; **503** si devuelve `service.ErrModelUnavailable`; **502** si
-  devuelve `service.ErrStoreUnavailable`; **504** si el contexto se cancela o vence el timeout de
-  2 min; **500** para cualquier otro error del motor, y también para un pánico del handler
-  (middleware de `recover()`).
+  `service.ErrInvalidRequest`; **404** si devuelve `service.ErrCollectionNotFound`; **503** si
+  devuelve `service.ErrModelUnavailable`; **502** si devuelve `service.ErrStoreUnavailable`;
+  **504** si el contexto se cancela o vence el timeout de 2 min; **500** para cualquier otro error
+  del motor, y también para un pánico del handler (middleware de `recover()`). Todos con el mismo
+  sobre JSON (`code` + `message`).
 
 Decodifica `service.SearchRequest`. Los campos que existen:
 
@@ -214,36 +215,45 @@ Qdrant caído. Para readiness usar `/readyz`.
 
 - **Entrada:** el `error` que devuelve `Engine` (el motor).
 - **Salida:** el código HTTP que ve el cliente: el mapeo de la tabla de abajo. El cuerpo del error
-  es texto plano (el mensaje del error más un salto de línea), no JSON.
+  es JSON con el sobre `{"error":{"code":"...","message":"..."}}`: el código es para las máquinas
+  y el mensaje es lo que lee la persona.
 - **Errores:** esta tabla **es** el contrato de errores. Un error que no encaja en ninguna fila cae
   en **500** (fallo no clasificado).
 
 Este mapeo es lo que ve `argosctl` y el tool MCP. Si cambia una fila, cambia el
 comportamiento de los clientes.
 
-| Error del motor | HTTP | Por qué |
-|---|---|---|
-| `service.ErrInvalidRequest` | **400** | el pedido está mal, reintentarlo es inútil |
-| `service.ErrModelUnavailable` | **503** | el modelo no está cargado o no entra en RAM: reintentable |
-| `service.ErrStoreUnavailable` | **502** | Qdrant (upstream) no respondió: reintentable, no es culpa del cliente |
-| `context.Canceled` | **504** | el cliente cortó o el deadline venció |
-| `context.DeadlineExceeded` | **504** | el timeout propio de 2 min venció |
-| cualquier otro | **500** | fallo no clasificado |
+| Error del motor | HTTP | `code` JSON | Por qué |
+|---|---|---|---|
+| `service.ErrInvalidRequest` | **400** | `invalid_request` | el pedido está mal, reintentarlo es inútil |
+| `service.ErrCollectionNotFound` | **404** | `collection_not_found` | la colección no está en el store: reintentarlo no la hace aparecer |
+| `service.ErrModelUnavailable` | **503** | `model_unavailable` | el modelo no está cargado o no entra en RAM: reintentable |
+| `service.ErrStoreUnavailable` | **502** | `store_unavailable` | Qdrant (upstream) no respondió: reintentable, no es culpa del cliente |
+| `context.Canceled` | **504** | `timeout` | el cliente cortó o el deadline venció |
+| `context.DeadlineExceeded` | **504** | `timeout` | el timeout propio de 2 min venció |
+| cualquier otro | **500** | `internal_error` | fallo no clasificado |
 
 Los errores se comparan con `errors.Is`, así que los wraps (`fmt.Errorf("%w: ...")`) siguen
-funcionando. El cuerpo de la respuesta de error es el texto plano del error +
-`\n` (lo que escribe `http.Error`), **no** JSON. El código HTTP es lo que los clientes
-usan; no parsear el cuerpo.
+funcionando. El cuerpo de la respuesta de error es siempre el mismo sobre:
 
-Tabla de errores, versión 1:
+```json
+{"error":{"code":"collection_not_found","message":"la colección \"argos_vault\" no existe; creá una base o cambiá index.collection"}}
+```
+
+El código es estable y es lo que un cliente ramifica; el mensaje es para la persona y puede
+cambiar. Antes el cuerpo era texto plano (ver BUG-009): el sobre JSON lo agregaron el
+encargo de errores reales.
+
+Tabla de errores, versión 2:
 
 ```
-400  query vacía / JSON inválido / body > 1 MiB / ErrInvalidRequest
-405  método incorrecto en /v1/search, /v1/models/load, /v1/models/unload
-500  error no clasificado del motor
-502  ErrStoreUnavailable
-503  ErrModelUnavailable / error de load que no sea inválido / /readyz no listo
-504  context.Canceled / context.DeadlineExceeded
+400  query vacía / JSON inválido / body > 1 MiB / ErrInvalidRequest  → invalid_request
+404  la colección no existe                                        → collection_not_found
+405  método incorrecto en /v1/search, /v1/models/load, /v1/models/unload → method_not_allowed
+500  error no clasificado del motor                                → internal_error
+502  ErrStoreUnavailable                                           → store_unavailable
+503  ErrModelUnavailable / error de load que no sea inválido / /readyz no listo → model_unavailable / not_ready
+504  context.Canceled / context.DeadlineExceeded                   → timeout
 ```
 
 ### Los límites
@@ -317,7 +327,7 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `server.go` | 293 | La capa HTTP: expone las siete rutas, traduce los errores del motor a códigos HTTP, valida el método y el tamaño del body, y recupera los pánico de los handlers | `Engine`, `Server`, `New`, `Handler` | `internal/service` |
+| `server.go` | 342 | La capa HTTP: expone las siete rutas, traduce los errores del motor a códigos HTTP con un sobre JSON, valida el método y el tamaño del body, y recupera los pánico de los handlers | `Engine`, `Server`, `New`, `Handler` | `internal/service` |
 
 ## Decisiones
 
@@ -330,14 +340,18 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 - **Costo:** la interfaz hay que mantenerla en sync con el motor. Una operación nueva del motor
   que la capa HTTP necesite no aparece sola: hay que agregarla a la interfaz y a un doble.
 
-### El estado de los errores es el código HTTP, no el cuerpo
+### El sobre de error es JSON con un código
 
-- **Por qué:** el cuerpo de un error es texto plano con el mensaje del motor. Los clientes
-  (`argosctl` y el tool MCP) decisions según el código, no parseando el cuerpo.
-- **Alternativa descartada:** errores en JSON. Se descartó porque cambiaría el contrato con
-  los clientes que ya leen texto plano (BUG-009, aceptado).
-- **Costo:** un cliente que quiera el detalle del error tiene que leer texto libre. Y el
-  `Content-Type` de un error no es JSON, lo que puede sorprender a un cliente genérico.
+- **Por qué:** el estado HTTP dice la clase del fallo y el `code` dice cuál: `collection_not_found`
+  no es lo mismo que `store_unavailable`, y un cliente que ramifica necesita distinguirlos sin
+  leer texto libre. El `message` sigue siendo para la persona.
+- **Alternativa descartada:** texto plano (BUG-009, aceptado antes). Se descartó porque cambiaría
+  el contrato con los clientes que ya leen texto plano; el encargo de errores reales lo revirtió
+  porque el CLI tiene que distinguir "el daemon no contesta" de "el daemon contestó con un error"
+  y eso se decide por el sobre, no por el prefijo del texto.
+- **Costo:** el cliente MCP (`internal/mcp/daemon`) muestra el cuerpo crudo: el sobre JSON entero
+  en el mensaje. El cambio del lado del MCP queda anotado en su `bugs.md` (no se toca acá: hay
+  otra rama abierta sobre esos archivos).
 
 ### `ErrInvalidRequest` es 400 y el resto de los fallos de carga es 503
 

@@ -71,7 +71,7 @@ func recoverMiddleware(next http.Handler) http.Handler {
 			if p := recover(); p != nil {
 				logger.Printf("api: panic en %s %s: %v\n%s", r.Method, r.URL.Path, p, debug.Stack())
 				if !guard.wrote {
-					http.Error(guard, "error interno del servidor", http.StatusInternalServerError)
+					writeError(guard, http.StatusInternalServerError, codeInternalError, "error interno del servidor")
 				}
 			}
 		}()
@@ -105,7 +105,7 @@ func requireMethod(w http.ResponseWriter, r *http.Request, want string) bool {
 		return true
 	}
 	w.Header().Set("Allow", want)
-	http.Error(w, "método no permitido", http.StatusMethodNotAllowed)
+	writeError(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, "método no permitido")
 	return false
 }
 
@@ -116,29 +116,19 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	var req service.SearchRequest
 	if err := decodeJSON(w, r, 1<<20, &req); err != nil {
-		http.Error(w, decodeError(err), http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, decodeError(err))
 		return
 	}
 	if strings.TrimSpace(req.Query) == "" {
-		http.Error(w, "query vacía", http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "query vacía")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	resp, err := s.engine.Search(ctx, req)
 	if err != nil {
-		status := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, service.ErrInvalidRequest):
-			status = http.StatusBadRequest
-		case errors.Is(err, service.ErrModelUnavailable):
-			status = http.StatusServiceUnavailable
-		case errors.Is(err, service.ErrStoreUnavailable):
-			status = http.StatusBadGateway
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			status = http.StatusGatewayTimeout
-		}
-		http.Error(w, err.Error(), status)
+		status, code := statusForError(err)
+		writeError(w, status, code, err.Error())
 		return
 	}
 	writeJSON(w, resp)
@@ -154,6 +144,60 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 // errTrailingJSON is what decodeJSON returns when the body holds more than
 // one JSON value.
 var errTrailingJSON = errors.New("el cuerpo tiene más de un valor JSON")
+
+// errorBody is the JSON envelope of an error response. The code is the
+// stable, machine-readable name of the failure and the message is what the
+// person reads.
+type errorBody struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// The codes of the error contract. They are part of the API: a client
+// branches on the code, not on the message.
+const (
+	codeInvalidRequest     = "invalid_request"
+	codeCollectionNotFound = "collection_not_found"
+	codeMethodNotAllowed   = "method_not_allowed"
+	codeInternalError      = "internal_error"
+	codeStoreUnavailable   = "store_unavailable"
+	codeModelUnavailable   = "model_unavailable"
+	codeTimeout            = "timeout"
+	codeNotReady           = "not_ready"
+)
+
+// writeError answers with the error envelope: the code, the message and the
+// status. The body is JSON in every error of the API, so a client parses it
+// the same way whatever the failure was.
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	var body errorBody
+	body.Error.Code = code
+	body.Error.Message = message
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// statusForError maps an error of the engine to the status and the code of
+// the answer. The order is the contract: the most specific failure wins.
+func statusForError(err error) (int, string) {
+	switch {
+	case errors.Is(err, service.ErrInvalidRequest):
+		return http.StatusBadRequest, codeInvalidRequest
+	case errors.Is(err, service.ErrCollectionNotFound):
+		return http.StatusNotFound, codeCollectionNotFound
+	case errors.Is(err, service.ErrModelUnavailable):
+		return http.StatusServiceUnavailable, codeModelUnavailable
+	case errors.Is(err, service.ErrStoreUnavailable):
+		return http.StatusBadGateway, codeStoreUnavailable
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout, codeTimeout
+	default:
+		return http.StatusInternalServerError, codeInternalError
+	}
+}
 
 // decodeJSON decodes EXACTLY ONE JSON value from the request body.
 //
@@ -210,7 +254,7 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := s.engine.Ready(ctx); err != nil {
-		http.Error(w, "no listo: "+err.Error(), http.StatusServiceUnavailable)
+		writeError(w, http.StatusServiceUnavailable, codeNotReady, "no listo: "+err.Error())
 		return
 	}
 	fmt.Fprintln(w, "ready")
@@ -254,7 +298,7 @@ func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) 
 	defer r.Body.Close()
 	var req modelAction
 	if err := decodeJSON(w, r, 1<<16, &req); err != nil {
-		http.Error(w, decodeError(err), http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, decodeError(err))
 		return
 	}
 	// The model is trimmed before anything else: a client that sends only
@@ -275,7 +319,12 @@ func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) 
 			err = s.engine.LoadModel(ctx, req.Model)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), statusForLoad(err))
+			status := statusForLoad(err)
+			code := codeModelUnavailable
+			if status == http.StatusBadRequest {
+				code = codeInvalidRequest
+			}
+			writeError(w, status, code, err.Error())
 			return
 		}
 	} else {
@@ -284,7 +333,7 @@ func (s *Server) modelAction(w http.ResponseWriter, r *http.Request, load bool) 
 			s.engine.Unload(req.Model)
 		default:
 			if err := s.engine.UnloadModel(req.Model); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
 				return
 			}
 		}

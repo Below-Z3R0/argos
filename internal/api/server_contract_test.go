@@ -147,19 +147,22 @@ func TestSearchErrorTable(t *testing.T) {
 		name string
 		err  error
 		want int
+		code string
 	}{
-		{"invalid request", service.ErrInvalidRequest, http.StatusBadRequest},
-		{"invalid request wrapped", fmt.Errorf("search: %w", service.ErrInvalidRequest), http.StatusBadRequest},
-		{"model unavailable", service.ErrModelUnavailable, http.StatusServiceUnavailable},
-		{"model unavailable wrapped", fmt.Errorf("embed: %w", service.ErrModelUnavailable), http.StatusServiceUnavailable},
-		{"store unavailable", service.ErrStoreUnavailable, http.StatusBadGateway},
-		{"store unavailable wrapped", fmt.Errorf("qdrant: %w", service.ErrStoreUnavailable), http.StatusBadGateway},
-		{"context canceled", context.Canceled, http.StatusGatewayTimeout},
-		{"context canceled wrapped", fmt.Errorf("ctx: %w", context.Canceled), http.StatusGatewayTimeout},
-		{"deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout},
-		{"deadline exceeded wrapped", fmt.Errorf("ctx: %w", context.DeadlineExceeded), http.StatusGatewayTimeout},
-		{"unknown error", errors.New("boom"), http.StatusInternalServerError},
-		{"unknown wrapped error", fmt.Errorf("boom: %w", errors.New("root cause")), http.StatusInternalServerError},
+		{"invalid request", service.ErrInvalidRequest, http.StatusBadRequest, "invalid_request"},
+		{"invalid request wrapped", fmt.Errorf("search: %w", service.ErrInvalidRequest), http.StatusBadRequest, "invalid_request"},
+		{"collection not found", service.ErrCollectionNotFound, http.StatusNotFound, "collection_not_found"},
+		{"collection not found wrapped", fmt.Errorf("search: %w", service.ErrCollectionNotFound), http.StatusNotFound, "collection_not_found"},
+		{"model unavailable", service.ErrModelUnavailable, http.StatusServiceUnavailable, "model_unavailable"},
+		{"model unavailable wrapped", fmt.Errorf("embed: %w", service.ErrModelUnavailable), http.StatusServiceUnavailable, "model_unavailable"},
+		{"store unavailable", service.ErrStoreUnavailable, http.StatusBadGateway, "store_unavailable"},
+		{"store unavailable wrapped", fmt.Errorf("qdrant: %w", service.ErrStoreUnavailable), http.StatusBadGateway, "store_unavailable"},
+		{"context canceled", context.Canceled, http.StatusGatewayTimeout, "timeout"},
+		{"context canceled wrapped", fmt.Errorf("ctx: %w", context.Canceled), http.StatusGatewayTimeout, "timeout"},
+		{"deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout, "timeout"},
+		{"deadline exceeded wrapped", fmt.Errorf("ctx: %w", context.DeadlineExceeded), http.StatusGatewayTimeout, "timeout"},
+		{"unknown error", errors.New("boom"), http.StatusInternalServerError, "internal_error"},
+		{"unknown wrapped error", fmt.Errorf("boom: %w", errors.New("root cause")), http.StatusInternalServerError, "internal_error"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -176,11 +179,56 @@ func TestSearchErrorTable(t *testing.T) {
 			if !strings.Contains(got, tc.err.Error()) {
 				t.Fatalf("body %q does not mention %q", got, tc.err.Error())
 			}
-			// Error responses are plain text, not JSON.
-			if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-				t.Fatalf("content-type = %q, want text/plain", ct)
+			// Every error is the same envelope, with a code a client can
+			// branch on.
+			if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+				t.Fatalf("content-type = %q, want application/json", ct)
+			}
+			var out struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(got), &out); err != nil {
+				t.Fatalf("body %q is not JSON: %v", got, err)
+			}
+			if out.Error.Code != tc.code {
+				t.Fatalf("code = %q, want %q", out.Error.Code, tc.code)
+			}
+			if !strings.Contains(out.Error.Message, tc.err.Error()) {
+				t.Fatalf("message %q does not mention %q", out.Error.Message, tc.err.Error())
 			}
 		})
+	}
+}
+
+// TestSearchWithAMissingCollectionIsA404 pins that una colección que no
+// existe es un 404 con su código: no es un 503 (reintentar no la hace
+// aparecer) ni un 500 (el motor no falló).
+func TestSearchWithAMissingCollectionIsA404(t *testing.T) {
+	eng := &stubEngine{searchErr: &service.CollectionNotFoundError{Collection: "argos_vault"}}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/search", `{"query":"hola"}`)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status %d, want 404", resp.StatusCode)
+	}
+	var out struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Error.Code != "collection_not_found" {
+		t.Fatalf("code = %q, want collection_not_found", out.Error.Code)
+	}
+	if !strings.Contains(out.Error.Message, "no existe") {
+		t.Fatalf("message = %q, want the missing-collection message", out.Error.Message)
 	}
 }
 
