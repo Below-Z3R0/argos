@@ -12,7 +12,7 @@ go test ./internal/config/... -cover -count=1
 (`package config`) y tocan lo que no se exporta. `catalog_bounds_test.go` es el paquete
 **externo** (`package config_test`): hace falta porque `internal/registry` importa
 `internal/config`, así que un test interno que importara el catálogo sería un ciclo de
-imports. Ahí viven las dos comprobaciones contra el catálogo real.
+imports. Ahí viven las tres comprobaciones contra el catálogo real.
 
 **Todos los tests son deterministas**: sin red, sin Qdrant, sin modelo ONNX, sinleep. Usan
 `t.TempDir()` para el disco y `t.Setenv()` para el entorno.
@@ -162,6 +162,7 @@ total                              96.3%
 |---|---|
 | `TestDefaultEmbeddingIsCoherentWithTheCatalog` | **BUG-12**: `index.dims` del default sigue siendo 0, `defaults.embedding` existe en el catálogo y es un embedding, y sus dims efectivas caen dentro del techo del validador. |
 | `TestValidateRejectsDimsAboveTheCatalogMax` | **BUG-11**: `dims` = el máximo real del catálogo se acepta; `dims` = máximo + 1 se rechaza. El techo de `Validate()` queda atado al catálogo de verdad. |
+| `TestValidateRejectsChunkingAboveTheDefaultModelMaxTokens` | `chunking.max_tokens` = el `max_tokens` real del embedding default se acepta; el mismo número + 1 se rechaza, y el mensaje nombra los dos. |
 
 ### Lo que falta cubrir y por qué no se cubre
 
