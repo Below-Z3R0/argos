@@ -328,6 +328,10 @@ func TestDoctorReportsAnUnwritableHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeConfigFile(t, home, "paths:\n  home: "+notADir+"\n  vault: "+filepath.Join(home, "vault")+"\n")
+	// El entorno gana sobre el archivo: el home que el doctor mira es el
+	// que exporta ARGOS_HOME, y es el que no se puede escribir.
+	t.Setenv("ARGOS_CONFIG", configPath(t, home))
+	t.Setenv("ARGOS_HOME", notADir)
 
 	out, _ := captureOutput(t, func() {
 		_ = cmdDoctor(nil)

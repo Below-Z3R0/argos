@@ -461,6 +461,45 @@ func TestConfigSetRejectsAnUnknownKey(t *testing.T) {
 	}
 }
 
+// TestConfigSetWarnsWhenTheEnvironmentPinsTheKey pins the aviso: si una
+// variable pisa la clave escrita, el archivo no va a tener efecto hasta que
+// la variable no esté. La escritura no se bloquea.
+func TestConfigSetWarnsWhenTheEnvironmentPinsTheKey(t *testing.T) {
+	home := newHome(t)
+
+	_, stderr := captureOutput(t, func() {
+		if err := cmdConfig([]string{"set", "qdrant.url", "10.0.0.1:6334"}); err != nil {
+			t.Fatalf("config set: %v", err)
+		}
+	})
+	if !strings.Contains(stderr, "ARGOS_QDRANT_URL pisa qdrant.url") {
+		t.Fatalf("config set no avisó que la variable pisa la clave:\n%s", stderr)
+	}
+	// La escritura no se bloquea: el archivo tiene el valor que se pidió.
+	stored, err := config.LoadStored(configPath(t, home))
+	if err != nil {
+		t.Fatalf("releer la config: %v", err)
+	}
+	if stored.Qdrant.URL != "10.0.0.1:6334" {
+		t.Fatalf("el archivo guarda qdrant.url = %q", stored.Qdrant.URL)
+	}
+}
+
+// TestConfigSetDoesNotWarnWhenNoVariablePinsTheKey es el caso contrario: sin
+// variable que pise la clave, no hay aviso.
+func TestConfigSetDoesNotWarnWhenNoVariablePinsTheKey(t *testing.T) {
+	newHome(t)
+
+	_, stderr := captureOutput(t, func() {
+		if err := cmdConfig([]string{"set", "index.collection", "mi_coleccion"}); err != nil {
+			t.Fatalf("config set: %v", err)
+		}
+	})
+	if strings.Contains(stderr, "pisa") {
+		t.Fatalf("config set avisó sin motivo:\n%s", stderr)
+	}
+}
+
 func TestConfigSetOnIndexDimsWarnsAboutTheExistingBases(t *testing.T) {
 	home := newHome(t)
 	mgr := db.New(filepath.Join(home, "dbs"))

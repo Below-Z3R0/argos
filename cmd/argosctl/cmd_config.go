@@ -36,9 +36,57 @@ func writeEnv(cfg config.Config) error {
 
 // --- config ----------------------------------------------------------------
 
+// configSet writes one key into the configuration file.
+//
+// The file is written from the stored view (the file and the defaults, no
+// environment): a variable that pins a key must not be frozen into the file,
+// and the key the user wrote has to be the one that stays in the file.
+//
+// The warnings talk about the effective configuration: that is the one the
+// process is going to use.
+func configSet(args []string) error {
+	if len(args) != 2 {
+		return fmt.Errorf("%w: config set <clave> <valor>", errUsage)
+	}
+	cfgPath, err := config.FilePath()
+	if err != nil {
+		return err
+	}
+	stored, err := config.LoadStored(cfgPath)
+	if err != nil {
+		return err
+	}
+	if err := setKey(&stored, args[0], args[1]); err != nil {
+		return err
+	}
+	if err := stored.Save(cfgPath); err != nil {
+		return err
+	}
+	if effective, err := config.Load(cfgPath); err == nil && args[0] == "index.dims" {
+		warnDimsMismatch(effective)
+	}
+	warnEnvOverride(args[0])
+	fmt.Printf("%s = %s\n", args[0], args[1])
+	return nil
+}
+
+// warnEnvOverride says that a variable of this environment pins the key that
+// was just written: the file will not have effect until the variable is
+// gone. It does not block the write.
+func warnEnvOverride(key string) {
+	env := config.EnvOverrideFor(key)
+	if env == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "aviso: %s pisa %s en este entorno; el archivo no tendrá efecto hasta que la variable no esté\n", env, key)
+}
+
 func cmdConfig(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%w: config <path|list|get|set>", errUsage)
+	}
+	if args[0] == "set" {
+		return configSet(args[1:])
 	}
 	cfg, cfgPath, err := loadConfig()
 	if err != nil {
@@ -65,21 +113,6 @@ func cmdConfig(args []string) error {
 			return err
 		}
 		fmt.Println(v)
-		return nil
-	case "set":
-		if len(args) != 3 {
-			return fmt.Errorf("%w: config set <clave> <valor>", errUsage)
-		}
-		if err := setKey(&cfg, args[1], args[2]); err != nil {
-			return err
-		}
-		if err := cfg.Save(cfgPath); err != nil {
-			return err
-		}
-		if args[1] == "index.dims" {
-			warnDimsMismatch(cfg)
-		}
-		fmt.Printf("%s = %s\n", args[1], args[2])
 		return nil
 	case "reset":
 		if len(args) != 2 {
