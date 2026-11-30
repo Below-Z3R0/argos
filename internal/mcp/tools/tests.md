@@ -25,8 +25,18 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 96.6% de statements del paquete
-Tests:     27 test funs (26 + 1 de contrato en vivo)
+Tests:     32 test funs (26 + 1 de contrato en vivo + 5 de anotaciones)
 ```
+
+## Las anotaciones (`annotations_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestEveryToolHasAnnotations` | ninguna tool se publica sin anotaciones | el catálogo completo | toda tool tiene `annotations`, `title` y `openWorldHint` |
+| `TestReadOnlyToolsAreMarkedAsSuch` | las 12 lecturas se declaran de solo lectura | `search`, `db_list`, `eval`, … | `readOnlyHint: true` y `openWorldHint: false` |
+| `TestWriteToolsAreNotMarkedAsReadOnly` | las 12 escrituras no se camuflan de lectura | `db_rm`, `config_set`, `index`, … | `readOnlyHint: false` |
+| `TestDestructiveToolsAreMarked` | solo las 4 destructivas lo dicen | `db_rm`, `snapshot_delete`, `snapshot_restore`, `config_set` | `destructiveHint: true` y ninguna otra |
+| `TestIdempotentToolsAreMarked` | las idempotentes lo dicen | `models_load`, `config_get`, `config_set`, `job_cancel` | `idempotentHint: true` |
 
 ## Casos
 

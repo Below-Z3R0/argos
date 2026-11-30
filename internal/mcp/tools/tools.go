@@ -36,7 +36,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "search",
 		Description: "Busca pasajes en una base de Argos. Devuelve JSON con path, heading, text y score.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Buscar en el vault", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
 		// Prefer the resident service: it keeps the models loaded. The CLI
 		// fallback pays a model load on every call, so it is reserved for
 		// the one case where there is no answer to forward: the daemon
@@ -102,7 +102,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "service_status",
 		Description: "Estado del servicio argosd: colección, modelo y modelos cargados en memoria.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Estado del servicio", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		if d.Daemon == nil {
 			return d.fail(errors.New("argosd no está configurado (--argosd http://127.0.0.1:7712)")), nil, nil
 		}
@@ -116,21 +116,21 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "db_list",
 		Description: "Lista las bases de Argos con su modelo, dimensión y carpeta de origen.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Listar bases", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		return d.run(ctx, "db", "list")
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "db_info",
 		Description: "Muestra el detalle de una base: origen, colección, modelo, archivos y chunks.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBNameInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Detalle de una base", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBNameInput) (*mcp.CallToolResult, any, error) {
 		return d.run(ctx, "db", "info", in.Name)
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "db_create",
 		Description: "Crea una base apuntando a una carpeta. Escribe en disco y en Qdrant.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBCreateInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Crear una base", false, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -147,7 +147,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "db_rm",
 		Description: "Borra una base y su colección. Requiere force=true y escritura habilitada.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBRmInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Borrar una base", false, true, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBRmInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -160,7 +160,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "models_load",
 		Description: "Carga en memoria un modelo por id, o embed/rerank/all para el default.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelKindInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Cargar un modelo", false, false, true, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelKindInput) (*mcp.CallToolResult, any, error) {
 		if d.Daemon == nil {
 			return d.fail(errors.New("argosd no está configurado")), nil, nil
 		}
@@ -174,7 +174,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "models_unload",
 		Description: "Libera de memoria un modelo por id, o embed/rerank/all. La próxima búsqueda lo recarga.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelKindInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Liberar un modelo", false, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelKindInput) (*mcp.CallToolResult, any, error) {
 		if d.Daemon == nil {
 			return d.fail(errors.New("argosd no está configurado")), nil, nil
 		}
@@ -188,7 +188,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "models_install",
 		Description: "Descarga e instala un modelo del catálogo, sin cambiar el default.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Instalar un modelo", false, false, false, true)}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -198,7 +198,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "index",
 		Description: "Indexa una base. Sin dry_run arranca un job en segundo plano y devuelve job_id; con dry_run cuenta y sale.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in IndexInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Indexar una base", false, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in IndexInput) (*mcp.CallToolResult, any, error) {
 		if !in.DryRun {
 			if err := d.writable(); err != nil {
 				return d.fail(err), nil, nil
@@ -232,7 +232,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "job_status",
 		Description: "Consulta un job de indexación por id: estado, salida y código de salida.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in JobInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Estado de un job", true, false, false, false)}, func(_ context.Context, _ *mcp.CallToolRequest, in JobInput) (*mcp.CallToolResult, any, error) {
 		job, ok := d.Jobs.GetWindow(in.ID, in.Offset, in.Limit)
 		if !ok {
 			return d.fail(fmt.Errorf("job %s no existe", in.ID)), nil, nil
@@ -244,7 +244,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "job_list",
 		Description: "Lista los jobs recientes de esta sesión del servidor MCP.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Listar jobs", true, false, false, false)}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		out, _ := json.MarshalIndent(d.Jobs.List(), "", "  ")
 		return text(string(out)), nil, nil
 	})
@@ -252,7 +252,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "job_cancel",
 		Description: "Cancela un job en ejecución. Devuelve si el job existía y seguía corriendo.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in JobInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Cancelar un job", false, false, true, false)}, func(_ context.Context, _ *mcp.CallToolRequest, in JobInput) (*mcp.CallToolResult, any, error) {
 		if !d.Jobs.Cancel(in.ID) {
 			return d.fail(fmt.Errorf("job %s no existe o ya terminó", in.ID)), nil, nil
 		}
@@ -262,7 +262,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "eval",
 		Description: "Mide recall@k y MRR sobre un set de consultas. Corre como job; requiere argosd.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Evaluar el recall", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -293,7 +293,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "models_catalog",
 		Description: "Lista el catálogo de modelos con specs, licencia y estado de instalación.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CatalogInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Catalogo de modelos", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in CatalogInput) (*mcp.CallToolResult, any, error) {
 		args := []string{"models", "catalog"}
 		if in.Task != "" {
 			args = append(args, "--task", in.Task)
@@ -304,7 +304,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "models_use",
 		Description: "Instala si falta y deja un modelo como default de su tarea. Escribe configuración.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Usar un modelo por defecto", false, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in ModelInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -314,14 +314,14 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "config_get",
 		Description: "Lee una clave de configuración (paths.home, index.dims, resources.devices.embed…).",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ConfigInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Leer configuracion", true, false, true, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in ConfigInput) (*mcp.CallToolResult, any, error) {
 		return d.run(ctx, "config", "get", in.Key)
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "config_set",
 		Description: "Escribe una clave de configuración. Solo claves conocidas; el CLI valida el valor.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ConfigSetInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Escribir configuracion", false, true, true, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in ConfigSetInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -334,7 +334,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "snapshot_create",
 		Description: "Crea un snapshot consistente de una base (por defecto la de la config).",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBOptInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Crear un snapshot", false, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBOptInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -344,14 +344,14 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "snapshot_list",
 		Description: "Lista los snapshots de una base con fecha y tamaño.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBOptInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Listar snapshots", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBOptInput) (*mcp.CallToolResult, any, error) {
 		return d.run(ctx, snapshotArgs("list", in.DB, "")...)
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "snapshot_delete",
 		Description: "Borra un snapshot por nombre.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SnapshotInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Borrar un snapshot", false, true, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in SnapshotInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -361,7 +361,7 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "snapshot_restore",
 		Description: "Restaura una base desde un snapshot. Sobrescribe la colección.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SnapshotInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Restaurar un snapshot", false, true, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in SnapshotInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -371,14 +371,14 @@ func Register(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "doctor",
 		Description: "Verifica entorno: config, rutas, modelos, Qdrant, GPU y Docker.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Diagnosticar el entorno", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		return d.run(ctx, "doctor")
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "paths",
 		Description: "Muestra las rutas efectivas: home, modelos, data, vault y compose.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Ver las rutas", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		return d.run(ctx, "paths")
 	})
 }
@@ -470,6 +470,21 @@ type ConfigSetInput struct {
 }
 
 // --- helpers ---------------------------------------------------------------
+
+// ann builds the MCP annotations of a tool: the four behavior hints a client
+// uses to decide whether to auto-approve or to ask the user.
+//
+// The hints are per tool, not per profile: a read-only tool says so, and the
+// destructive ones are marked so a client can require confirmation.
+func ann(title string, readOnly, destructive, idempotent, openWorld bool) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    readOnly,
+		DestructiveHint: &destructive,
+		IdempotentHint:  idempotent,
+		OpenWorldHint:   &openWorld,
+	}
+}
 
 func (d Deps) run(ctx context.Context, args ...string) (*mcp.CallToolResult, any, error) {
 	res, err := d.Runner.Run(ctx, args...)
