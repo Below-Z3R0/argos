@@ -130,12 +130,12 @@ func TestVaultDocReadsMarkdown(t *testing.T) {
 	}
 	found := false
 	for _, tmpl := range templates.ResourceTemplates {
-		if tmpl.URITemplate == "vault://doc/{path}" {
+		if tmpl.URITemplate == "vault://doc/{+path}" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("vault://doc/{path} is not listed: %+v", templates.ResourceTemplates)
+		t.Fatalf("vault://doc/{+path} is not listed: %+v", templates.ResourceTemplates)
 	}
 
 	res, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "vault://doc/sub%2Fnota.md"})
@@ -232,5 +232,32 @@ func TestVaultDocRejectsAnotherScheme(t *testing.T) {
 	d := Deps{Vault: newVault(t)}
 	if _, _, err := d.readVaultDoc("http://doc/nota.md"); err == nil {
 		t.Fatal("expected an error for another scheme")
+	}
+}
+
+// TestVaultDocReadsNestedPathWithoutEncoding: the {+path} template routes a
+// multi-segment path with raw slashes, the form a client gets when it expands
+// the template with reserved expansion.
+func TestVaultDocReadsNestedPathWithoutEncoding(t *testing.T) {
+	root := newVault(t)
+	deep := filepath.Join(root, "learning", "ia")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deep, "archivo.md"), []byte("# Hondo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cs := newToolSession(t, Deps{Vault: root})
+	res, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{
+		URI: "vault://doc/learning/ia/archivo.md",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Contents) != 1 || res.Contents[0].Text != "# Hondo\n" {
+		t.Fatalf("contents = %+v", res.Contents)
+	}
+	if res.Contents[0].MIMEType != "text/markdown" {
+		t.Fatalf("mime = %q", res.Contents[0].MIMEType)
 	}
 }

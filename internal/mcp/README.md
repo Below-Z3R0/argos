@@ -38,7 +38,7 @@ Registro en `internal/mcp/tools/tools.go` (`Register`). Todas reciben un
 métricas y el flag de solo lectura.
 
 Además de las tools, el servidor publica un resource **read-only**
-`vault://doc/{path}` (un `.md`/`.txt` del vault, con tope de 1 MiB) y el prompt
+`vault://doc/{+path}` (un `.md`/`.txt` del vault, con tope de 1 MiB) y el prompt
 `buscar-y-citar`. No dependen de la superficie `-tools`; el detalle está en
 `tools/README.md`.
 

@@ -25,7 +25,7 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 92.8% de statements del paquete
-Tests:     106 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth + 14 del resource + 3 del prompt + el resto de adversarial/contrato)
+Tests:     107 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth + 15 del resource + 3 del prompt + el resto de adversarial/contrato)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -67,6 +67,7 @@ con error y sin contenido.
 | `TestVaultDocRejectsOversizeFile` | **defensa 4**: el tope de 1 MiB | archivo de 2 MB | error con `2097152` |
 | `TestVaultDocRejectsForeignExtension` | sólo `.md` y `.txt` | `config.yaml` | error con `extensión` |
 | `TestVaultDocReadsMarkdown` | la plantilla se lista y un archivo anidado se lee por MCP | `vault://doc/sub%2Fnota.md` | texto completo y `text/markdown` |
+| `TestVaultDocReadsNestedPathWithoutEncoding` | `{+path}` enruta una ruta de varios segmentos con `/` crudos | `vault://doc/learning/ia/archivo.md` | texto completo y `text/markdown` |
 | `TestVaultDocMissingFileIsAnError` | un archivo inexistente no es un documento vacío | `no-existe.md` | error |
 | `TestVaultDocRejectsEmptyURI` | una URI sin path no resuelve a la raíz | `vault://doc/` | error |
 | `TestVaultDocNeedsAVault` | sin `Deps.Vault` no se lee del filesystem | `Deps{}` | error |
