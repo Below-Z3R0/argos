@@ -19,6 +19,9 @@ después: el repositorio no guarda las sondas.
 - **Ubicación:** `internal/mcp/jobs/jobs.go:54-94` (`Start` devuelve `*Job`) y
   `internal/mcp/jobs/jobs.go:75-78` (la goroutine escribe el mismo struct)
 - **Tipo:** carrera de datos
+- **Estado:** ✅ **arreglado** — `fix(mcp): Start devuelve una foto del job y no
+  el struct vivo` (rama `mod/mcp-v2`). La foto se toma bajo el lock, antes de
+  lanzar la goroutine.
 
 ### Qué se rompe
 
