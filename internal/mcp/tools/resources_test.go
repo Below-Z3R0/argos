@@ -179,3 +179,58 @@ func TestVaultDocNeedsAVault(t *testing.T) {
 		t.Fatal("expected an error without a vault")
 	}
 }
+
+// TestVaultDocReadsText covers the .txt branch and its MIME type.
+func TestVaultDocReadsText(t *testing.T) {
+	d := Deps{Vault: newVault(t)}
+	text, mime, err := d.readVaultDoc("vault://doc/plano.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "texto plano" || mime != "text/plain" {
+		t.Fatalf("text = %q, mime = %q", text, mime)
+	}
+}
+
+// TestVaultDocRejectsDirectory: a directory is not a document, even with a
+// .md name.
+func TestVaultDocRejectsDirectory(t *testing.T) {
+	root := newVault(t)
+	if err := os.Mkdir(filepath.Join(root, "carpeta.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{Vault: root}
+	if _, _, err := d.readVaultDoc("vault://doc/carpeta.md"); err == nil {
+		t.Fatal("expected an error for a directory")
+	}
+}
+
+// TestVaultDocAcceptsExactlyOneMiB fixes the boundary: one byte over is an
+// error, exactly the cap is allowed.
+func TestVaultDocAcceptsExactlyOneMiB(t *testing.T) {
+	root := newVault(t)
+	if err := os.WriteFile(filepath.Join(root, "borde.md"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{Vault: root}
+	if text, _, err := d.readVaultDoc("vault://doc/borde.md"); err != nil || len(text) != 1<<20 {
+		t.Fatalf("len = %d, err = %v", len(text), err)
+	}
+}
+
+// TestVaultDocRejectsAMissingVaultRoot: a bad paths.vault is an error, not an
+// empty vault.
+func TestVaultDocRejectsAMissingVaultRoot(t *testing.T) {
+	d := Deps{Vault: filepath.Join(t.TempDir(), "no-existe")}
+	if _, _, err := d.readVaultDoc("vault://doc/nota.md"); err == nil {
+		t.Fatal("expected an error for a missing vault root")
+	}
+}
+
+// TestVaultDocRejectsAnotherScheme: only vault://doc is this resource.
+func TestVaultDocRejectsAnotherScheme(t *testing.T) {
+	d := Deps{Vault: newVault(t)}
+	if _, _, err := d.readVaultDoc("http://doc/nota.md"); err == nil {
+		t.Fatal("expected an error for another scheme")
+	}
+}

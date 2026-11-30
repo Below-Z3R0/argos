@@ -322,23 +322,23 @@ Los flags que le importan a este paquete:
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `tools.go` | 638 | Registra las 13 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `EvalInput`, `IndexInput`, `SnapshotInput`, `JobInput`, `DBInput`, `ConfigInput`, `ModelsInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `tools.go` | 650 | Registra las 13 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `EvalInput`, `IndexInput`, `SnapshotInput`, `JobInput`, `DBInput`, `ConfigInput`, `ModelsInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
 | `output.go` | 355 | Los tipos de salida estructurada, el presupuesto de la respuesta y los parsers del JSON del daemon y de la tabla del CLI | `SearchOutput`, `SearchHit`, `DBOutput`, `DBMeta`, `JobOutput` | `internal/mcp/jobs` |
 | `progress.go` | 66 | La espera del job con notificaciones de progreso y el mapeo de la cancelación a `job_cancel` | `waitForJob` | `internal/mcp/jobs` |
 | `surface.go` | 98 | Las familias de tools y el flag `-tools`: qué se publica y qué no | `Group`, `Groups`, `AllGroups`, `ParseGroups` | — |
 | `auth.go` | 109 | Los tokens del servidor: la comparación en tiempo constante, el solo lectura por token y la ranura de job pesado | `Token`, `Auth`, `NewAuth`, `Identity`, `Auth.Authorize`, `Auth.Acquire` | — |
-| `serve.go` | 84 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id`; registra el resource del vault | `addTool`, `addVaultResource` | `internal/runtime` |
+| `serve.go` | 106 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id`; registra el resource del vault | `addTool`, `addVaultResource` | `internal/runtime` |
 | `resources.go` | 110 | Resuelve y lee un documento del vault para `vault://doc/{path}`: traversal, symlinks, rutas absolutas, extensión y tope de 1 MiB | `readVaultDoc`, `maxVaultDocBytes` | `path/filepath`, `net/url`, `os` |
-| `prompts.go` | 57 | El prompt `buscar-y-citar`: registra los argumentos, valida `tema` y arma el texto grounded | `buscarYCitarPrompt`, `buildBuscarYCitar`, `addBuscarYCitar` | `github.com/modelcontextprotocol/go-sdk/mcp` |
+| `prompts.go` | 58 | El prompt `buscar-y-citar`: registra los argumentos, valida `tema` y arma el texto grounded | `buscarYCitarPrompt`, `buildBuscarYCitar`, `addBuscarYCitar` | `github.com/modelcontextprotocol/go-sdk/mcp` |
 
 ### Bloques de `tools.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `Register` | 43–80 | Publica las tools de las familias que el servidor expone: una línea por familia |
-| las tools | 82–463 | Una función por tool: valida lo suyo (solo lectura, `force`, clave permitida, acción), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
-| tipos de entrada | 465–534 | Los 8 `*Input` con su `jsonschema`; el contrato que ve el cliente |
-| helpers | 536–638 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), `fail`, `writable` (el modo solo lectura y el token de solo lectura), `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+| `Register` | 47–85 | Publica las tools de las familias que el servidor expone: una línea por familia |
+| las tools | 88–483 | Una función por tool: valida lo suyo (solo lectura, `force`, clave permitida, acción), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
+| tipos de entrada | 485–556 | Los 8 `*Input` con su `jsonschema`; el contrato que ve el cliente |
+| helpers | 558–650 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), `fail`, `writable` (el modo solo lectura y el token de solo lectura), `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
 
 Las tools viven en una función cada una: colapsar una familia en una tool con
 `action` las dejó en un solo lugar, y el patrón (validar → armar args →
