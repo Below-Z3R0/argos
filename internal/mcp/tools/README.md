@@ -75,6 +75,32 @@ tool nunca devuelve `error` de Go al SDK.
 La distinción es la que sostiene el contrato: un error del daemon **es** la respuesta del
 daemon; el fallback al CLI solo existe para el daemon inalcanzable.
 
+### Las anotaciones de cada tool
+
+Cada tool publica sus `annotations`: el `title` que ve el cliente y los cuatro
+hints que le dicen si puede auto-aprobar la llamada.
+
+| Hint | Qué significa |
+|---|---|
+| `readOnlyHint` | la tool no modifica el entorno |
+| `destructiveHint` | la tool borra datos (pide confirmación) |
+| `idempotentHint` | llamarla dos veces con lo mismo tiene el mismo efecto |
+| `openWorldHint` | la tool toca entidades externas (red) |
+
+- **Lecturas** (`readOnlyHint: true`): `search`, `service_status`, `db_list`,
+  `db_info`, `models_catalog`, `job_status`, `job_list`, `doctor`, `paths`,
+  `config_get`, `snapshot_list`, `eval`.
+- **Escrituras** (`readOnlyHint: false`): las demás.
+- **Destructivas** (`destructiveHint: true`): `db_rm`, `snapshot_delete`,
+  `snapshot_restore`, `config_set`.
+- **Idempotentes** (`idempotentHint: true`): `models_load`, `config_get`,
+  `config_set`, `job_cancel`.
+- **Mundo abierto** (`openWorldHint: true`): solo `models_install`, que baja
+  el modelo de la red. Las demás hablan con el vault local.
+
+Las anotaciones son **una promesa del servidor**, no un permiso: el modo solo
+lectura sigue siendo lo que impide escribir (`Deps.ReadOnly`).
+
 ### El modo solo lectura
 
 `Deps.ReadOnly` bloquea, antes de tocar el disco, las tools que escriben: `db_create`,
@@ -177,7 +203,7 @@ Los flags que le importan a este paquete:
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `tools.go` | 559 | Registra las 24 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `DBNameInput`, `EvalInput`, `DBCreateInput`, `IndexInput`, `DBOptInput`, `SnapshotInput`, `DBRmInput`, `JobInput`, `CatalogInput`, `ModelKindInput`, `ModelInput`, `ConfigInput`, `ConfigSetInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `tools.go` | 574 | Registra las 24 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `DBNameInput`, `EvalInput`, `DBCreateInput`, `IndexInput`, `DBOptInput`, `SnapshotInput`, `DBRmInput`, `JobInput`, `CatalogInput`, `ModelKindInput`, `ModelInput`, `ConfigInput`, `ConfigSetInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
 
 ### Bloques de `tools.go`
 
@@ -185,9 +211,9 @@ Los flags que le importan a este paquete:
 |---|---|---|
 | `Register` | 35–384 | Las 24 tools: cada closure valida lo suyo (solo lectura, `force`, clave permitida), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
 | tipos de entrada | 386–470 | Los 15 `*Input` con su `jsonschema`; el contrato que ve el cliente |
-| helpers | 474–559 | `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+| helpers | 472–574 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
 
-`Register` es el bloque grande: 350 de las 559 líneas. Cada tool son ~15 líneas de
+`Register` es el bloque grande: 350 de las 574 líneas. Cada tool son ~15 líneas de
 closure; el patrón es siempre el mismo (validar → armar args → ejecutar → envolver), y
 por eso el bloque grew sin necesidad de un archivo por familia.
 
