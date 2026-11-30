@@ -84,7 +84,9 @@ func main() {
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{JSONResponse: true})
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", handler)
+	// Solo /mcp pide token: /healthz lo usa el liveness del contenedor y
+	// /metrics lo consulta el scrape.
+	mux.Handle("/mcp", authMiddleware(handler, auth))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
@@ -95,7 +97,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:              *addr,
-		Handler:           requestIDMiddleware(authMiddleware(mux, auth)),
+		Handler:           requestIDMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		// Tool calls can run up to the CLI timeout; jobs are asynchronous.
