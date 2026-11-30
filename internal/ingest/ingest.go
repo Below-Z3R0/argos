@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,23 @@ type Options struct {
 	// custom filters). The prune is skipped: anything absent from a partial
 	// list is still on disk.
 	Partial bool
+
+	// PauseAtPct stops the admission of files when the resident memory of
+	// the process passes this percentage of the total RAM. Zero disables
+	// the guardian.
+	PauseAtPct int
+
+	// RSSMB and TotalRAMMB are the gauges of the guardian. A nil gauge
+	// means the real implementation, which reads /proc.
+	RSSMB      func() (int, error)
+	TotalRAMMB func() (int, error)
+
+	// Sleep is how the guardian waits between two measurements. Nil means
+	// time.Sleep.
+	Sleep func(time.Duration)
+
+	// Log is where the guardian writes its warnings. Nil means stderr.
+	Log io.Writer
 }
 
 // Event is one progress notification.
@@ -125,9 +143,16 @@ func Run(
 	}
 
 	present := make(map[string]bool, len(files))
+	guard := newGuardian(opts)
 	for i, file := range files {
 		present[file.Rel] = true
 		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		// The guardian measures before each file, never in the middle of
+		// one: it stops the admission of the next file, it does not kill
+		// the one that is already being embedded.
+		if err := guard.admit(len(files) - i); err != nil {
 			return stats, err
 		}
 		action, n, embedded, reused, err := indexFile(ctx, file, reg, splitter, emb, store, man, opts)

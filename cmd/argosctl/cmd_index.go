@@ -39,13 +39,19 @@ func cmdIndex(args []string) error {
 	include := fs.String("include", "", "extensiones a incluir (coma): .md,.pdf")
 	exclude := fs.String("exclude", "", "extensiones a excluir (coma): .png")
 	excludeDirs := fs.String("exclude-dir", "", "directorios a saltear (coma)")
+	pauseAtPct := fs.Int("pause-at-pct", -1, "frena la admisión de archivos al pasar este % de RAM (0 lo desactiva)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *pauseAtPct < -1 || *pauseAtPct > 100 {
+		return fmt.Errorf("%w: --pause-at-pct tiene que estar entre 0 y 100", errUsage)
 	}
 	cfg, _, err := loadConfig()
 	if err != nil {
 		return err
 	}
+	// The flag wins over the config for this run only.
+	cfg.Resources.PauseAtPct = pauseAtPctFor(cfg.Resources.PauseAtPct, *pauseAtPct)
 	if *dbName == "all" {
 		mgr := dbpkg.New(filepath.Join(cfg.Paths.Home, "dbs"))
 		list, err := mgr.List()
@@ -203,6 +209,17 @@ func cmdIndex(args []string) error {
 	return runIndex(cfg, walked, chunkCfg, *full, manifestPath, partial, baseDims)
 }
 
+// pauseAtPctFor resolves the threshold of the RSS guardian of a run.
+//
+// The flag wins over the config: -1 keeps the configured value, 0 disables
+// the guardian and 1..100 overrides it for this run only.
+func pauseAtPctFor(configured, flag int) int {
+	if flag < 0 {
+		return configured
+	}
+	return flag
+}
+
 // runIndex wires the real pipeline: model, Qdrant, manifest and ingest.
 func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunking, full bool, manifestPath string, partial bool, baseDims int) error {
 	cat, err := registry.LoadEffective()
@@ -296,6 +313,9 @@ func runIndex(cfg config.Config, walked vault.WalkResult, chunkCfg config.Chunki
 			// The upsert batch comes from the config (index.upsert_batch).
 			// It is not resources.batch: that one is the embedder's.
 			BatchSize: cfg.Index.UpsertBatchOrDefault(),
+			// The guardian of RSS: the run stops admitting files when the
+			// memory of the process passes this percentage of the total RAM.
+			PauseAtPct: cfg.Resources.PauseAtPct,
 			Progress: func(ev ingest.Event) {
 				if time.Since(last) < 2*time.Second && ev.Current != ev.Total {
 					return

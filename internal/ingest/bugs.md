@@ -1192,3 +1192,29 @@ comportamiento de hoy.
   `stats.Errors` con el nombre del archivo.
 - **Un recorrido parcial** (`TestAPartialWalkDoesNotDeleteThePointsOfTheFilesItDidNotSee`):
   con `Partial: true` no se borra lo que la lista no vio.
+
+---
+
+## El guardián de RSS (2026-11-27) — BUG-18
+
+### BUG-18 · el guardián mide contra la RAM del host, no contra el límite de cgroup · **baja**
+
+**Dónde:** `internal/ingest/mem.go` (`totalRAMMB`), `internal/ingest/guardian.go` (`admit`).
+
+**Estado: 📌 PROPUESTA** — el consumidor del guardián corre **en el host** (`argosctl index` es
+un comando del host, no del contenedor), así que el límite que lo mata es el del host y no el de
+cgroup. Si algún día el indexado corre dentro de un contenedor con tope de memoria, el
+porcentaje hay que calcularlo contra ese tope.
+
+**Qué se rompe.** `docs/plan.md:237-238` dice que "si hay límite de cgroup, el porcentaje se
+calcula sobre ese límite". Hoy `totalRAMMB()` lee `MemTotal:` de `/proc/meminfo`, que es la RAM
+del **host**. En una máquina de 7,4 GB con un contenedor de 4 GB, el guardián cree que hay 7,4 GB
+disponibles cuando el proceso tiene 4 GB: frena 100 MB tarde.
+
+**Por qué no lo arregla nadie más.** El paquete no sabe si corre en un contenedor: el índice de
+cgroup (`/sys/fs/cgroup/memory.max`) es un dato del entorno, no del pipeline. Lo puede leer
+`internal/resources`, que ya sabe de contenedores, y pasarlo por `Options` — o leerlo acá, que
+es veinte líneas.
+
+**Lo que sí está resuelto.** La parte que importa para el caso de uso: el guardián frena la
+admisión, avisa, espera y aborta con un error claro. Ver `guardian_test.go` y el README.

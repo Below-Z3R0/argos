@@ -1,6 +1,6 @@
 # Tests — cmd/argosctl
 
-> 12 archivos de test, 3.817 líneas. Cobertura: **69,3 %** de las sentencias
+> 14 archivos de test, 4.001 líneas. Cobertura: **66,9 %** de las sentencias
 > (`go test ./cmd/argosctl/ -cover -count=1`). Sin red, sin Qdrant y sin ONNX:
 > los dobles son el `HOME` temporal, un puerto cerrado, un daemon falso de
 > `httptest` y scripts falsos.
@@ -226,3 +226,16 @@ El camino por `argosd` y los errores que el daemon devuelve.
 | `TestServiceErrorKeepsTheRawBodyWhenItIsNotTheEnvelope` | un cuerpo que no es el sobre se muestra crudo, con el prefijo |
 | `TestServiceErrorPrefersTheMessageOverTheCode` | el `code` no le llega a la persona: el mensaje es el que se muestra |
 | `TestIsTransportError` | qué fallos habilitan el fallback local: `connection refused`, `ECONNRESET`, timeout. Un `os.ErrNotExist` no |
+
+## `--pause-at-pct` (2026-11-27)
+
+El flag que sobreescribe `resources.pause_at_pct` en la propia corrida de indexado. El guardián
+que lo aplica vive en `internal/ingest` (`guardian.go`); acá se fija el **cableado** del flag.
+
+| Test | Qué fija |
+|---|---|
+| `TestPauseAtPctForResolvesTheThresholdOfTheRun` | la resolución del umbral: `-1` deja el valor de la config (90), `0` desactiva el guardián y `1..100` sobreescribe la config para esa corrida |
+| `TestIndexRejectsAPauseAtPctOutOfRange` | `--pause-at-pct 101` y `--pause-at-pct -2` son error de uso: el rango es el de la config (0..100) |
+| `TestIndexDocumentsThePauseAtPctFlag` | la ayuda del comando menciona el flag y dice que `0` lo desactiva |
+| `TestThePauseAtPctOfTheFlagReachesTheConfig` | el flag sobreescribe la config **sin modificarla**: la config sigue con 90 después de la corrida |
+| `TestTheIndexRunCarriesTheThresholdOfTheGuardian` | `index --dry-run --pause-at-pct 0` corre: el flag no rompe el comando |

@@ -182,6 +182,9 @@ intocable).
 |---|---|
 | Que `argosctl`/`argosd` **consuman** `config.Index.Collection` con el nombre derivado (`argos_<base>`), no con un default que no corresponde a ninguna base — era BUG-2, **cerrado** en `mod/errores-default`: el default es vacío y `db create` deja su colección como configuración inicial. Se verifica en `cmd/argosctl` y `internal/service`, no en `config`. |
 | Que `resources.pause_at_pct` tenga efecto — BUG-4 (propuesto), se verifica en `internal/ingest` o en el indexer. |
+
+| Que `argosctl`/`argosd` **consuman** `config.Index.Collection` con el nombre derivado (`argos_<base>`), no con el default `argos_vault` — es BUG-2 (propuesto) y se verifica en `internal/service` o `internal/db`, no en `config`. |
+| ~~Que `resources.pause_at_pct` tenga efecto~~ — BUG-4 **cerrado** (`88409cc`): el guardián de RSS vive en `internal/ingest` (`guardian.go`) y se verifica en `internal/ingest/guardian_test.go` y en `cmd/argosctl/cmd_index_pause_test.go`. |
 | Que el compose pase a respetar el env sobre el archivo — BUG-5 (propuesto), se verifica en `cmd/argosctl` y `cmd/argosd`. |
 | Que `argosctl init` distinga "el usuario pidió `--no-compose`" de "el directorio no existe" — es la parte de BUG-3 que quedó en `cmd/argosctl`. |
 

@@ -45,7 +45,7 @@ subconjunto del modelo que el pipeline necesita y `Store` el subconjunto de Qdra
 pipeline necesita. Los adapters que los implementan en producción viven **afuera** de este
 paquete: el embedder real es `internal/embed` y el store real es `internal/store/qdrant`.
 
-- Cobertura: 100.0 % de las sentencias del paquete (76 tests). Ver `tests.md`.
+- Cobertura: 100.0 % de las sentencias del paquete (91 tests). Ver `tests.md`.
 - Errores conocidos: ver `bugs.md`. BUG-9 y BUG-13 están **arreglados**: el lote del upsert sale
   de `index.upsert_batch` (`cmd/argosctl` + `internal/config`) y el payload del chunk reusado se
   reescribe entero (`internal/store/qdrant`). BUG-8, BUG-10, BUG-11, BUG-12, BUG-14, BUG-15 y
@@ -64,6 +64,9 @@ paquete: el embedder real es `internal/embed` y el store real es `internal/store
 - **No implementa los adapters de sus puertos.** `Embedder` y `Store` son interfaces declaradas
   acá (`ingest.go:26-40`); las implementaciones reales están en `internal/embed` y en
   `internal/store/qdrant`. Por eso los tests del paquete corren sin modelo y sin Qdrant.
+- **No decide el umbral de la memoria.** `resources.pause_at_pct` es de `internal/config`; el
+  paquete sólo lo recibe en `Options.PauseAtPct` y lo aplica. El flag `--pause-at-pct` de
+  `argosctl index` también es del CLI.
 
 ## Features
 
@@ -308,6 +311,47 @@ No hay goroutines en el paquete. Las consecuencias:
   archivos, no en medio de uno;
 - la concurrencia real está en el embedder y en el store, no acá.
 
+### El guardián de RSS: la admisión se frena antes de la OOM
+
+El pico de memoria de un indexado grande no es el lote: es **el modelo** (~1,6 GB) más el lote de
+chunks más el texto, y contra una máquina de 7,4 GB el proceso puede quedarse sin aire a mitad de
+la corrida. `resources.pause_at_pct` (default **90**) es el umbral: al pasarlo, la corrida **deja
+de admitir archivos** hasta que la memoria baje.
+
+El guardián (`guardian.go`) mide **antes de cada archivo**, nunca en medio de uno:
+
+```go
+if err := guard.admit(len(files) - i); err != nil {
+    return stats, err
+}
+```
+
+Un archivo que ya se está embebiendo no se interrumpe: interrumperlo dejaría puntos a medias. Lo
+que se frena es **el siguiente**.
+
+El ciclo, con `PauseAtPct = 90`:
+
+| paso | qué pasa |
+|---|---|
+| medir | `rssMB()` lee `VmRSS` de `/proc/self/status`; `totalRAMMB()` lee `MemTotal:` de `/proc/meminfo` |
+| calcular | `memoryPct(rss, total)` = el RSS como porcentaje del total |
+|comparar | si el porcentaje **no** pasa el umbral, el archivo entra |
+| avisar | si pasa, escribe `index: RSS 6,9/7,4 GB (93%) > 90%, esperando…` en `Options.Log` (default `stderr`) |
+| esperar | duerme **2 s** (`Options.Sleep`) y vuelve a medir |
+| abortar | a los **150 intentos** (5 minutos) corta la corrida con un error que dice el porcentaje, el RSS, el total y **cuántos archivos quedaron sin procesar** |
+
+**La medición que falla no bloquea.** Si `/proc` no se puede leer, el guardián avisa **una sola vez**
+(`index: no pude medir la memoria; guardián desactivado`) y la corrida sigue: una máquina que no
+se puede medir no es una máquina que tiene que dejar de indexar.
+
+**Los medidores son inyectables.** `Options.RSSMB`, `Options.TotalRAMMB` y `Options.Sleep` existen
+para que los tests corran sin `time.Sleep` real y sin depender de la máquina donde corren. Un `nil`
+significa la implementación real.
+
+**El parser de `/proc` está duplicado.** `internal/service` tiene el suyo para `doctor --mem` y
+este paquete **no** lo importa: `internal/ingest` no depende de `internal/service`. Son ~20 líneas
+de parser (`mem.go`).
+
 ### Opciones y salidas
 
 ```go
@@ -323,6 +367,11 @@ type Options struct {
     Progress     func(Event)
     Dims         int
     Partial      bool
+    PauseAtPct   int
+    RSSMB        func() (int, error)
+    TotalRAMMB   func() (int, error)
+    Sleep        func(time.Duration)
+    Log          io.Writer
 }
 ```
 
@@ -449,7 +498,7 @@ Quién lo consume hoy:
 
 | Consumidor | Qué usa |
 |---|---|
-| `cmd/argosctl` | `RunWalk` en el comando `index`: arma el `vault.WalkResult`, el `parse.Registry`, el `chunk.Splitter`, el embedder de `internal/embed`, el store de `internal/store/qdrant` y el `manifest.Manifest`, y pasa `Options` con `Partial`, `LayoutURL`, `LayoutMode` y `BatchSize` |
+| `cmd/argosctl` | `RunWalk` en el comando `index`: arma el `vault.WalkResult`, el `parse.Registry`, el `chunk.Splitter`, el embedder de `internal/embed`, el store de `internal/store/qdrant` y el `manifest.Manifest`, y pasa `Options` con `Partial`, `LayoutURL`, `LayoutMode`, `BatchSize` y `PauseAtPct` |
 
 El contrato con el eslabón anterior es la lista de `vault.File`; con el siguiente son los puntos
 de `runtime.Point` y el estado de `manifest.FileState`.
@@ -466,8 +515,10 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `ingest.go` | 559 | El pipeline completo: recorre la lista, decide el skip, parsea, trocea, embebe, escribe, reescribe el payload de los chunks reusados, compara las dims del modelo con las de la base, borra los chunks stale, deja el estado en el manifiesto y hace el prune | `Embedder`, `Store`, `Options`, `Event`, `Stats`, `Run` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/parse/layout`, `internal/runtime`, `internal/sparse`, `internal/vault` |
+| `ingest.go` | 584 | El pipeline completo: recorre la lista, decide el skip, parsea, trocea, embebe, escribe, reescribe el payload de los chunks reusados, compara las dims del modelo con las de la base, borra los chunks stale, deja el estado en el manifiesto y hace el prune | `Embedder`, `Store`, `Options`, `Event`, `Stats`, `Run` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/parse/layout`, `internal/runtime`, `internal/sparse`, `internal/vault` |
 | `walk.go` | 35 | El wrapper que indexa el resultado de un recorrido del vault y fuerza `Options.Partial` si el recorrido fue incompleto | `RunWalk` | `internal/chunk`, `internal/manifest`, `internal/parse`, `internal/vault` |
+| `guardian.go` | 126 | El guardián de RSS: mide la memoria antes de cada archivo, espera cuando pasa el umbral, avisa al operador y aborta la corrida si la memoria no baja | `newGuardian` (privado) | — |
+| `mem.go` | 86 | Los medidores de memoria: el RSS del proceso y el total de RAM de la máquina, leídos de `/proc` | `rssMB`, `totalRAMMB`, `memoryPct` (privados) | — |
 
 ### Bloques de `ingest.go`
 
@@ -588,3 +639,41 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
   con permisos raro vaciaba la indexación entera.
 - **Costo:** un error por archivo se acumula en `Stats.Errors` sin límite, y el llamador tiene que
   revisarlo: la corrida puede "terminar bien" con archivos sin indexar.
+
+### El guardián frena la admisión, no interrumpe el archivo
+
+- **Por qué:** un archivo que se está embebiendo ya tiene puntos a medias en el store y en el
+  manifiesto: cortarlo en mitad dejaría basura. El guardián mide **antes** de cada archivo y frena
+  **el siguiente**, que es donde la memoria todavía está libre de comprometer.
+- **Alternativa descartada:** abortar la corrida en el momento en que la memoria pasa el umbral.
+  Se descartó porque el pico de un lote es transitorio: al terminar el archivo la memoria baja y
+  la corrida podría seguir. Cortar en seco tiraría el trabajo hecho.
+- **Alternativa descartada:** medir la memoria cada 500 ms en un goroutine (como decía
+  `docs/plan.md`). Se descartó porque medir es barato (leer `/proc/self/status`) y un goroutine
+  que interrumpe la admisión tendría que sincronizarse con el bucle: la medición **en el punto
+  de la admisión** es el mismo dato sin la carrera.
+- **Costo:** una lectura de `/proc` por archivo (dos, contando el total de RAM) y 5 minutos de
+  espera en el peor caso antes del aborto. La corrida que aborta **no** prunea: el prune compara
+  el manifiesto contra la lista completa, y una corrida abortada no indexó esa lista entera.
+
+### La medición que falla desactiva el guardián, no la corrida
+
+- **Por qué:** `/proc` puede no existir (contenedor sin `/proc` montado, macOS, Windows). Frenar
+  la indexación por no poder medir sería peor que no medir: el guardián existiría para evitar una
+  OOM, y ante la duda tiene que dejar trabajar.
+- **Alternativa descartada:** abortar la corrida si la medición falla. Se descartó porque
+  convierte un problema de diagnóstico en un problema de producción.
+- **Costo:** en una máquina sin `/proc` la protección no existe. El aviso
+  (`index: no pude medir la memoria; guardián desactivado`) sale **una sola vez** para que el
+  operador sepa que corre sin protección.
+
+### El parser de `/proc` está duplicado a propósito
+
+- **Por qué:** `internal/service` ya tiene un parser de `VmRSS` para `doctor --mem`. Importarlo
+  desde acá metería a `internal/ingest` en el grafo de `internal/service` (que arrastra HTTP,
+  gRPC y el reranker) por veinte líneas de lectura de un archivo.
+- **Alternativa descartada:** mover el parser a un paquete compartido (`internal/runtime`).
+  Se descartó porque `internal/runtime` no importa nada de `internal/` y meterle un parser de
+  `/proc` rompe esa aciclicidad por una comodidad.
+- **Costo:** dos copias de un parser de veinte líneas. Cuando `/proc` cambie hay que cambiar las
+  dos; a cambio, `internal/ingest` no depende de nada del servicio.
