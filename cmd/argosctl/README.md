@@ -54,7 +54,7 @@ error del handler. Un alias (`-v`, `--version`) es una entrada más del mapa.
 | `models` | `list`, `catalog`, `show`, `install`, `use`, `remove`, `verify`, `sync` | `--task`, `--all`, `--tier`, `--yes`, `--allow-unpinned`, `--from-store` |
 | `config` | `path`, `list`, `get`, `set`, `reset` sobre claves con punto | — |
 | `index` | indexa el vault en una base | `--dry-run`, `--full`, `--chunks`, `--limit`, `--path`, `--include`, `--exclude`, `--exclude-dir`, `--max-tokens`, `--min-tokens`, `--overlap`, `--db` |
-| `db` | `create`, `list`, `info`, `stats`, `docs`, `reindex`, `rm` | `--name`, `--model`, `--json`, `--offset`, `--limit`, `--new-model`, `--force` |
+| `db` | `create`, `list`, `info`, `stats`, `docs`, `reindex`, `rm`; `create` deja su colección como `index.collection` si no había ninguna | `--name`, `--model`, `--json`, `--offset`, `--limit`, `--new-model`, `--force` |
 | `search` | busca en una base o en todas | `--k`, `--db`, `--model`, `--exclude-db`, `--min-score`, `--max-per-file`, `--rerank`, `--rerank-depth`, `--mode`, `--json`, `--explain`, `--local`, `--path-prefix`, `--filter` |
 | `service` | estado y carga/descarga de modelos en `argosd` | — |
 | `snapshot` | `create`, `list`, `delete`, `restore` | `--db` |
@@ -150,11 +150,16 @@ El valor que se valida es el **efectivo**: el override de `index.dims` si está,
 ### Configuración por clave
 
 `getKey`, `setKey` y `resetKey` trabajan sobre claves con punto
-(`paths.home`, `index.dims`, `index.upsert_batch`, `chunking.max_tokens`, `resources.batch`,
-`resources.cpu_arena` (true/false, se aplica en la próxima carga del modelo),
+(`paths.home`, `index.collection`, `index.dims`, `index.upsert_batch`, `chunking.max_tokens`,
+`resources.batch`, `resources.cpu_arena` (true/false, se aplica en la próxima carga del modelo),
 `search.hybrid`, `layout.url`…). `setKey` valida el tipo y vuelve a validar la
 config completa; `resetKey` edita el YAML crudo para que **una sola** clave
 vuelva al default del código y no se materialicen los demás.
+
+`index.collection` es la colección del indexado y de la búsqueda **sin** una base. El default es
+vacío (no hay colección hasta que se crea una base): `db create` deja la suya como configuración
+inicial si el valor está vacío, y `config set index.collection <nombre>` la cambia siempre. Un
+`set` con valor vacío falla: la vuelta al default es `config reset index.collection`.
 
 ### Diagnóstico
 

@@ -111,10 +111,9 @@ real.
 **Severidad: MEDIUM**
 **`internal/config/config.go:175`** (consumo en `internal/service/engine.go:207`)
 
-**Estado: ARREGLADO** — `mod/errores-default` (la rama y el hash están en el commit
-`feat(config): index.collection es configurable y la primera base lo deja como
-configuración inicial`). El default es `""`, `Validate()` no lo exige, `db create` lo
-setea si está vacío y `config set index.collection <nombre>` lo cambia siempre.
+**Estado: ARREGLADO** — commit `9ae8c11` (`feat(config): index.collection es configurable
+y la primera base lo deja`). El default es `""`, `Validate()` no lo exige, `db create`
+lo setea si está vacío y `config set index.collection <nombre>` lo cambia siempre.
 
 **Motivo técnico.** El default `argos_vault` y la derivación `"argos_" + meta.Name`
 (`internal/db/db.go:114-116`) son dos fuentes de verdad para el mismo nombre. La
@@ -664,7 +663,7 @@ colección.
 | # | Bug | Severidad | Ubicación | Estado | Commit |
 |---|---|---|---|---|---|
 | BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706`, `19dc40f` |
-| BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:175` | **ARREGLADO** | `mod/errores-default` |
+| BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:175` | **ARREGLADO** | `9ae8c11` |
 | BUG-5 | La precedencia real es `archivo > env > default` | MEDIUM | `config.go:172` | **PROPUESTA** | — |
 | BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **PROPUESTA** | — |
 | BUG-6 | `paths.vault` no se validaba | LOW | `config.go:254` | **ARREGLADO** | `ceadb28` |
