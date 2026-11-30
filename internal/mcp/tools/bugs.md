@@ -15,7 +15,7 @@ para el caso, corridas y **borradas** después: el repositorio no guarda las son
 ## BUG-01 — `search` pierde `path_prefix` en el camino del daemon — CERRADO
 
 - **Estado:** ✅ **arreglado** — la API acepta `path_prefix` y lo traduce a
-  `filter["dirs"]`; el MCP lo manda en el body del daemon. Commit `<HASH_BUG01>`,
+  `filter["dirs"]`; el MCP lo manda en el body del daemon. Commit `f109eaa`,
   rama `mod/mcp-p3-bug01`. Tests: `TestSearchOverTheDaemonCarriesThePathPrefix`
   (invierte el test que documentaba el bug) y los tres de `internal/api`.
 - **Severidad:** MEDIUM

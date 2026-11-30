@@ -24,8 +24,8 @@ Streamable HTTP para probar el camino HTTP completo.
 ## Estado
 
 ```
-Cobertura: 96.6% de statements del paquete
-Tests:     65 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth)
+Cobertura: 92.8% de statements del paquete
+Tests:     106 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth + 14 del resource + 3 del prompt + el resto de adversarial/contrato)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -70,6 +70,11 @@ con error y sin contenido.
 | `TestVaultDocMissingFileIsAnError` | un archivo inexistente no es un documento vacío | `no-existe.md` | error |
 | `TestVaultDocRejectsEmptyURI` | una URI sin path no resuelve a la raíz | `vault://doc/` | error |
 | `TestVaultDocNeedsAVault` | sin `Deps.Vault` no se lee del filesystem | `Deps{}` | error |
+| `TestVaultDocReadsText` | la rama `.txt` y su MIME | `plano.txt` | `texto plano` y `text/plain` |
+| `TestVaultDocRejectsDirectory` | un directorio no es un documento, aunque se llame `.md` | `carpeta.md/` | error |
+| `TestVaultDocAcceptsExactlyOneMiB` | el borde exacto del tope | archivo de `1<<20` bytes | se lee entero |
+| `TestVaultDocRejectsAMissingVaultRoot` | un `paths.vault` inexistente no es un vault vacío | raíz que no existe | error |
+| `TestVaultDocRejectsAnotherScheme` | el resource sólo acepta `vault://doc` | `http://doc/nota.md` | error |
 
 ## El prompt `buscar-y-citar` (`prompts_test.go`)
 
