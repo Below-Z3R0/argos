@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Below-Z3R0/argos/internal/config"
@@ -76,5 +78,41 @@ func TestValidateRejectsDimsAboveTheCatalogMax(t *testing.T) {
 	cfg.Index.Dims = max + 1
 	if err := cfg.Validate(); err == nil {
 		t.Fatalf("dims = %d (above the catalogue maximum %d) must be rejected", max+1, max)
+	}
+}
+
+// TestValidateRejectsChunkingAboveTheDefaultModelMaxTokens ties the chunking
+// ceiling to the catalogue: a chunk bigger than the context of the default
+// embedding model can never be embedded. The message has to name both
+// numbers, because the user only wrote one of them.
+func TestValidateRejectsChunkingAboveTheDefaultModelMaxTokens(t *testing.T) {
+	cat, err := registry.Load()
+	if err != nil {
+		t.Fatalf("load catalogue: %v", err)
+	}
+	m, err := cat.Default(registry.TaskEmbedding)
+	if err != nil {
+		t.Fatalf("default embedding: %v", err)
+	}
+	limit := m.Specs.MaxTokens
+	if limit <= 0 {
+		t.Fatalf("the default embedding %q declares max_tokens %d", m.ID, limit)
+	}
+
+	cfg := config.Default()
+	cfg.Paths.Home = t.TempDir()
+	cfg.Chunking.MaxTokens = limit
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("chunking.max_tokens = %d (the model limit) must be accepted: %v", limit, err)
+	}
+
+	cfg.Chunking.MaxTokens = limit + 1
+	err = cfg.Validate()
+	if err == nil {
+		t.Fatalf("chunking.max_tokens = %d (above the model limit %d) must be rejected", limit+1, limit)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, fmt.Sprint(limit+1)) || !strings.Contains(msg, fmt.Sprint(limit)) {
+		t.Fatalf("error = %q, want both numbers %d and %d", msg, limit+1, limit)
 	}
 }

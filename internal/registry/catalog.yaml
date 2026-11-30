@@ -18,7 +18,9 @@ models:
       params: "0.6B"
       dims: 1024
       default_dims: 512
-      max_tokens: 32768
+      # El export de ONNX no aguanta el max_tokens del paper: medido el
+      # 2026-11-19, 4099 tokens OK, 5120 no termina y 8195 falla (Tile > 4 GiB).
+      max_tokens: 4096
       pooling: last_token
       quant: int8
       mrl: true

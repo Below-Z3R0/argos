@@ -117,7 +117,7 @@ type Model struct {
 
 ### El catálogo embebido
 
-`catalog.yaml` tiene 183 líneas y **6 modelos**. Fragmento real:
+`catalog.yaml` tiene 185 líneas y **6 modelos**. Fragmento real:
 
 ```yaml
 models:
@@ -142,7 +142,7 @@ Los seis, con los valores tal como están en el archivo:
 
 | `id` | `task` | `tier` | `default` | `dims` | `default_dims` | `ram_mb` | `max_tokens` |
 |---|---|---|---|---|---|---|---|
-| `qwen3-embed-0.6b` | embedding | balanced | sí | 1024 | 512 | 1600 | 32768 |
+| `qwen3-embed-0.6b` | embedding | balanced | sí | 1024 | 512 | 1600 | 4096 |
 | `embeddinggemma-300m` | embedding | fast | no | 768 | 768 | 380 | 2048 |
 | `bge-m3` | embedding | compat | no | 1024 | 1024 | 750 | 8192 |
 | `e5-base` | embedding | fast | no | 768 | 768 | 800 | 512 |
@@ -152,6 +152,11 @@ Los seis, con los valores tal como están en el archivo:
 Los dos rerankers **no declaran `dims`**: `EffectiveDims()` les devuelve 0, y eso es la verdad
 (un reranker puntúa pares, no vectores). `qwen3-reranker-0.6b` usa `rerank_format: qwen3` (el
 prompt ChatML de la exportación sequence-classification); el resto, el par BGE vacío.
+
+`max_tokens` es lo que **el export de ONNX aguanta**, no el máximo del paper. Para
+`qwen3-embed-0.6b` son 4096: medido el 2026-11-19, 4099 tokens entran, 5120 no termina y 8195
+falla con `Tile > 4 GiB` (ver `internal/embed/bugs.md`). `config.Validate` rechaza un
+`chunking.max_tokens` mayor que ese número.
 
 ### `EffectiveDims()`
 
@@ -367,7 +372,7 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 | `defaults.go` | 203 | Arbitra quién queda como default de cada tarea entre las dos secciones del archivo del usuario | — (todo privado) | — |
 | `path.go` | 83 | Resuelve la ruta del catálogo del usuario: raíz de estado de la config cargada y, si no hay, el home del entorno | `UserCatalogPath`, `UserCatalogPathIn` | `internal/config` |
 
-Además del código: `catalog.yaml` (183 líneas) es el catálogo embebido, la fuente de todos los
+Además del código: `catalog.yaml` (185 líneas) es el catálogo embebido, la fuente de todos los
 valores citados arriba. `yaml.v3` es la única dependencia externa, y sólo para parsear.
 
 ### Bloques de `catalog.go`

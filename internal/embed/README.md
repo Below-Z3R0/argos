@@ -97,6 +97,14 @@ que el vector mintiera sobre el texto que representa.
 El error dice cuántos tokens tenía el pasaje y cuál era el límite, y el
 indexador le agrega el archivo y el chunk (`internal/ingest`).
 
+`MaxTokens` sale del `max_tokens` del catálogo, así que ese número tiene que ser
+el que **el export de ONNX aguanta**, no el del paper. Para
+`qwen3-embed-0.6b` el export acepta 4096: por encima, el nodo `Tile` de la
+máscara de atención pide más de 4 GiB y el runtime falla o el proceso se
+cuelga (medido el 2026-11-19; ver `bugs.md`). `config.Validate` rechaza un
+`chunking.max_tokens` mayor que ese límite, para que el chunker no produzca
+pasajes que el embedder va a rechazar.
+
 Hay otro truncado en el módulo, que sí es correcto: el **Matryoshka**, que
 recorta el vector ya pooled a `dims` y lo renormaliza (ver abajo).
 

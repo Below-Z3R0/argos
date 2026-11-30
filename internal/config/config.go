@@ -23,6 +23,12 @@ import (
 // (catalog_bounds_test.go), which reads the real catalogue.
 const maxCatalogDims = 1024
 
+// defaultEmbeddingMaxTokens is the context the default embedding model of the
+// catalogue accepts (internal/registry/catalog.yaml, qwen3-embed-0.6b). The
+// catalogue is not importable from here for the same reason as maxCatalogDims;
+// the external test keeps this number tied to the real entry.
+const defaultEmbeddingMaxTokens = 4096
+
 // DefaultUpsertBatch is the number of points per upsert call when the
 // configuration does not say. It is the batch of the *upsert*, not the one
 // of the embedder (resources.batch): the points are already in memory, so
@@ -473,6 +479,10 @@ func (c Config) Validate() error {
 		}
 		if c.Chunking.Overlap < 0 || c.Chunking.Overlap >= c.Chunking.MaxTokens {
 			return fmt.Errorf("chunking.overlap must be 0..max_tokens, got %d", c.Chunking.Overlap)
+		}
+		// A chunk bigger than the model's context can never be embedded.
+		if c.Chunking.MaxTokens > defaultEmbeddingMaxTokens {
+			return fmt.Errorf("chunking.max_tokens is %d but the default embedding model accepts at most %d", c.Chunking.MaxTokens, defaultEmbeddingMaxTokens)
 		}
 	}
 	if c.Resources.PauseAtPct < 0 || c.Resources.PauseAtPct > 100 {

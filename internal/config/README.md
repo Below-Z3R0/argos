@@ -183,7 +183,10 @@ El default sigue el consenso 400–512 tokens: NVIDIA encontró 128 como peor ca
 mejor, FloTorch encontró 512 como óptimo end-to-end, y los números de Anthropic asumen 800.
 
 Reglas de `Validate()`: sólo se chequean si `max_tokens > 0`. `min_tokens` debe estar en
-`0..max_tokens`; `overlap` en `0..max_tokens` (excluido).
+`0..max_tokens`; `overlap` en `0..max_tokens` (excluido); y `max_tokens` no puede superar el
+contexto del modelo default del catálogo (**4096** para `qwen3-embed-0.6b`). Un chunk más grande
+que el modelo no se puede embeber nunca, así que se rechaza al cargar la config y no en el
+indexado.
 
 #### `qdrant` — el vector store
 
@@ -343,7 +346,8 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
   `index.quantization %q is not none|int8`, `index.dims must be >= 0, got %d`,
   `index.dims is larger than any catalog model (%d), got %d`, `index.upsert_batch must be >= 0,
   got %d`, `resources.devices.%s %q is not auto|cpu|gpu`, `chunking.min_tokens must be 0..max_tokens, got
-  %d`, `chunking.overlap must be 0..max_tokens, got %d`,
+  %d`, `chunking.overlap must be 0..max_tokens, got %d`, `chunking.max_tokens is %d but the
+  default embedding model accepts at most %d`,
   `resources.pause_at_pct must be 0-100, got %d`.
 
 ### Resolver el home
@@ -418,7 +422,7 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `config.go` | 608 | Define el modelo del config, arma los defaults, carga y guarda el archivo, aplica el entorno, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `LoadStored`, `Save`, `Validate`, `Home`, `EnvOverrideFor`, `DefaultUpsertBatch` | — |
+| `config.go` | 618 | Define el modelo del config, arma los defaults, carga y guarda el archivo, aplica el entorno, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `LoadStored`, `Save`, `Validate`, `Home`, `EnvOverrideFor`, `DefaultUpsertBatch` | — |
 
 ### Bloques de `config.go`
 
