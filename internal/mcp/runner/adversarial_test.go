@@ -190,12 +190,10 @@ func TestTimeoutDoesNotBoundTheWallClockWhenTheChildSpawnsGrandchildren(t *testi
 	}
 }
 
-// TestTimeoutReportsMinusOneAndTimedOut documenta el código de salida del
-// timeout: -1 y el flag TimedOut.
-//
-// BUG: el -1 no dice nada y TimedOut nadie lo lee: el mensaje que ve el
-// cliente MCP es "argosctl salió con código -1". Ver bugs.md, BUG-01.
-// Cuando se arregle, invertir este test.
+// TestTimeoutReportsMinusOneAndTimedOut fija el código de salida del
+// timeout: -1 (el que exec da a un proceso terminado por señal) y el flag
+// TimedOut. El -1 no distingue la causa por sí solo; lo hacen TimedOut y
+// Canceled.
 func TestTimeoutReportsMinusOneAndTimedOut(t *testing.T) {
 	bin := advBin(t, "sleep 1", 0o755)
 	res, err := New(bin, 150*time.Millisecond, 1024).Run(context.Background(), "index")
@@ -210,13 +208,10 @@ func TestTimeoutReportsMinusOneAndTimedOut(t *testing.T) {
 	}
 }
 
-// TestCanceledContextLooksExactlyLikeATimeout documenta que cancelar el
-// contexto y que venza el timeout son indistinguibles para el llamador.
-//
-// BUG: los dos casos devuelven exit_code -1 y err nil. Solo el flag TimedOut
-// los separa, y nadie lo lee. Ver bugs.md, BUG-02. Cuando se arregle,
-// invertir este test.
-func TestCanceledContextLooksExactlyLikeATimeout(t *testing.T) {
+// TestCanceledContextIsNotATimeout: cancelar el contexto marca Canceled, no
+// TimedOut. El código de salida sigue siendo -1 (el de un proceso terminado
+// por señal); lo que cambia es que el Result dice por qué murió.
+func TestCanceledContextIsNotATimeout(t *testing.T) {
 	bin := advBin(t, "sleep 1", 0o755)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -227,16 +222,17 @@ func TestCanceledContextLooksExactlyLikeATimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("error = %v, want nil", err)
 	}
-	// BUG: la cancelación se ve igual que un timeout, salvo por el flag.
 	if res.ExitCode != -1 {
 		t.Fatalf("exit code = %d, want -1", res.ExitCode)
 	}
 	if res.TimedOut {
 		t.Fatal("timed out = true, want false (the ctx was canceled, not the deadline)")
 	}
-	if err == nil && res.ExitCode == -1 {
-		// El runner no puede decir por qué murió el proceso.
-		t.Log("el runner no distingue cancelación de timeout")
+	if !res.Canceled {
+		t.Fatal("canceled = false, want true (the ctx was canceled)")
+	}
+	if res.Signal != "" {
+		t.Fatalf("signal = %q, want empty (the kill was ours)", res.Signal)
 	}
 }
 
