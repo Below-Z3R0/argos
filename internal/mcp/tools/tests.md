@@ -24,8 +24,8 @@ Streamable HTTP para probar el camino HTTP completo.
 ## Estado
 
 ```
-Cobertura: 96.6% de statements del paquete
-Tests:     65 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth)
+Cobertura: 92.8% de statements del paquete
+Tests:     107 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth + 15 del resource + 3 del prompt + el resto de adversarial/contrato)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -53,6 +53,37 @@ Tests:     65 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de s
 | `TestDBInfoStructuredContent` | `db_info` devuelve el detalle tipado | detalle del CLI | `db` con name, source, model, dims, quant, files, chunks |
 | `TestDBListWithAnUnknownTableHasNoStructure` | una tabla desconocida no se inventa | texto que no es tabla | texto crudo + `warning`, sin `dbs` |
 | `TestJobStatusStructuredContent` | `job_status` devuelve el job tipado | job terminado | `id`, `done` y el resto de los campos |
+
+## El resource del vault (`resources_test.go`)
+
+Los cuatro casos de seguridad corren **antes** del camino feliz: cada uno tiene que fallar
+con error y sin contenido.
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestVaultDocRejectsTraversal` | **defensa 1**: `..` no escapa, ni percent-encoded | `../etc/passwd`, `..%2F..%2Fetc%2Fpasswd`, `sub%2F..%2F..%2Fetc%2Fpasswd` | error que nombra el vault |
+| `TestVaultDocRejectsAbsolutePath` | **defensa 3**: una ruta absoluta se rechaza, no se une a la raíz | `/etc/passwd` y `/etc/passwd.md` | error con `absoluta` |
+| `TestVaultDocRejectsSymlinkOutside` | **defensa 2**: un symlink que apunta afuera no se sigue | `link.md` → archivo en otro `t.TempDir` | error que nombra el vault |
+| `TestVaultDocRejectsOversizeFile` | **defensa 4**: el tope de 1 MiB | archivo de 2 MB | error con `2097152` |
+| `TestVaultDocRejectsForeignExtension` | sólo `.md` y `.txt` | `config.yaml` | error con `extensión` |
+| `TestVaultDocReadsMarkdown` | la plantilla se lista y un archivo anidado se lee por MCP | `vault://doc/sub%2Fnota.md` | texto completo y `text/markdown` |
+| `TestVaultDocReadsNestedPathWithoutEncoding` | `{+path}` enruta una ruta de varios segmentos con `/` crudos | `vault://doc/learning/ia/archivo.md` | texto completo y `text/markdown` |
+| `TestVaultDocMissingFileIsAnError` | un archivo inexistente no es un documento vacío | `no-existe.md` | error |
+| `TestVaultDocRejectsEmptyURI` | una URI sin path no resuelve a la raíz | `vault://doc/` | error |
+| `TestVaultDocNeedsAVault` | sin `Deps.Vault` no se lee del filesystem | `Deps{}` | error |
+| `TestVaultDocReadsText` | la rama `.txt` y su MIME | `plano.txt` | `texto plano` y `text/plain` |
+| `TestVaultDocRejectsDirectory` | un directorio no es un documento, aunque se llame `.md` | `carpeta.md/` | error |
+| `TestVaultDocAcceptsExactlyOneMiB` | el borde exacto del tope | archivo de `1<<20` bytes | se lee entero |
+| `TestVaultDocRejectsAMissingVaultRoot` | un `paths.vault` inexistente no es un vault vacío | raíz que no existe | error |
+| `TestVaultDocRejectsAnotherScheme` | el resource sólo acepta `vault://doc` | `http://doc/nota.md` | error |
+
+## El prompt `buscar-y-citar` (`prompts_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestBuscarYCitarPromptIsListed` | el prompt se publica con sus argumentos | `prompts/list` | `tema` requerido y `db` opcional |
+| `TestBuscarYCitarBuildsGroundedInstructions` | el texto pide buscar, citar y admitir el vacío | `tema`, `db=knowledge` | menciona `search`, `path`, `heading`, `no devuelve resultados` |
+| `TestBuscarYCitarNeedsTema` | `tema` se exige de verdad | sin `tema` y con `tema` en blanco | error del servidor en los dos |
 
 ## La superficie (`surface_test.go`)
 
@@ -108,6 +139,7 @@ El golden se regenera con `UPDATE_GOLDEN=1 go test ./internal/mcp/tools/ -run Go
 | `TestConfigSetRejectsUnknownKey` | `allowedKey` acepta claves conocidas y rechaza las demás | `index.dims` / `some.unknown` | Acepta la primera, rechaza la segunda |
 | `TestConfigSetRejectsUnknownKeyOverMCP` | Lo mismo, pero por el camino MCP completo | `unknown.key` | Error `no permitida` y **0 llamadas** al CLI |
 | `TestSearchUsesDaemonWhenAvailable` | Con daemon vivo, `search` va al daemon | `query=x` | El hit viene del daemon, no del CLI |
+| `TestSearchOverTheDaemonCarriesThePathPrefix` | **BUG-01 cerrado** (invierte `...LosesThePathPrefix`): el body lleva `path_prefix` | `query=hola`, `path_prefix=work` | `path_prefix:"work"` en el JSON del daemon; 0 llamadas al CLI |
 | `TestToolArgumentAssembly` | **El argv exacto** de cada tool (20 casos en tabla) | Flags de `search`, `db`, `models`, `config`, `snapshot`, `doctor`, `paths`, `index` | Cada argv, comparado con `reflect.DeepEqual` |
 | `TestIndexWithoutDryRunRunsAsJob` | `index` sin `dry_run` arranca un **job** y devuelve `job_id` | `db`, `path`, `full` | JSON con `id`; argv `index --db kb --path /tmp/x --full` |
 | `TestEvalRunsAsJob` | `eval` arranca un job | `db`, `file`, `k`, `rerank`, `mode` | JSON con `id`; argv `eval --file q.yaml --db kb --k 5 --rerank off --mode dense` |
