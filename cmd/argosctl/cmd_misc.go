@@ -33,11 +33,19 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Lo que se guarda es lo que el archivo tiene, más lo que el usuario
+	// pidió: una variable del entorno no queda congelada en el archivo.
+	stored, err := config.LoadStored(cfgPath)
+	if err != nil {
+		return err
+	}
 	if *home != "" {
 		cfg.Paths.Home = *home
+		stored.Paths.Home = *home
 	}
 	if *vault != "" {
 		cfg.Paths.Vault = *vault
+		stored.Paths.Vault = *vault
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -53,7 +61,7 @@ func cmdInit(args []string) error {
 			return err
 		}
 	}
-	if err := cfg.Save(cfgPath); err != nil {
+	if err := stored.Save(cfgPath); err != nil {
 		return err
 	}
 	fmt.Printf("config   %s\n", cfgPath)

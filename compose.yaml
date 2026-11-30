@@ -58,6 +58,8 @@ services:
     environment:
       ARGOS_QDRANT_URL: qdrant:6334
       ARGOS_LOG_LEVEL: info
+      # Estas variables pisan lo que diga el config.yaml montado: la
+      # precedencia es env > archivo > default.
       ARGOS_HOME: ${ARGOS_HOME:-${HOME}/Services/argos}
       ARGOS_VAULT: ${VAULT_PATH:-${HOME}/Documents/Knowledge}
     volumes:

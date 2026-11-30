@@ -19,6 +19,38 @@ sus propios flags. La configuración se resuelve por variables de entorno y
 | `ARGOS_ORT_LIB` | `libonnxruntime.so` a usar. |
 | `ARGOS_LAYOUT_URL` / `ARGOS_LAYOUT` | Docling y modo `auto|always|never`. |
 
+### Precedencia
+
+> **env > archivo > default**.
+
+Una variable de entorno pisa lo que dice el `config.yaml`: el despliegue
+sobrescribe lo persistido sin editar el disco. Las siete variables de arriba
+(excepto `ARGOS_CONFIG` y `ARGOS_ORT_LIB`) son overrides de claves:
+
+| Variable | Clave que pisa |
+|---|---|
+| `ARGOS_QDRANT_URL` | `qdrant.url` |
+| `ARGOS_SERVICE_URL` | `service.url` |
+| `ARGOS_LAYOUT_URL` | `layout.url` |
+| `ARGOS_LAYOUT` | `layout.mode` |
+| `ARGOS_HOME` | `paths.home` |
+| `ARGOS_VAULT` | `paths.vault` |
+| `ARGOS_COMPOSE_DIR` | `paths.compose` |
+
+`ARGOS_CONFIG` y `ARGOS_HOME` tienen además un papel **previo a la lectura**:
+`ARGOS_CONFIG` elige **qué archivo** se lee y `ARGOS_HOME` decide dónde vive el
+archivo por defecto. Eso no es un override de clave.
+
+Una variable en blanco no está puesta: no pisa nada.
+
+`argosctl config set` avisa a stderr cuando la clave que escribe está pisada
+por una variable de este entorno, porque el archivo no va a tener efecto
+mientras la variable esté exportada:
+
+```text
+aviso: ARGOS_HOME pisa paths.home en este entorno; el archivo no tendrá efecto hasta que la variable no esté
+```
+
 ## init / paths
 
 ```text

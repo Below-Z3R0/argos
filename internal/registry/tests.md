@@ -150,6 +150,9 @@ de `catalog_test.go:120`. Lo que faltaba eran las entradas degeneradas:
 | Test | Qué prueba |
 |---|---|
 | `TestUserCatalogPathFollowsArgosHome` | Con `ARGOS_HOME` puesto, la ruta es `$ARGOS_HOME/models.yaml`. |
+| `TestUserCatalogPathFollowsTheEnvironmentHome` | **Invertido**: con `ARGOS_HOME` puesto, la ruta es `$ARGOS_HOME/models.yaml` aunque el `config.yaml` diga otra cosa — el entorno gana sobre el archivo (BUG-5). |
+| `TestUserCatalogPathFollowsTheConfigHomeWhenTheEnvironmentIsSilent` | Sin `ARGOS_HOME`, el `paths.home` del archivo manda: la raíz del estado la mueve la config. |
+| `TestUserCatalogPathKeepsTheOldLocationWhenTheCatalogueIsThere` | Un catálogo escrito antes de que la config moviera la raíz del estado sigue en uso. |
 | `TestUserCatalogPathChangesWithTheEnvironment` | La ruta **sigue** al env: `config.Home()` lee `ARGOS_HOME` en cada llamada, no cachea (`config.go:264-276`). |
 | `TestUserCatalogPathFailsWithoutHome` | Sin `ARGOS_HOME` ni `HOME` → error `cannot resolve the home directory` (`catalog.go:297`). |
 | `TestUserCatalogPathPointsAtALoadableCatalogue` | End-to-end: se escribe el archivo donde dice la ruta y `LoadFile` lo carga. |

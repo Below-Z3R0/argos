@@ -26,7 +26,7 @@ manejar (`cmd/argosctl/main.go:209`).
 **Test.** `TestDefaultComposePointsAtAnExistingCheckout` (el que pineaba el literal roto
 se invirtió) y `TestDefaultComposeEnvOverride`.
 
-**Excepción a la precedencia.** La precedencia es `archivo > env > default`, así que un
+**Excepción a la precedencia.** La precedencia es `env > archivo > default`, así que un
 `compose: ""` guardado en el archivo congelaría el compose en "no hay checkout" para
 siempre — y el default detectado nunca volvería a ganarle. Por eso `compose` vacío
 **no se escribe** (`yaml:"compose,omitempty"`) y un compose vacío en el archivo se
@@ -263,12 +263,42 @@ Ningún consumidor usa `Mode` para decidir el dispositivo de ejecución — para
 
 ---
 
-## BUG-5 — La precedencia real es `archivo > env > default`, no al revés
+## BUG-5 — La precedencia real era `archivo > env > default`, no al revés
 
 **Severidad: MEDIUM**
 **`internal/config/config.go:160-176`**
 
-**Estado: PROPUESTA** (cambio de contrato; la documentación ya está hecha).
+**Estado: ARREGLADO** — commits `f636f9f` (precedencia) y `c95ebb9` (aviso de `config set`).
+
+**Qué cambió.** La precedencia es ahora **env > archivo > default**. `Default()` dejó de leer el
+entorno: son los valores del binario y nada más. El archivo se decodifica sobre esos defaults y
+**después** se aplica el entorno con `applyEnv()`, así que una variable pisa lo que dice el
+archivo. Siete claves tienen override: `ARGOS_QDRANT_URL` (`qdrant.url`), `ARGOS_SERVICE_URL`
+(`service.url`), `ARGOS_LAYOUT_URL` (`layout.url`), `ARGOS_LAYOUT` (`layout.mode`), `ARGOS_HOME`
+(`paths.home`), `ARGOS_VAULT` (`paths.vault`) y `ARGOS_COMPOSE_DIR` (`paths.compose`). Una
+variable en blanco no está puesta: no pisa nada.
+
+**Las excepciones que se mantienen.** `ARGOS_CONFIG` sigue eligiendo **qué archivo** se lee y
+`ARGOS_HOME` sigue decidiendo dónde vive el archivo por defecto. Eso ocurre **antes** de leer, no
+es un override de campo: por eso `ARGOS_CONFIG` no está en la tabla.
+
+**El costo, y cómo se paga.** `config set` sobre una clave que una variable pisa escribe el
+archivo sin efecto mientras la variable esté exportada. El comando avisa a stderr:
+
+```
+aviso: ARGOS_HOME pisa paths.home en este entorno; el archivo no tendrá efecto hasta que la variable no esté
+```
+
+No bloquea la escritura. Para que el archivo no congele el valor del despliegue, `config set`
+escribe desde `LoadStored` (el archivo y los defaults, **sin** entorno): lo que el usuario escribió
+es lo que queda en el archivo.
+
+**Tests.** `TestLoadEnvironmentOverridesFile` (el que afirmaba la precedencia vieja se invirtió y
+renombró), `TestLoadEnvironmentOverridesEachKey` (las 7 claves), `TestArgosConfigStillChoosesTheFile`,
+`TestLoadKeepsEnvironmentWhenFileOmitsTheKey`, `TestLoadIgnoresABlankEnvironment`,
+`TestLoadStoredIgnoresTheEnvironment`, `TestDefaultIgnoresTheEnvironment`,
+`TestComposeDefaultIgnoresTheEnvironment` y `TestVaultDefaultIgnoresTheEnvironment` (los tres
+últimos son los invertidos de los que fijaban que `Default()` leía el env).
 
 **Motivo técnico.** Invertir la precedencia es cambiar la semántica de `Load()`, que es
 API pública: hoy `argosctl config set paths.home X` escribe el archivo y el archivo
@@ -281,9 +311,8 @@ default), dejando el env como override de despliegue y el archivo como estado
 persistido. Eso exige una decisión explícita sobre `config set` (¿avisa que hay un env
 que pisa?) y una pasada por `docs/cli.md`.
 
-**Estado de la documentación.** La precedencia real ya está escrita en el `README.md` de
-este módulo (§1) y en `docs/cli.md`. Los dos lados de la precedencia están fijados por
-test: `TestLoadFileOverridesEnvironment` y `TestLoadKeepsEnvironmentWhenFileOmitsTheKey`.
+**Estado de la documentación.** La precedencia está escrita en el `README.md` de este módulo (§1)
+y en `docs/cli.md`: **env > archivo > default**.
 
 ```go
 func Load(path string) (Config, error) {
@@ -298,7 +327,8 @@ func Load(path string) (Config, error) {
 `yaml.Unmarshal` **escribe sobre ese mismo struct**: las claves presentes en el documento
 reemplazan el valor que venía del env; las ausentes lo conservan.
 
-Resultado: **el archivo gana al env**. Consecuencia concreta y fácil de surprising:
+Resultado (estado anterior): **el archivo ganaba al env**. Consecuencia concreta y fácil de
+surprising:
 
 ```bash
 export ARGOS_QDRANT_URL=http://qdrant:6334
@@ -311,6 +341,9 @@ archivo → `cfg.Paths.Home == "/srv/argos"`, **aunque** el archivo se haya leí
 `/mnt/datos/argos/config.yaml`. El home del estado y el home desde el que se leyó la
 config son distintos.
 
+**Hoy (después de `f636f9f`)** ese ejemplo da `cfg.Qdrant.URL == "qdrant:6334"` y
+`cfg.Paths.Home == "/mnt/datos/argos"`: la variable manda.
+
 **Por qué importa.** La convención habitual (y la que el resto del stack asume) es que el
 env pisa al archivo, para que el despliegue pueda sobreescribir la config sin editar el
 disco. Acá es al revés: en Docker, `compose.yaml` setea `ARGOS_HOME` y `ARGOS_VAULT`
@@ -321,19 +354,18 @@ La **única** excepción donde el env sí pisa al archivo es la *ruta* del archi
 `ARGOS_CONFIG` (`config.go:149`) decide cuál se lee, y `ARGOS_HOME` decide dónde vive por
 default (`config.go:152`).
 
-**Por qué no es un bug de código sino de contrato:** el código es coherente consigo mismo
-y no hay test que afirme lo contrario. Lo que falta es la documentación. Por eso se
-reporta acá y no se "arregla" — cambiar la precedencia es un cambio de comportamiento que
-tocaría `argosctl`, `argosd` y el compose.
+**Por qué era un bug de contrato:** el código era coherente consigo mismo y no había test que
+afirmara lo contrario; faltaba la documentación. Como el dueño decidió que el entorno gane,
+el contrato cambió: `f636f9f` invierte la precedencia y coordina `argosctl`, `argosd` y el
+compose.
 
-**Fix.** Documentar la precedencia real en el `README.md` del módulo y en `docs/cli.md`
-(hecho en este trabajo). Si se quiere la convención habitual, hay que re-derivar el env
-**después** del unmarshal, no antes.
+**Fix.** Re-derivar el env **después** del unmarshal (hecho: `f636f9f`), con la tabla
+`envOverrides` y `applyEnv()`. `config set` avisa cuando una variable pisa la clave escrita
+(`c95ebb9`).
 
-**Tests que lo fijan.** `TestLoadFileOverridesEnvironment` y
-`TestLoadKeepsEnvironmentWhenFileOmitsTheKey`
-(`internal/config/config_paths_test.go`): ambos lados de la precedencia, con nombres que
-dicen qué se espera. Siguen en pie: la precedencia no cambió.
+**Tests que lo fijan.** `TestLoadEnvironmentOverridesFile` y
+`TestLoadEnvironmentOverridesEachKey` (`internal/config/config_paths_test.go`): el entorno gana
+sobre el archivo, clave por clave.
 
 ---
 
@@ -669,7 +701,7 @@ colección.
 |---|---|---|---|---|---|
 | BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706`, `19dc40f` |
 | BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:175` | **ARREGLADO** | `9ae8c11` |
-| BUG-5 | La precedencia real es `archivo > env > default` | MEDIUM | `config.go:172` | **PROPUESTA** | — |
+| BUG-5 | La precedencia real era `archivo > env > default` | MEDIUM | `config.go:172` | **ARREGLADO** | `f636f9f`, `c95ebb9` |
 | BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **ARREGLADO** | `88409cc` |
 | BUG-6 | `paths.vault` no se validaba | LOW | `config.go:254` | **ARREGLADO** | `ceadb28` |
 | BUG-7 | `Load()` no validaba cuando el archivo no existe | LOW | `config.go:172` | **ARREGLADO** | `02eb9f3` |

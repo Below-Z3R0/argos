@@ -485,6 +485,27 @@ func TestConfigSetWarnsWhenTheEnvironmentPinsTheKey(t *testing.T) {
 	}
 }
 
+// TestConfigSetDoesNotFreezeTheEnvironmentInTheFile pins that la vista
+// guardada no arrastra el entorno: el archivo conserva lo que tenía.
+func TestConfigSetDoesNotFreezeTheEnvironmentInTheFile(t *testing.T) {
+	home := newHome(t)
+	writeConfigFile(t, home, "qdrant:\n  url: 127.0.0.1:6334\n")
+
+	_, _ = captureOutput(t, func() {
+		if err := cmdConfig([]string{"set", "index.collection", "mi_coleccion"}); err != nil {
+			t.Fatalf("config set: %v", err)
+		}
+	})
+	stored, err := config.LoadStored(configPath(t, home))
+	if err != nil {
+		t.Fatalf("releer la config: %v", err)
+	}
+	// ARGOS_QDRANT_URL está exportada: no puede quedar en el archivo.
+	if stored.Qdrant.URL != "127.0.0.1:6334" {
+		t.Fatalf("el archivo congela el entorno: qdrant.url = %q", stored.Qdrant.URL)
+	}
+}
+
 // TestConfigSetDoesNotWarnWhenNoVariablePinsTheKey es el caso contrario: sin
 // variable que pise la clave, no hay aviso.
 func TestConfigSetDoesNotWarnWhenNoVariablePinsTheKey(t *testing.T) {

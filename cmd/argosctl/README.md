@@ -240,16 +240,16 @@ inexistente, modelo no instalado, store caído).
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
 | `main.go` | 171 | El arranque: el despacho por tabla (`commands`), versión, ayuda, carga de config y los helpers genéricos (`truncate`, `orNone`, `splitList`…) | El binario `argosctl`; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry`, `internal/runtime` |
-| `cmd_db.go` | 499 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto; `db create` deja su colección como configuración inicial si no hay ninguna | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
+| `cmd_db.go` | 505 | La familia `db`: crear, listar, inspeccionar, borrar y reindexar bases, con `stats` y `docs` sobre el manifiesto; `db create` deja su colección como configuración inicial si no hay ninguna | Los subcomandos de `db`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/manifest`, `internal/registry`, `internal/wiring` |
 | `cmd_models.go` | 351 | La familia `models`: lista, catálogo, ficha, borrado y verificación de lo instalado | Los subcomandos de `models`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/models`, `internal/registry`, `internal/wiring` |
-| `cmd_models_install.go` | 230 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
-| `cmd_config.go` | 327 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo, y la clave nueva `index.upsert_batch` | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
+| `cmd_models_install.go` | 237 | Instalar y sincronizar modelos: descarga, sha256, pin y elección del default | La instalación de modelos; nada importable (`package main`) | `internal/config`, `internal/models`, `internal/registry` |
+| `cmd_config.go` | 360 | La familia `config`: leer, escribir y resetear claves con punto sobre el YAML crudo, avisar cuando una variable del entorno pisa la clave escrita, y la clave nueva `index.upsert_batch` | Los subcomandos de `config`; nada importable (`package main`) | `internal/config` |
 | `cmd_index.go` | 416 | La familia `index`: recorrer el vault, validar las dims de la base contra el modelo, resolver el umbral del guardián de RSS, decidir el prune y correr el pipeline de indexado | El subcomando `index`; nada importable (`package main`) | `internal/chunk`, `internal/config`, `internal/db`, `internal/embed`, `internal/ingest`, `internal/manifest`, `internal/parse`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_index_probe.go` | 168 | Las sondas del indexado: dims efectivos, validación de las dims contra el catálogo, truncado, nombres de colección, provider de ONNX y filtro por path | Las sondas que comparte `cmd_index.go`; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/embed`, `internal/registry`, `internal/vault`, `internal/wiring` |
 | `cmd_search.go` | 300 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
 | `cmd_doctor.go` | 50 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
 | `cmd_doctor_mem.go` | 229 | El informe de memoria de `doctor --mem`: el RSS del proceso, la RAM del host, los contenedores de Argos y el delta por modelo | `cmdDoctorMem` (privado); nada importable (`package main`) | `internal/config` |
-| `cmd_misc.go` | 430 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
+| `cmd_misc.go` | 438 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
 ### Archivos de prueba
 
 No forman parte del mapa de producción (la regla 4 los excluye de la tabla
@@ -257,11 +257,11 @@ principal), pero son los que sostienen el CLI.
 
 | Archivo | Líneas | Qué prueba |
 |---|---|---|
-| `catalog_test.go` | 352 | `models list`, `models catalog`, `models show` y `doctor`: tabla, filtros, default y descargas interrumpidas |
+| `catalog_test.go` | 356 | `models list`, `models catalog`, `models show` y `doctor`: tabla, filtros, default y descargas interrumpidas |
 | `cli_test.go` | 127 | `paths` y los bordes de `doctor` (home no escribible, colección inexistente) |
 | `cmd_doctor_mem_test.go` | 70 | `doctor --mem`: el parser de `docker stats` (`210MiB / 2GiB`), las unidades que no conoce y la tabla de modelos |
 | `cmd_index_pause_test.go` | 97 | El flag `--pause-at-pct`: la resolución del umbral, el rango válido y la ayuda del comando |
-| `config_test.go` | 587 | `getKey`, `setKey` y `resetKey`: cada clave documentada (incluido `index.upsert_batch`), valores inválidos y defaults |
+| `config_test.go` | 653 | `getKey`, `setKey` y `resetKey`: cada clave documentada (incluido `index.upsert_batch`), valores inválidos, defaults, el aviso de variable que pisa la clave y que el entorno no queda congelado en el archivo |
 | `db_docs_bug_test.go` | 116 | `db docs` con `--limit`/`--offset` negativos: error de uso en vez de panic (BUG-1) |
 | `db_remove_test.go` | 34 | `db rm` borra una base con `meta.json` ilegible y Qdrant caído (R-1) |
 | `db_test.go` | 535 | `db create`, `list`, `info`, `stats`, `docs`, `reindex` y `rm` |
@@ -270,7 +270,7 @@ principal), pero son los que sostienen el CLI.
 | `init_test.go` | 189 | `init`: raíz de estado, `.env` del stack, y los bordes de doctor y config |
 | `panic_test.go` | 292 | Los caminos que antesпанiqueaban: ventanas del prune que se desbordan, pins cortos y `--db all` recursivo |
 | `run_test.go` | 286 | El despacho `run`, los alias y `exitCode` |
-| `service_fake_test.go` | 675 | El daemon falso de `httptest`: `search`, `service`, `eval`, `index --dry-run`, `snapshot`, `models` y `config` |
+| `service_fake_test.go` | 685 | El daemon falso de `httptest`: `search`, `service`, `eval`, `index --dry-run`, `snapshot`, `models` y `config` |
 
 ### Bloques de `cmd_config.go`
 
@@ -280,9 +280,11 @@ declaración y la siguiente.
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
 | `setKey` | 112 | Escribe una clave de config validando el tipo, y deja `index.dims` en `auto` cuando el valor es `auto` |
-| `cmdConfig` | 64 | Despacha `path`, `list`, `get`, `set` y `reset` de la config |
+| `cmdConfig` | 51 | Despacha `path`, `list`, `get` y `reset` de la config; `set` sale antes, a `configSet` |
 | `getKey` | 63 | Lee una clave con punto de la config ya cargada |
 | `resetKey` | 44 | Borra una clave del YAML crudo para que vuelva el default del código |
+| `configSet` | 31 | Escribe una clave en el archivo (sin congelar el entorno) y avisa si una variable la pisa |
+| `warnEnvOverride` | 11 | El aviso a stderr: la variable que pisa la clave escrita |
 
 ### Bloques de `cmd_db.go`
 

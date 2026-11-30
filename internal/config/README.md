@@ -23,32 +23,39 @@ guardar es atómico: un crash a mitad de escritura nunca deja un config truncado
 | Capa | Qué es | Dónde vive |
 |---|---|---|
 | **Default** | El valor de fábrica de cada campo | `Default()` |
-| **Env** | Override puntual de algunos defaults | `os.Getenv` dentro de `Default()` y de los helpers de path |
 | **Archivo** | `config.yaml` sobre el disco | `Load(path)` |
+| **Env** | Override de despliegue de siete claves | `applyEnv()`, después del archivo |
 
 La precedencia real es:
 
-> **archivo > env > default**, con una excepción: la *ruta del archivo* la manda el env.
+> **env > archivo > default**, con dos excepciones: la *ruta del archivo* y la
+> *ruta por defecto* las manda el env, y eso ocurre **antes** de leer.
 
-Es mecánica: `Load()` construye el struct con `Default()` (que ya consultó el env) y después
-decodifica el documento **sobre ese mismo struct**. El decoder sólo escribe las claves presentes
-en el documento; las ausentes conservan lo que ya había. Por lo tanto, una clave del archivo
-**pisa** el valor que vino del env.
+Es mecánica: `Load()` construye el struct con `Default()` (que **no** consulta el
+env), decodifica el documento sobre ese struct y recién ahí aplica el entorno
+con `applyEnv()`. El decoder sólo escribe las claves presentes en el documento;
+las ausentes conservan el default. Por lo tanto, una clave del archivo le gana
+al default, y una variable del entorno le gana al archivo.
 
 Consecuencias medibles:
 
 - `ARGOS_QDRANT_URL=http://qdrant:6334` + `qdrant.url: 127.0.0.1:6334` en el archivo → gana
-  **el archivo** (`127.0.0.1:6334`).
+  **el env** (`qdrant:6334`).
 - `ARGOS_HOME=/mnt/datos/argos` + `paths.home: /srv/argos` en el archivo → `cfg.Paths.Home` es
-  `/srv/argos`, aunque el archivo se haya leído desde `/mnt/datos/argos/config.yaml`.
+  `/mnt/datos/argos`, aunque el archivo se haya leído desde `/mnt/datos/argos/config.yaml`.
+
+Es la convención de cualquier despliegue: el entorno sobrescribe lo persistido
+sin editar el disco. Es lo que `compose.yaml` espera (`ARGOS_HOME` y
+`ARGOS_VAULT` están puestos esperando que ganen).
 
 **Una excepción: `paths.compose`.** Su default es un valor *detectado* (el checkout que exista), no
 una constante. Un compose vacío en el archivo lo congelaría en "no hay checkout" para siempre,
 porque el archivo gana sobre el default. Por eso el compose vacío **no se escribe** en el archivo
 y, si aparece, se interpreta como "no está puesto": manda el default detectado.
 
-Lo único donde el env gana al archivo es **qué archivo se lee**: `ARGOS_CONFIG` sobre
-`Home()/config.yaml`.
+Lo único donde el env gana al archivo sin ser un override es **qué archivo se lee**:
+`ARGOS_CONFIG` sobre `Home()/config.yaml`, y `ARGOS_HOME` sobre `$HOME/Services/argos` para
+decidir dónde vive el archivo por defecto.
 
 ### El árbol de resolución de rutas
 
@@ -91,14 +98,21 @@ no valide — la expansión es de `Load()` y de los helpers de path.
 
 | Variable | Efecto | Default |
 |---|---|---|
-| `ARGOS_HOME` | Raíz de estado: `config.yaml`, `models/`, `data/`, `dbs/`, `runtime/`. Un valor **relativo** se rechaza: `FilePath()` falla y `Home()` devuelve `""`. | `~/Services/argos` |
-| `ARGOS_CONFIG` | Ruta **completa** del `config.yaml`. Gana sobre `ARGOS_HOME`. | `Home()/config.yaml` |
-| `ARGOS_COMPOSE_DIR` | Checkout donde `argosctl init` escribe el `.env` del stack. | el checkout con `compose.yaml` que exista bajo `~/Documents/Github` |
-| `ARGOS_VAULT` | Corpus por defecto (lo que se indexa). | `~/Documents/Knowledge` |
-| `ARGOS_QDRANT_URL` | Endpoint gRPC de Qdrant (`host:port`). Se le quita el esquema `http://`/`https://`. | `127.0.0.1:6334` |
-| `ARGOS_SERVICE_URL` | URL de `argosd` para el fast path del CLI. | `http://127.0.0.1:7712` |
-| `ARGOS_LAYOUT_URL` | URL de docling-serve (OCR y PDFs complejos). | `http://127.0.0.1:5001` |
-| `ARGOS_LAYOUT` | Modo de layout: `auto`, `always` o `never`. | `auto` |
+| `ARGOS_HOME` | Raíz de estado: `config.yaml`, `models/`, `data/`, `dbs/`, `runtime/`. Un valor **relativo** se rechaza: `FilePath()` falla y `Home()` devuelve `""`. **Pisa** `paths.home` del archivo. | `~/Services/argos` |
+| `ARGOS_CONFIG` | Ruta **completa** del `config.yaml`. Gana sobre `ARGOS_HOME`. Elige el archivo, no pisa ninguna clave. | `Home()/config.yaml` |
+| `ARGOS_COMPOSE_DIR` | Checkout donde `argosctl init` escribe el `.env` del stack. **Pisa** `paths.compose` del archivo. | el checkout con `compose.yaml` que exista bajo `~/Documents/Github` |
+| `ARGOS_VAULT` | Corpus por defecto (lo que se indexa). **Pisa** `paths.vault` del archivo. | `~/Documents/Knowledge` |
+| `ARGOS_QDRANT_URL` | Endpoint gRPC de Qdrant (`host:port`). Se le quita el esquema `http://`/`https://`. **Pisa** `qdrant.url` del archivo. | `127.0.0.1:6334` |
+| `ARGOS_SERVICE_URL` | URL de `argosd` para el fast path del CLI. **Pisa** `service.url` del archivo. | `http://127.0.0.1:7712` |
+| `ARGOS_LAYOUT_URL` | URL de docling-serve (OCR y PDFs complejos). **Pisa** `layout.url` del archivo. | `http://127.0.0.1:5001` |
+| `ARGOS_LAYOUT` | Modo de layout: `auto`, `always` o `never`. **Pisa** `layout.mode` del archivo. | `auto` |
+
+Las siete variables de la tabla (todas menos `ARGOS_CONFIG`) son **overrides de
+despliegue**: ganan sobre lo que dice el archivo. Una variable en blanco no
+está puesta: no pisa nada.
+
+`ARGOS_CONFIG` es la excepción: **elige el archivo**, no pisa ninguna clave. Se
+resuelve antes de leer, y por eso `Load()` no la aplica sobre el struct.
 
 Variables que **no** lee este módulo (pero se usan en el stack): `ARGOS_ORT_LIB` (runtime ONNX — la
 lee `internal/embed`), `ARGOS_MODEL_DIR` / `ARGOS_TEST_MODEL_DIR` (catálogo de modelos),
@@ -292,8 +306,8 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 ### Leer la configuración
 
 - **Entrada:** la ruta del archivo.
-- **Salida:** un `Config` con los defaults ya puestos, el archivo aplicado encima y las rutas con
-  `~` expandidas.
+- **Salida:** un `Config` con los defaults ya puestos, el archivo aplicado encima, el entorno
+  aplicado al final y las rutas con `~` expandidas.
 - **Errores:** `read config: …` si el archivo existe pero no se puede leer; `parse config <ruta>: …`
   si el YAML no parsea o tiene claves desconocidas; `the config file must contain a single document`
   si hay dos documentos; el error de `Validate()` si los valores no son usables.
@@ -301,8 +315,16 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 ### Cargar los defaults
 
 - **Entrada:** nada.
-- **Salida:** un `Config` con los valores de fábrica, los que vienen del env incluidos.
-- **Errores:** ninguno. Es una función pura salvo por la lectura del env.
+- **Salida:** un `Config` con los valores de fábrica del binario. **No lee el entorno**: el env lo
+  aplica `Load()`, después del archivo.
+- **Errores:** ninguno. Es una función pura.
+
+### Leer el archivo como está guardado
+
+- **Entrada:** la ruta del archivo.
+- **Salida:** un `Config` con los defaults y el archivo, **sin** el entorno. Es lo que `config set`
+  escribe: una variable no queda congelada en el archivo.
+- **Errores:** los mismos que `Load`.
 
 ### Guardar la configuración
 
@@ -338,17 +360,20 @@ Ver también: `bugs.md` — los defectos verificados de este módulo y su estado
 func Default() Config
 func FilePath() (string, error)
 func Load(path string) (Config, error)
+func LoadStored(path string) (Config, error)
 func (c Config) Save(path string) error
 func (c Config) Validate() error
 func Home() string
+func EnvOverrideFor(key string) string
 ```
 
 Tipos: `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`,
 `Index`, `Search`, `Resources`, `Devices`.
 
 - **Qué recibe y qué devuelve:** `Load` devuelve el `Config` listo para usar — ya validado, ya con
-  los `~` expandidos. `Save` escribe el `Config` en la ruta que le pasen, no en la ruta por
-  defecto.
+  los `~` expandidos y con el entorno aplicado. `LoadStored` devuelve lo mismo **sin** el entorno:
+  es la vista de lo que está en el disco. `Save` escribe el `Config` en la ruta que le pasen, no en
+  la ruta por defecto.
 - **Qué errores puede devolver y cuándo:** `Load` falla si el archivo está roto o si los valores
   no validan; un archivo **inexistente** no es un error: devuelve los defaults, igualmente
   validados.
@@ -360,7 +385,7 @@ Quién lo consume:
 
 | Consumidor | Qué pide |
 |---|---|
-| `cmd/argosctl` | `FilePath`, `Load`, `Save`, `Default`, `Home`, y los campos para cada subcomando |
+| `cmd/argosctl` | `FilePath`, `Load`, `LoadStored`, `Save`, `Default`, `Home`, `EnvOverrideFor`, y los campos para cada subcomando |
 | `cmd/argosd` | `FilePath`, `Load` y los defaults de modelo y recursos |
 | `internal/service` | `Load` y `Config` completo: rutas, dims, modelo por defecto, recursos |
 | `internal/registry` | `FilePath`, `Load` y `Home` para resolver la raíz del catálogo del usuario |
@@ -378,6 +403,8 @@ Quién lo consume:
 - **Archivo vacío**: no es un error — quedan los defaults.
 - **Dos documentos YAML**: error. El segundo no se ignora en silencio.
 - **Rutas con `~`**: se expanden antes de validar.
+- **Entorno**: se aplica al final, sobre el struct ya decodificado. Una variable en blanco no está
+  puesta y no pisa nada.
 
 ### Semántica de `Save`
 
@@ -391,21 +418,22 @@ Una fila por archivo `.go` de producción, con las líneas medidas.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `config.go` | 471 | Define el modelo del config, arma los defaults, carga y guarda el archivo, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `Save`, `Validate`, `Home`, `DefaultUpsertBatch` | — |
+| `config.go` | 608 | Define el modelo del config, arma los defaults, carga y guarda el archivo, aplica el entorno, valida los valores y resuelve el home, el vault y el checkout del compose | `Config`, `Paths`, `Defaults`, `Filters`, `Chunking`, `Qdrant`, `Service`, `Layout`, `Index`, `Search`, `Resources`, `Devices`, `Default`, `FilePath`, `Load`, `LoadStored`, `Save`, `Validate`, `Home`, `EnvOverrideFor`, `DefaultUpsertBatch` | — |
 
 ### Bloques de `config.go`
 
 | Bloque | Qué resuelve |
 |---|---|
 | `Config` y sus secciones | El modelo: qué clave existe, de qué tipo y con qué default. |
-| `Default` | Los valores de fábrica, con los que vienen del env ya incorporados. |
+| `Default` | Los valores de fábrica del binario. **No lee el entorno.** |
+| `envOverrides` / `applyEnv` / `EnvOverrideFor` | La tabla env → campo y su aplicación, después del archivo. |
 | `FilePath` / `Home` / `defaultHome` | Dónde vive el config y dónde la raíz de estado. |
-| `Load` | Defaults + archivo + expansión de `~` + validación, en ese orden. |
+| `Load` / `LoadStored` / `loadFile` | Defaults + archivo + expansión de `~` + validación; el entorno se aplica al final, y `LoadStored` no lo aplica. |
 | `decodeStrict` | La decodificación estricta: claves desconocidas y segundo documento son errores. |
 | `Save` | La escritura atómica: temporal en el mismo directorio y rename. |
 | `Validate` | Las reglas de cada campo, con el nombre del campo en el mensaje. |
-| `expandTilde` / `envOr` | Los dos normalizadores: el `~` inicial y el esquema de la URL de Qdrant. |
-| `defaultVault` / `defaultCompose` / `isComposeCheckout` | Los defaults **detectados**: el corpus y el checkout. |
+| `expandTilde` / `envOr` / `envText` / `envPath` | Los normalizadores: el `~` inicial, el esquema de la URL de Qdrant y la lectura de overrides. |
+| `homeDefault` / `vaultDefault` / `composeDefault` / `isComposeCheckout` | Los defaults **detectados**: el home, el corpus y el checkout. |
 
 ### Archivos de prueba
 
@@ -414,19 +442,24 @@ No son filas de código de producción, pero son parte del paquete:
 | Archivo | Líneas | Qué prueba |
 |---|---|---|
 | `catalog_bounds_test.go` | 80 | Que el techo de `index.dims` coincida con el catálogo real |
-| `config_paths_test.go` | 794 | La resolución de rutas, la precedencia env/archivo y los bordes de la validación |
+| `config_paths_test.go` | 930 | La resolución de rutas, la precedencia env/archivo y los bordes de la validación |
 | `config_test.go` | 126 | La carga, el guardado atómico, el decode estricto y el lote del upsert (`index.upsert_batch`) |
 
 ## Decisiones
 
-### La precedencia es archivo > env > default
+### La precedencia es env > archivo > default
 
-- **Por qué:** es lo que sale de aplicar el decoder sobre el struct que ya traía los defaults. La
-  alternativa —que el env gane— exigiría leer el archivo primero y aplicar el env después, con un
-  segundo pase sobre el struct.
-- **Alternativa descartada:** un segundo pase que reaplique el env encima del archivo. Rompe la
-  expectativa de "lo que escribí en el archivo es lo que vale".
-- **Costo:** contradice la convención del resto del stack y está documentado como BUG-5.
+- **Por qué:** es la convención de despliegue: el entorno sobrescribe lo persistido sin editar el
+  disco. `compose.yaml` ya ponía `ARGOS_HOME` y `ARGOS_VAULT` esperando que ganen; no ganaban.
+  Con `applyEnv()` después del unmarshal, la variable manda y el archivo sigue ganándole al default.
+- **Alternativa descartada:** el orden anterior (archivo > env > default). Es lo que estaba
+  documentado como BUG-5: una variable exportada no tenía efecto si el `config.yaml` montado la
+  mencionaba.
+- **Costo:** `config set` sobre una clave que una variable pisa escribe el archivo sin efecto. Por
+  eso el comando avisa a stderr y existe `LoadStored`, que escribe el archivo sin congelar el
+  entorno.
+- **Excepción:** `ARGOS_CONFIG` elige el archivo y `ARGOS_HOME` decide dónde vive por defecto: eso
+  ocurre **antes** de leer, no es un override de campo.
 
 ### La colección por defecto está vacía
 

@@ -38,7 +38,7 @@ imports. Ahí viven las dos comprobaciones contra el catálogo real.
 | `TestSaveIsAtomic` | Después de `Save`, el directorio contiene **sólo** `config.yaml`: no queda el temporal `.config-*.yaml`. | Verifica el `defer os.Remove(tmp.Name())`. |
 
 **Qué no cubrían:** casi toda la resolución de rutas (`Home`, `FilePath`, `defaultHome`,
-`defaultVault`, `defaultCompose`), los overrides por env, la precedencia, los errores de
+`vaultDefault`, `composeDefault`), los overrides por env, la precedencia, los errores de
 `Load` (YAML inválido, error de lectura, error de validación), los overrides por env, y 15 de
 las 20 ramas de `Validate()`.
 
@@ -72,8 +72,8 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 | `TestFilePathRejectsARelativeArgosHome` | **BUG-10**: un `ARGOS_HOME` relativo ⇒ `FilePath()` falla. Antes devolvía una ruta relativa al cwd. |
 | `TestHomeIsEmptyWithARelativeArgosHome` | **BUG-10**: `Home()` devuelve `""` con un `ARGOS_HOME` relativo (una raíz relativa no es una raíz). |
 | `TestDefaultComposePointsAtAnExistingCheckout` | **BUG-3**: el default es el checkout que **existe y tiene `compose.yaml`**; si no hay ninguno, es `""`. El test que pineaba el literal roto se invirtió. |
-| `TestDefaultComposeEnvOverride` | `ARGOS_COMPOSE_DIR` pisa al default. |
-| `TestDefaultVaultEnvOverride` | `ARGOS_VAULT` pisa al default. |
+| `TestComposeDefaultIgnoresTheEnvironment` | **Invertido**: `ARGOS_COMPOSE_DIR` **no** pisa al default: los defaults son los del binario y el env lo aplica `Load()`. |
+| `TestVaultDefaultIgnoresTheEnvironment` | **Invertido**: `ARGOS_VAULT` **no** pisa al default, por la misma razón. |
 | `TestDefaultVaultFallsBackToUserHome` | Sin `ARGOS_VAULT`: `~/Documents/Knowledge`. |
 | `TestDefaultVaultAndComposeAreEmptyWithoutUserHome` | Sin `$HOME`: ambos helpers devuelven `""` en vez de una ruta rota. |
 | `TestLoadExpandsTildeInThePathFields` | **BUG-9**: `~/Knowledge` en el archivo se expande al home del usuario en los tres paths. |
@@ -85,8 +85,8 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 
 | Test | Qué prueba |
 |---|---|
-| `TestDefaultReadsEnvironmentOverrides` | `ARGOS_QDRANT_URL`, `ARGOS_SERVICE_URL`, `ARGOS_LAYOUT_URL` y `ARGOS_LAYOUT` alimentan `Default()`. Verifica también que a `ARGOS_QDRANT_URL` **se le quita el esquema** (`http://qdrant:6334` → `qdrant:6334`) y que `ARGOS_SERVICE_URL` **conserva** el esquema. |
-| `TestDefaultFallsBackWhenEnvIsBlank` | Una variable con sólo espacios (`"   "`) cuenta como vacía: cae al default. Cubre `firstNonEmpty` con `TrimSpace`. |
+| `TestDefaultIgnoresTheEnvironment` | **Invertido**: `Default()` **no** lee el entorno. `ARGOS_QDRANT_URL`, `ARGOS_SERVICE_URL`, `ARGOS_LAYOUT_URL` y `ARGOS_LAYOUT` no lo tocan: son los valores del binario. |
+| `TestLoadIgnoresABlankEnvironment` | **Invertido**: una variable con sólo espacios (`"   "`) no está puesta: no pisa el archivo, que gana. Cubre el `TrimSpace` del override. |
 | `TestEnvOrStripsSchemesAndSpaces` | `envOr` quita `http://`, quita `https://` y recorta espacios. |
 | `TestFirstNonEmpty` | `firstNonEmpty` salta los vacíos y devuelve `""` si todos lo están. |
 
@@ -94,8 +94,11 @@ cualquier máquina: no heredan ni una variable del entorno del que los lanza.
 
 | Test | Qué prueba |
 |---|---|
-| `TestLoadFileOverridesEnvironment` | **Pinea BUG-5**: el archivo pisa al env (`qdrant.url` del YAML gana sobre `ARGOS_QDRANT_URL`). |
+| `TestLoadEnvironmentOverridesFile` | **BUG-5, invertido**: el env pisa al archivo (`qdrant.url` del YAML pierde contra `ARGOS_QDRANT_URL`). |
+| `TestLoadEnvironmentOverridesEachKey` | **BUG-5**: el env pisa al archivo en las siete claves con override (`qdrant.url`, `service.url`, `layout.url`, `layout.mode`, `paths.home`, `paths.vault`, `paths.compose`). |
+| `TestArgosConfigStillChoosesTheFile` | `ARGOS_CONFIG` sigue eligiendo **qué archivo** se lee: no es un override de clave, se resuelve antes de leer. |
 | `TestLoadKeepsEnvironmentWhenFileOmitsTheKey` | El otro lado de la precedencia: si el archivo **no** menciona la clave, gana el env. Y `search.hybrid: false` sí se aplica. |
+| `TestLoadStoredIgnoresTheEnvironment` | `LoadStored` lee el archivo **sin** el entorno: es la vista que `config set` escribe, para no congelar el valor del despliegue en el archivo. |
 | `TestLoadMergesPartialSections` | Un YAML con sólo `paths.home` deja el resto de las secciones con sus defaults (merge, no reemplazo). |
 | `TestLoadRejectsInvalidYaml` | YAML roto ⇒ error con el prefijo `parse config`. |
 | `TestLoadRejectsSemanticallyInvalidConfig` | YAML válido pero con `resources.mode: turbo` ⇒ error de `Validate()`. |
