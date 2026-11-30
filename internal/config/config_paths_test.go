@@ -152,40 +152,51 @@ func TestDefaultComposePointsAtAnExistingCheckout(t *testing.T) {
 	clearConfigEnv(t)
 	fake := t.TempDir()
 	t.Setenv("HOME", fake)
-	if got := defaultCompose(); got != "" {
-		t.Fatalf("defaultCompose() = %q, want empty when no checkout exists", got)
+	if got := composeDefault(); got != "" {
+		t.Fatalf("composeDefault() = %q, want empty when no checkout exists", got)
 	}
 
 	checkout := filepath.Join(fake, "Documents", "Github", "Argos", "argos")
 	if err := os.MkdirAll(checkout, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := defaultCompose(); got != "" {
-		t.Fatalf("defaultCompose() = %q, want empty when the checkout has no compose.yaml", got)
+	if got := composeDefault(); got != "" {
+		t.Fatalf("composeDefault() = %q, want empty when the checkout has no compose.yaml", got)
 	}
 	if err := os.WriteFile(filepath.Join(checkout, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := defaultCompose(); got != checkout {
-		t.Fatalf("defaultCompose() = %q, want %q", got, checkout)
+	if got := composeDefault(); got != checkout {
+		t.Fatalf("composeDefault() = %q, want %q", got, checkout)
 	}
 }
 
-func TestDefaultComposeEnvOverride(t *testing.T) {
+// TestComposeDefaultIgnoresTheEnvironment es el test invertido del que
+// decía que defaultCompose() leía ARGOS_COMPOSE_DIR: los defaults son los
+// del binario. El env lo aplica Load(), después del archivo.
+func TestComposeDefaultIgnoresTheEnvironment(t *testing.T) {
 	clearConfigEnv(t)
 	dir := t.TempDir()
 	t.Setenv("ARGOS_COMPOSE_DIR", dir)
-	if got := defaultCompose(); got != dir {
-		t.Fatalf("defaultCompose() = %q, want %q", got, dir)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	if got := composeDefault(); got != "" {
+		t.Fatalf("composeDefault() = %q, want empty when no checkout exists", got)
 	}
 }
 
-func TestDefaultVaultEnvOverride(t *testing.T) {
+// TestVaultDefaultIgnoresTheEnvironment es el test invertido del que decía
+// que defaultVault() leía ARGOS_VAULT: los defaults son los del binario. El
+// env lo aplica Load(), después del archivo.
+func TestVaultDefaultIgnoresTheEnvironment(t *testing.T) {
 	clearConfigEnv(t)
 	dir := t.TempDir()
 	t.Setenv("ARGOS_VAULT", dir)
-	if got := defaultVault(); got != dir {
-		t.Fatalf("defaultVault() = %q, want %q", got, dir)
+	fake := t.TempDir()
+	t.Setenv("HOME", fake)
+	want := filepath.Join(fake, "Documents", "Knowledge")
+	if got := vaultDefault(); got != want {
+		t.Fatalf("vaultDefault() = %q, want %q", got, want)
 	}
 }
 
@@ -194,8 +205,8 @@ func TestDefaultVaultFallsBackToUserHome(t *testing.T) {
 	fake := t.TempDir()
 	t.Setenv("HOME", fake)
 	want := filepath.Join(fake, "Documents", "Knowledge")
-	if got := defaultVault(); got != want {
-		t.Fatalf("defaultVault() = %q, want %q", got, want)
+	if got := vaultDefault(); got != want {
+		t.Fatalf("vaultDefault() = %q, want %q", got, want)
 	}
 }
 
@@ -204,11 +215,11 @@ func TestDefaultVaultAndComposeAreEmptyWithoutUserHome(t *testing.T) {
 	// return the empty string instead of a broken path.
 	clearConfigEnv(t)
 	t.Setenv("HOME", "")
-	if got := defaultVault(); got != "" {
-		t.Fatalf("defaultVault() = %q, want empty", got)
+	if got := vaultDefault(); got != "" {
+		t.Fatalf("vaultDefault() = %q, want empty", got)
 	}
-	if got := defaultCompose(); got != "" {
-		t.Fatalf("defaultCompose() = %q, want empty", got)
+	if got := composeDefault(); got != "" {
+		t.Fatalf("composeDefault() = %q, want empty", got)
 	}
 }
 
@@ -278,7 +289,10 @@ func TestDefaultHomeExpandsATilde(t *testing.T) {
 
 // --- defaults -------------------------------------------------------------
 
-func TestDefaultReadsEnvironmentOverrides(t *testing.T) {
+// TestDefaultIgnoresTheEnvironment es el test invertido del que decía que
+// Default() leía el entorno: los defaults son los del binario y nada más.
+// El entorno lo aplica Load(), después del archivo.
+func TestDefaultIgnoresTheEnvironment(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("ARGOS_QDRANT_URL", "http://qdrant:6334")
 	t.Setenv("ARGOS_SERVICE_URL", "http://argosd:7712")
@@ -286,30 +300,36 @@ func TestDefaultReadsEnvironmentOverrides(t *testing.T) {
 	t.Setenv("ARGOS_LAYOUT", "never")
 
 	cfg := Default()
-	if cfg.Qdrant.URL != "qdrant:6334" {
-		t.Fatalf("qdrant.url = %q, want the scheme stripped", cfg.Qdrant.URL)
+	if cfg.Qdrant.URL != "127.0.0.1:6334" {
+		t.Fatalf("qdrant.url = %q, want the default of the binary", cfg.Qdrant.URL)
 	}
-	if cfg.Service.URL != "http://argosd:7712" {
-		t.Fatalf("service.url = %q", cfg.Service.URL)
+	if cfg.Service.URL != "http://127.0.0.1:7712" {
+		t.Fatalf("service.url = %q, want the default of the binary", cfg.Service.URL)
 	}
-	if cfg.Layout.URL != "http://docling:5001" {
-		t.Fatalf("layout.url = %q", cfg.Layout.URL)
+	if cfg.Layout.URL != "http://127.0.0.1:5001" {
+		t.Fatalf("layout.url = %q, want the default of the binary", cfg.Layout.URL)
 	}
-	if cfg.Layout.Mode != "never" {
-		t.Fatalf("layout.mode = %q", cfg.Layout.Mode)
+	if cfg.Layout.Mode != "auto" {
+		t.Fatalf("layout.mode = %q, want the default of the binary", cfg.Layout.Mode)
 	}
 }
 
-func TestDefaultFallsBackWhenEnvIsBlank(t *testing.T) {
+// TestLoadIgnoresABlankEnvironment es el test invertido del que decía que
+// Default() caía al default con una variable en blanco: una variable en
+// blanco no está puesta, así que no pisa el archivo.
+func TestLoadIgnoresABlankEnvironment(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("ARGOS_QDRANT_URL", "   ")
 	t.Setenv("ARGOS_SERVICE_URL", "")
 	t.Setenv("ARGOS_LAYOUT_URL", " ")
 	t.Setenv("ARGOS_LAYOUT", "")
 
-	cfg := Default()
-	if cfg.Qdrant.URL != "127.0.0.1:6334" {
-		t.Fatalf("qdrant.url = %q, want the default", cfg.Qdrant.URL)
+	cfg, err := loadConfig(t, "qdrant:\n  url: 10.0.0.1:6334\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Qdrant.URL != "10.0.0.1:6334" {
+		t.Fatalf("qdrant.url = %q, want the file value", cfg.Qdrant.URL)
 	}
 	if cfg.Service.URL != "http://127.0.0.1:7712" {
 		t.Fatalf("service.url = %q, want the default", cfg.Service.URL)
@@ -348,10 +368,10 @@ func TestFirstNonEmpty(t *testing.T) {
 
 // --- load -----------------------------------------------------------------
 
-func TestLoadFileOverridesEnvironment(t *testing.T) {
-	// BUG-5: the file wins over the environment, because Load seeds the
-	// struct with Default() (which reads the env) and then unmarshals the
-	// document over it.
+func TestLoadEnvironmentOverridesFile(t *testing.T) {
+	// BUG-5 invertido: el entorno gana sobre el archivo. Load unmarshals
+	// the document over the defaults and applies the environment after, so
+	// a variable can override a file without editing the disk.
 	clearConfigEnv(t)
 	t.Setenv("ARGOS_QDRANT_URL", "qdrant:6334")
 	t.Setenv("ARGOS_HOME", t.TempDir())
@@ -360,8 +380,113 @@ func TestLoadFileOverridesEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.Qdrant.URL != "127.0.0.1:6334" {
-		t.Fatalf("qdrant.url = %q, want the file value", cfg.Qdrant.URL)
+	if cfg.Qdrant.URL != "qdrant:6334" {
+		t.Fatalf("qdrant.url = %q, want the environment value", cfg.Qdrant.URL)
+	}
+}
+
+// TestLoadEnvironmentOverridesEachKey is the table of the seven keys with an
+// environment variable: the environment wins over the file, one key at a
+// time.
+func TestLoadEnvironmentOverridesEachKey(t *testing.T) {
+	cases := []struct {
+		name  string
+		env   string
+		value string
+		file  string
+		want  func(Config) string
+	}{
+		{
+			name:  "qdrant.url",
+			env:   "ARGOS_QDRANT_URL",
+			value: "http://qdrant:6334",
+			file:  "qdrant:\n  url: 127.0.0.1:6334\n",
+			want:  func(c Config) string { return c.Qdrant.URL },
+		},
+		{
+			name:  "service.url",
+			env:   "ARGOS_SERVICE_URL",
+			value: "http://argosd:7712",
+			file:  "service:\n  url: http://127.0.0.1:7712\n",
+			want:  func(c Config) string { return c.Service.URL },
+		},
+		{
+			name:  "layout.url",
+			env:   "ARGOS_LAYOUT_URL",
+			value: "http://docling:5001",
+			file:  "layout:\n  url: http://127.0.0.1:5001\n",
+			want:  func(c Config) string { return c.Layout.URL },
+		},
+		{
+			name:  "layout.mode",
+			env:   "ARGOS_LAYOUT",
+			value: "never",
+			file:  "layout:\n  mode: always\n",
+			want:  func(c Config) string { return c.Layout.Mode },
+		},
+		{
+			name:  "paths.home",
+			env:   "ARGOS_HOME",
+			value: "/mnt/datos/argos",
+			file:  "paths:\n  home: /srv/argos\n",
+			want:  func(c Config) string { return c.Paths.Home },
+		},
+		{
+			name:  "paths.vault",
+			env:   "ARGOS_VAULT",
+			value: "/mnt/datos/Knowledge",
+			file:  "paths:\n  vault: /srv/Knowledge\n",
+			want:  func(c Config) string { return c.Paths.Vault },
+		},
+		{
+			name:  "paths.compose",
+			env:   "ARGOS_COMPOSE_DIR",
+			value: "/mnt/datos/compose",
+			file:  "paths:\n  compose: /srv/compose\n",
+			want:  func(c Config) string { return c.Paths.Compose },
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			t.Setenv(c.env, c.value)
+
+			cfg, err := loadConfig(t, c.file)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if got := c.want(cfg); got != c.value && got != strings.TrimPrefix(strings.TrimPrefix(c.value, "http://"), "https://") {
+				t.Fatalf("%s = %q, want the environment value %q", c.name, got, c.value)
+			}
+		})
+	}
+}
+
+// TestArgosConfigStillChoosesTheFile pins the exception: ARGOS_CONFIG picks
+// the file that is read, before anything else.
+func TestArgosConfigStillChoosesTheFile(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "otro.yaml")
+	if err := os.WriteFile(path, []byte("qdrant:\n  url: 10.0.0.1:6334\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARGOS_CONFIG", path)
+	t.Setenv("ARGOS_HOME", filepath.Join(dir, "home"))
+
+	got, err := FilePath()
+	if err != nil {
+		t.Fatalf("FilePath: %v", err)
+	}
+	if got != path {
+		t.Fatalf("FilePath() = %q, want %q", got, path)
+	}
+	cfg, err := Load(got)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Qdrant.URL != "10.0.0.1:6334" {
+		t.Fatalf("qdrant.url = %q, want the value of the ARGOS_CONFIG file", cfg.Qdrant.URL)
 	}
 }
 
@@ -391,7 +516,7 @@ func TestLoadMergesPartialSections(t *testing.T) {
 	if cfg.Paths.Home != "/srv/argos" {
 		t.Fatalf("paths.home = %q", cfg.Paths.Home)
 	}
-	if cfg.Paths.Vault != defaultVault() {
+	if cfg.Paths.Vault != vaultDefault() {
 		t.Fatalf("paths.vault = %q, want the default", cfg.Paths.Vault)
 	}
 }
