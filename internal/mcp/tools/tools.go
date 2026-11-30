@@ -41,6 +41,9 @@ func Register(s *mcp.Server, d Deps) {
 		// fallback pays a model load on every call, so it is reserved for
 		// the one case where there is no answer to forward: the daemon
 		// not responding at all.
+		if in.K > searchKMax {
+			return d.fail(fmt.Errorf("k máximo %d (pediste %d)", searchKMax, in.K)), nil, nil
+		}
 		if d.Daemon != nil {
 			raw, err := d.Daemon.Search(ctx, map[string]any{
 				"query": in.Query, "db": in.DB, "k": in.K,
@@ -51,7 +54,8 @@ func Register(s *mcp.Server, d Deps) {
 			})
 			if err == nil {
 				d.inc(runtime.Labels{"source": "daemon"})
-				return text(string(raw)), nil, nil
+				out := buildSearchOutput(string(raw), in.K)
+				return text(string(raw)), out, nil
 			}
 			var statusErr *daemon.StatusError
 			if errors.As(err, &statusErr) {
@@ -96,7 +100,11 @@ func Register(s *mcp.Server, d Deps) {
 			args = append(args, "--path-prefix", in.PathPrefix)
 		}
 		d.inc(runtime.Labels{"source": "cli"})
-		return d.run(ctx, args...)
+		res, _, err := d.run(ctx, args...)
+		if err != nil || res.IsError {
+			return res, nil, err
+		}
+		return res, buildSearchOutput(textOf(res), in.K), nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -117,14 +125,30 @@ func Register(s *mcp.Server, d Deps) {
 		Name:        "db_list",
 		Description: "Lista las bases de Argos con su modelo, dimensión y carpeta de origen.",
 		Annotations: ann("Listar bases", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-		return d.run(ctx, "db", "list")
+		res, _, err := d.run(ctx, "db", "list")
+		if err != nil || res.IsError {
+			return res, nil, err
+		}
+		dbs, perr := parseDBList(textOf(res))
+		if perr != nil {
+			return res, DBOutput{Action: "list", Warning: perr.Error()}, nil
+		}
+		return res, DBOutput{Action: "list", DBs: dbs}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "db_info",
 		Description: "Muestra el detalle de una base: origen, colección, modelo, archivos y chunks.",
 		Annotations: ann("Detalle de una base", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in DBNameInput) (*mcp.CallToolResult, any, error) {
-		return d.run(ctx, "db", "info", in.Name)
+		res, _, err := d.run(ctx, "db", "info", in.Name)
+		if err != nil || res.IsError {
+			return res, nil, err
+		}
+		meta, perr := parseDBInfo(textOf(res))
+		if perr != nil {
+			return res, DBOutput{Action: "info", Warning: perr.Error()}, nil
+		}
+		return res, DBOutput{Action: "info", DB: &meta}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -238,7 +262,7 @@ func Register(s *mcp.Server, d Deps) {
 			return d.fail(fmt.Errorf("job %s no existe", in.ID)), nil, nil
 		}
 		out, _ := json.MarshalIndent(job, "", "  ")
-		return text(string(out)), nil, nil
+		return text(string(out)), jobOutput(job), nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
