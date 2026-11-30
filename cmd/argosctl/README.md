@@ -249,7 +249,7 @@ inexistente, modelo no instalado, store caído).
 | `cmd_search.go` | 300 | La familia `search`: el camino por `argosd` y el motor local | El subcomando `search`; nada importable (`package main`) | `internal/config`, `internal/service`, `internal/wiring` |
 | `cmd_doctor.go` | 50 | El subcomando `doctor`: parsea los flags, pide el informe a `internal/doctor` y lo imprime con el símbolo de cada estado | El subcomando `doctor`; nada importable (`package main`) | `internal/doctor` |
 | `cmd_doctor_mem.go` | 229 | El informe de memoria de `doctor --mem`: el RSS del proceso, la RAM del host, los contenedores de Argos y el delta por modelo | `cmdDoctorMem` (privado); nada importable (`package main`) | `internal/config` |
-| `cmd_misc.go` | 438 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
+| `cmd_misc.go` | 441 | Las familias sueltas: `init`, `paths`, `service`, `snapshot`, `completion` y `eval`, más el tipo `kvFlag` | Los subcomandos sueltos; nada importable (`package main`) | `internal/config`, `internal/db`, `internal/wiring` |
 ### Archivos de prueba
 
 No forman parte del mapa de producción (la regla 4 los excluye de la tabla
