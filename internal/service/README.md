@@ -104,7 +104,9 @@ en dos pasos:
 - `Resolve("")` → el default de la config: `cfg.Defaults.Embedding`, `cfg.Index.Collection` y
   `cfg.Index.Dims`; si `cfg.Index.Dims == 0` se usa `model.EffectiveDims()`. Si el modelo
   default **no está en el catálogo**, el error sale con `ErrInvalidRequest`: es un pedido
-  inválido (400), no una indisponibilidad (503).
+  inválido (400), no una indisponibilidad (503). Si la **colección está vacía** (el default:
+  no hay colección hasta que se crea una base), el error también es `ErrInvalidRequest`, con
+  el mensaje que dice qué configurar.
 - `Resolve(nombre)` → lee `internal/db`: la base registrada trae su `Collection`, `Model` y
   `Dims` ya resueltos en el momento del indexado. Si la base **no existe**, el error también
   sale con `ErrInvalidRequest`, no con un 500.
@@ -288,13 +290,15 @@ Detalles que no son evidentes en la lectura:
 - **Salida:** la lista de `Target` contra los que se busca. Con un solo target, la respuesta lleva
   su `db`, `collection` y `model`; con varios, `"all"`, `"all"` y `"mixed"`.
 - **Errores:** `ErrInvalidRequest` si la base no existe, si el modelo default no está en el
-  catálogo o si ningún target coincide con el selector; `no hay bases registradas` si el
+  catálogo, si la colección por defecto está vacía o si ningún target coincide con el selector; `no hay bases registradas` si el
   registro de bases está vacío; y el error de `internal/db` si la lista de bases no se puede leer.
 
 `Resolve(name)`:
 
 - `name == ""` → default de la config. `Target{Name:"default", Collection: cfg.Index.Collection,
-  ModelID: cfg.Defaults.Embedding, Dims: cfg.Index.Dims || model.EffectiveDims()}`.
+  ModelID: cfg.Defaults.Embedding, Dims: cfg.Index.Dims || model.EffectiveDims()}`. Si
+  `cfg.Index.Collection` está vacía, falla con `ErrInvalidRequest` (no hay nada que
+  resolver).
 - `name != ""` → busca la base en `internal/db`. Si no existe, el error sale con
   `ErrInvalidRequest` (400 en el API), no con un 500.
 
@@ -563,7 +567,7 @@ Una fila por archivo `.go` de producción (sin tests), en el orden en que se lee
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `engine.go` | 993 | El motor: mantiene los modelos pesados vivos, resuelve el selector de bases, arma la búsqueda híbrida, fusiona los resultados, reranquea, expone el estado y las métricas | `Embedder`, `Store`, `Reranker`, `Factories`, `SearchRequest`, `Hit`, `SearchResponse`, `Target`, `Engine`, `ModelStatus`, `Status`, `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrCollectionNotFound`, `CollectionNotFoundError`, `ErrInsufficientRAM`, `New`, `Resolve`, `Search`, `Status`, `Load`, `LoadModel`, `Unload`, `UnloadModel`, `Metrics`, `Ready`, `Close` | `internal/config`, `internal/db`, `internal/registry`, `internal/resources`, `internal/runtime`, `internal/sparse` |
+| `engine.go` | 999 | El motor: mantiene los modelos pesados vivos, resuelve el selector de bases, arma la búsqueda híbrida, fusiona los resultados, reranquea, expone el estado y las métricas | `Embedder`, `Store`, `Reranker`, `Factories`, `SearchRequest`, `Hit`, `SearchResponse`, `Target`, `Engine`, `ModelStatus`, `Status`, `ErrInvalidRequest`, `ErrModelUnavailable`, `ErrStoreUnavailable`, `ErrCollectionNotFound`, `CollectionNotFoundError`, `ErrInsufficientRAM`, `New`, `Resolve`, `Search`, `Status`, `Load`, `LoadModel`, `Unload`, `UnloadModel`, `Metrics`, `Ready`, `Close` | `internal/config`, `internal/db`, `internal/registry`, `internal/resources`, `internal/runtime`, `internal/sparse` |
 | `trim_linux.go` | 12 | Devuelve las arenas libres de glibc al kernel con `malloc_trim`, para que descargar un modelo baje el RSS | — (privado: `trimHeap`) | — (solo cgo) |
 | `trim_other.go` | 5 | El stub de `trimHeap` para los sistemas sin cgo o sin Linux: no hace nada | — (privado: `trimHeap`) | — (sin dependencias) |
 

@@ -421,6 +421,20 @@ No son filas de código de producción, pero son parte del paquete:
   expectativa de "lo que escribí en el archivo es lo que vale".
 - **Costo:** contradice la convención del resto del stack y está documentado como BUG-5.
 
+### La colección por defecto está vacía
+
+- **Por qué:** el default anterior (`argos_vault`) no correspondía a ninguna base: el sistema deriva
+  las colecciones como `argos_` más el nombre de la base, así que ese nombre apuntaba a una
+  colección que el sistema nunca producía. Una búsqueda sin `--db` pegaba ahi y el error de Qdrant
+  ("collection not found") llegaba al usuario como si el store estuviera vacío (y en el camino del
+  MCP como "RAM insuficiente"). El default vacío dice la verdad: no hay colección hasta que se crea
+  una base.
+- **Alternativa descartada:** dejar `argos_vault` y avisar por stderr. El aviso se pierde en el logs
+  y el error sigue siendo el equivocado.
+- **Costo:** una config con la colección vacía es legal pero incompleta: la búsqueda sin `--db` y el
+  indexado sin base fallan con un mensaje que dice qué configurar. `db create` la deja puesta, así
+  que el hueco dura lo que dura no crear una base.
+
 ### Las claves desconocidas son un error
 
 - **Por qué:** una errata (`chuncking:`) que se ignora en silencio deja al usuario creyendo que
