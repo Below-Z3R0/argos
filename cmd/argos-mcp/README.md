@@ -72,6 +72,22 @@ Cada tool publica el `tools/list` completo en cada request mientras el cliente
 está conectado: 13 tools es la mitad de contexto que 24. El perfil remoto son
 5.
 
+#### La medición (por HTTP, con el binario)
+
+`initialize` + `tools/list` contra el binario, en `127.0.0.1:7799`:
+
+| Superficie | Tools | Bytes del `tools/list` | Tokens (≈) |
+|---|---|---|---|
+| antes (24 tools, sin anotaciones) | 24 | 8.227 | 2.057 |
+| `-tools all` (hoy) | 13 | 7.738 | 1.934 |
+| `-tools search,status,jobs` | 5 | 3.168 | 792 |
+
+Los bytes bajan **489** contra la versión de antes, y las tools **11** menos.
+El schema pesa un poco más por tool porque cada una declara sus anotaciones
+(`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`):
+eso es lo que permite que el cliente sepa qué tool es de escritura sin
+preguntar. El perfil remoto es el que de verdad recorta: **-59%** de los bytes.
+
 ### 13 tools
 
 | Tool | Qué hace |
@@ -124,6 +140,8 @@ secreto-de-lectura:ro
 - **El rate limit:** un `index` o un `eval` por token a la vez; el segundo
   recibe **429**.
 - **Sin `--token-file`** el servidor no pide credenciales: escucha en loopback.
+- **Solo `/mcp` pide token.** `/healthz` y `/metrics` quedan abiertas: el
+  liveness del contenedor y el scrape no llevan credenciales.
 
 Cada request lleva un `X-Request-Id`: si el cliente no manda uno, el servidor
 lo genera, lo devuelve en el header y lo loguea. Las tools lo loguean con el
