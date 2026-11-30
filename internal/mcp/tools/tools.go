@@ -177,7 +177,7 @@ func addIndex(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "index",
 		Description: "Indexa una base. Sin dry_run arranca un job en segundo plano y devuelve job_id; con dry_run cuenta y sale.",
-		Annotations: ann("Indexar una base", false, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in IndexInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Indexar una base", false, false, false, false)}, func(ctx context.Context, req *mcp.CallToolRequest, in IndexInput) (*mcp.CallToolResult, any, error) {
 		if !in.DryRun {
 			if err := d.writable(); err != nil {
 				return d.fail(err), nil, nil
@@ -204,6 +204,9 @@ func addIndex(s *mcp.Server, d Deps) {
 		if err != nil {
 			return d.fail(err), nil, nil
 		}
+		if in.Wait {
+			return d.waitForJob(ctx, req, job.ID)
+		}
 		out, _ := json.MarshalIndent(job, "", "  ")
 		return text(string(out)), nil, nil
 	})
@@ -214,7 +217,7 @@ func addEval(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "eval",
 		Description: "Mide recall@k y MRR sobre un set de consultas. Corre como job; requiere argosd.",
-		Annotations: ann("Evaluar el recall", true, false, false, false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, any, error) {
+		Annotations: ann("Evaluar el recall", true, false, false, false)}, func(ctx context.Context, req *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, any, error) {
 		if err := d.writable(); err != nil {
 			return d.fail(err), nil, nil
 		}
@@ -237,6 +240,9 @@ func addEval(s *mcp.Server, d Deps) {
 		job, err := d.Jobs.Start(ctx, args...)
 		if err != nil {
 			return d.fail(err), nil, nil
+		}
+		if in.Wait {
+			return d.waitForJob(ctx, req, job.ID)
 		}
 		out, _ := json.MarshalIndent(job, "", "  ")
 		return text(string(out)), nil, nil
@@ -487,6 +493,7 @@ type EvalInput struct {
 	K      int    `json:"k,omitempty" jsonschema:"profundidad de corte (default 8)"`
 	Rerank string `json:"rerank,omitempty" jsonschema:"auto|on|off"`
 	Mode   string `json:"mode,omitempty" jsonschema:"dense|hybrid; vacío usa la config"`
+	Wait   bool   `json:"wait,omitempty" jsonschema:"espera a que termine y manda notificaciones de progreso"`
 }
 
 type IndexInput struct {
@@ -495,6 +502,7 @@ type IndexInput struct {
 	Full        bool   `json:"full,omitempty" jsonschema:"ignora el manifiesto y re-embebe todo"`
 	DryRun      bool   `json:"dry_run,omitempty" jsonschema:"solo cuenta, no escribe"`
 	CountChunks bool   `json:"count_chunks,omitempty" jsonschema:"en dry_run, parsea y cuenta chunks con el tokenizer"`
+	Wait        bool   `json:"wait,omitempty" jsonschema:"espera a que termine y manda notificaciones de progreso"`
 }
 
 type SnapshotInput struct {

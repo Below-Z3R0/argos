@@ -135,6 +135,24 @@ cuesta:
   `structuredContent`: nunca una estructura que la fuente no mandó. Lo mismo
   con la tabla de `db list` o el detalle de `db info`.
 
+### El progreso de los jobs
+
+`index` y `eval` aceptan `wait: true`: la llamada **se queda** hasta que el
+job termina, y en el meantime manda notificaciones de progreso.
+
+- **El token:** el cliente lo manda en el `_meta` de la llamada
+  (`progressToken`). Si no lo mandó, no hay notificación: no hay a qué
+  pegarla.
+- **La notificación:** `req.Session.NotifyProgress` cada 10 s, con el avance
+  y el mensaje del job.
+- **La cancelación:** el SDK cancela el contexto de la llamada cuando el
+  cliente manda `notifications/cancelled`. Ese contexto es el que mira la
+  espera, así que cancelar la llamada **cancela el job**: el job está
+  identificado, y eso es un `job_cancel`.
+
+Sin `wait`, el comportamiento es el de siempre: la tool devuelve el `job_id`
+y el cliente consulta `job_status`.
+
 ### El modo solo lectura
 
 `Deps.ReadOnly` bloquea, antes de tocar el disco, las tools que escriben: `db_create`,
@@ -240,6 +258,7 @@ Los flags que le importan a este paquete:
 |---|---|---|---|---|
 | `tools.go` | 638 | Registra las 13 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `EvalInput`, `IndexInput`, `SnapshotInput`, `JobInput`, `DBInput`, `ConfigInput`, `ModelsInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
 | `output.go` | 355 | Los tipos de salida estructurada, el presupuesto de la respuesta y los parsers del JSON del daemon y de la tabla del CLI | `SearchOutput`, `SearchHit`, `DBOutput`, `DBMeta`, `JobOutput` | `internal/mcp/jobs` |
+| `progress.go` | 66 | La espera del job con notificaciones de progreso y el mapeo de la cancelación a `job_cancel` | `waitForJob` | `internal/mcp/jobs` |
 | `surface.go` | 98 | Las familias de tools y el flag `-tools`: qué se publica y qué no | `Group`, `Groups`, `AllGroups`, `ParseGroups` | — |
 
 ### Bloques de `tools.go`

@@ -25,7 +25,7 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 96.6% de statements del paquete
-Tests:     50 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie)
+Tests:     54 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -66,6 +66,15 @@ Tests:     50 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de s
 | `TestParseGroupsAllIsEveryFamily` | `all` son todas las familias | `all` | 11 familias |
 | `TestTheCollapsedToolsCarryTheirAction` | las familias colapsadas son 4 tools | `db,config,models,snapshot` | 4 tools con nombre de familia |
 | `TestTheActionEnumIsInTheSchema` | el cliente ve las acciones en el schema | el catálogo | la descripción de `action` lista las acciones |
+
+## El progreso de los jobs (`progress_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestIndexWithWaitSendsProgressNotifications` | el cliente que pide progreso recibe notificaciones | `index` con `wait` y `progressToken` | una notificación con el mensaje del job |
+| `TestIndexWithWaitReturnsTheFinishedJob` | esperar devuelve el job terminado | `index` con `wait` | `structuredContent.done` en true |
+| `TestIndexWithoutWaitReturnsImmediately` | sin `wait` la llamada vuelve al instante | `index` | el `job_id` sin esperar |
+| `TestCancellingTheCallCancelsTheJob` | cancelar la llamada para el job | `index` con `wait` y el cliente se va | el job termina antes de su timeout |
 
 ## Casos
 
