@@ -123,6 +123,47 @@ el doble conteo se invirtió y se renombró (`TestAFailedCallCountsOneError`).
 
 ---
 
+## BUG-04 — La cancelación MCP llega al job, pero por el contexto de la llamada
+
+- **Severidad:** LOW (observabilidad de una verificación)
+- **Ubicación:** `internal/mcp/tools/progress.go` (`waitForJob`) y
+  `internal/mcp/tools/progress_test.go`
+- **Tipo:** lo que se pudo verificar y lo que no
+
+### Qué se verifica
+
+- **El progreso funciona:** con `progressToken` en el `_meta`, el cliente
+  recibe `notifications/progress` mientras el job corre.
+- **La cancelación para el job funciona:** el handler espera el job mirando el
+  contexto de la llamada. Cuando ese contexto se cancela, la espera llama a
+  `Jobs.Cancel` y el job muere antes de su timeout. El test
+  `TestCancellingTheCallCancelsTheJob` lo prueba cerrando la sesión del
+  cliente.
+
+### Lo que no se pudo observar
+
+El SDK manda `notifications/cancelled` cuando el cliente cancela el `ctx` de la
+llamada (`mcp/transport.go`), y el lado del servidor lo traduce a una
+cancelación del request (`internal/jsonrpc2`). En el transporte en memoria de
+los tests esa notificación **no llegó al handler**: el `ctx` de la llamada
+siguió vivo. Por eso el test usa el cierre de la sesión, que cancela el
+contexto de la conexión, y no el `ctx` de la llamada.
+
+### Por qué importa
+
+No es un bug del servidor: el mapeo "el contexto de la llamada se cancela →
+el job se cancela" está escrito y es el mismo para las dos caminos. Lo que
+queda por verificar en un servidor real es que el `notifications/cancelled` del
+SDK llegue al request. Eso necesita un cliente HTTP de verdad, no el
+transporte en memoria.
+
+### Fix propuesto
+
+Una prueba de integración contra el servidor HTTP: un cliente cancela la
+llamada y se verifica que el job muere. Queda anotado acá.
+
+---
+
 ## BUG-03 — `Deps.Jobs == nil` hace **panic** y tumba el servidor MCP
 
 - **Severidad:** MEDIUM
