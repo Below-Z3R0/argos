@@ -12,8 +12,12 @@ para el caso, corridas y **borradas** después: el repositorio no guarda las son
 
 ---
 
-## BUG-01 — `search` pierde `path_prefix` en el camino del daemon
+## BUG-01 — `search` pierde `path_prefix` en el camino del daemon — CERRADO
 
+- **Estado:** ✅ **arreglado** — la API acepta `path_prefix` y lo traduce a
+  `filter["dirs"]`; el MCP lo manda en el body del daemon. Commit `<HASH_BUG01>`,
+  rama `mod/mcp-p3-bug01`. Tests: `TestSearchOverTheDaemonCarriesThePathPrefix`
+  (invierte el test que documentaba el bug) y los tres de `internal/api`.
 - **Severidad:** MEDIUM
 - **Ubicación:** `internal/mcp/tools/tools.go:45-51` (cuerpo de la petición) y
   `internal/mcp/tools/tools.go:95-97` (el flag que sí se arma para el CLI)
@@ -58,15 +62,14 @@ Además el comportamiento **depende del camino**: con el daemon caído el filtro
 funciona (va por el CLI), con el daemon vivo no. La misma tool, dos
 comportamientos, según la suerte.
 
-### Fix propuesto
+### Fix aplicado
 
-El arreglo tiene dos partes y ninguna es de este paquete:
-
-1. Agregar `PathPrefix` a `internal/service.SearchRequest` y al handler de
-   `internal/api`, y mandar el campo en el body de `tools.go:45-51`.
-2. Mientras tanto, **no publicar `path_prefix` en el schema** si el camino del
-   daemon no lo aplica: es mejor que el agente sepa que el parámetro no existe
-   a que lo use creyendo que filtra.
+1. `internal/api` decodifica `path_prefix` junto al contrato del servicio y lo
+   escribe en `filter["dirs"]` (recortado de `/`), igual que `cmd/argosctl`.
+2. `internal/mcp/tools` incluye `path_prefix` en el body que manda a `argosd`; la
+   rama del CLI ya lo pasaba como `--path-prefix`.
+3. El campo se sigue publicando en el schema porque ahora los dos caminos lo
+   aplican.
 
 ---
 

@@ -50,7 +50,7 @@ daemon delante, el problema es de despliegue, no de este módulo.
 
 | Ruta | Método | Entrada | Salida |
 |---|---|---|---|
-| `/v1/search` | POST | `service.SearchRequest` (JSON) | `service.SearchResponse` (JSON) |
+| `/v1/search` | POST | `service.SearchRequest` + `path_prefix` (JSON) | `service.SearchResponse` (JSON) |
 | `/v1/status` | GET | — | `service.Status` (JSON) |
 | `/v1/models/load` | POST | `{"model": "embed"\|"rerank"\|"all"\|<id>"}` | `{"model": ..., "loaded": true}` |
 | `/v1/models/unload` | POST | `{"model": "embed"\|"rerank"\|"all"\|<id>"}` | `{"model": ..., "loaded": false}` |
@@ -68,8 +68,8 @@ lectura.
 
 ### `POST /v1/search`
 
-- **Entrada:** el body JSON: exactamente un valor `service.SearchRequest`. `query` es el único
-  campo obligatorio y no puede venir vacía ni con solo espacios.
+- **Entrada:** el body JSON: exactamente un valor `service.SearchRequest` más `path_prefix`.
+  `query` es el único campo obligatorio y no puede venir vacía ni con solo espacios.
 - **Salida:** `service.SearchResponse` en JSON (`query`, `db`, `collection`, `model`, `mode`,
   elapsed_ms, `hits[]`, `warnings[]`), con 200. Los nombres JSON los define `internal/service`.
 - **Errores:** **405** si el método no es POST; **400** si el body supera 1 MiB, si el JSON está
@@ -80,17 +80,23 @@ lectura.
   del motor, y también para un pánico del handler (middleware de `recover()`). Todos con el mismo
   sobre JSON (`code` + `message`).
 
-Decodifica `service.SearchRequest`. Los campos que existen:
+Decodifica `service.SearchRequest` más `path_prefix`. Los campos que existen:
 
 ```json
 {"query":"qué buscar","db":"notas","dbs":["a","b"],"model":"...","exclude_dbs":["x"],
  "k":5,"max_per_file":2,"min_score":0.3,"rerank":"auto|on|off","mode":"dense|hybrid",
- "rerank_depth":50,"filter":{"tag":"go"}}
+ "rerank_depth":50,"filter":{"tag":"go"},"path_prefix":"work"}
 ```
 
 `query` es el único campo obligatorio: vacía o solo espacios → **400** sin llegar al motor.
 El resto se reenvía al motor tal cual; la validación de dominio (`mode`, `rerank`, `k`)
 es del motor, y vuelve como `ErrInvalidRequest` → 400.
+
+`path_prefix` es la semántica de `--path-prefix` del CLI: se recorta (`strings.Trim(p, "/")`)
+y se escribe en `filter["dirs"]`. `dirs` guarda todos los ancestros de cada chunk, así que
+un match exacto restringe la búsqueda a ese subárbol. Si el cliente manda además
+`filter.dirs`, **gana `path_prefix`**; los demás filtros se conservan. Un `path_prefix`
+vacío no toca `filter.dirs`.
 
 El body tiene que ser **exactamente un valor JSON**: si viene algo más después
 (basura o un segundo objeto), la respuesta es **400**.

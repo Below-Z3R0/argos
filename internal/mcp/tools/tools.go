@@ -99,7 +99,7 @@ func addSearch(s *mcp.Server, d Deps) {
 				"model": in.Model, "exclude_dbs": in.ExcludeDBs,
 				"max_per_file": in.MaxPerFile, "min_score": in.MinScore,
 				"rerank": in.Rerank, "mode": in.Mode, "rerank_depth": in.RerankDepth,
-				"filter": in.Filter,
+				"filter": in.Filter, "path_prefix": in.PathPrefix,
 			})
 			if err == nil {
 				d.inc(runtime.Labels{"source": "daemon"})

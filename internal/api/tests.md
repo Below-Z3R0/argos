@@ -36,6 +36,17 @@ se borró y no se agregó ningún `t.Skip`.
 | `TestModelLoadDefaultsToAll` | **BUG-010** (invierte la aserción): un modelo de solo espacios → `all` |
 | `TestModelLoadTrimsTheModelID` | **BUG-010**: un id con padding llega al catálogo recortado |
 
+## `path_prefix` — BUG-01 del MCP (`mod/mcp-p3-bug01`)
+
+El CLI ya traducía `--path-prefix` a `filters["dirs"]`; la API no aceptaba el campo y el
+MCP no lo mandaba. Ahora el handler lo recibe y aplica la misma regla.
+
+| Test | Qué prueba |
+|---|---|
+| `TestSearchPathPrefixBecomesTheDirsFilter` | `"path_prefix":"/work/"` llega al motor como `filter["dirs"]="work"` |
+| `TestSearchPathPrefixWinsOverTheDirsFilter` | si el cliente manda `filter.dirs`, gana `path_prefix`; los otros filtros sobreviven |
+| `TestSearchWithoutPathPrefixKeepsTheDirsFilter` | sin `path_prefix`, un `filter.dirs` explícito queda intacto |
+
 ## `status_degraded_test.go` — los 2 tests del `degraded` (`mod/dims-status`)
 
 | Test | Qué prueba |
