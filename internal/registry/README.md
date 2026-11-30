@@ -399,7 +399,7 @@ No son filas de código de producción, pero son parte del paquete:
 | `effective_dims_test.go` | 122 | `EffectiveDims` y `ProducesVectors` |
 | `effective_test.go` | 158 | `LoadEffective`: sin overlay, con overlay, con archivo roto y sin home |
 | `override_test.go` | 211 | La sección `overrides:` y sus campos puntero |
-| `path_test.go` | 90 | `UserCatalogPath` y `UserCatalogPathIn` |
+| `path_test.go` | 114 | `UserCatalogPath` y `UserCatalogPathIn` |
 
 ## Decisiones
 

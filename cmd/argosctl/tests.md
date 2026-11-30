@@ -57,7 +57,7 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestModelsShowDescribesAReranker` | un reranker | id de reranker | capas y contexto, no dims |
 | `TestDoctorReportsEverySection` | `doctor` imprime todas las secciones | config válida | config, home, vault, catálogo, tareas, qdrant, runtime, gpu, docker |
 | `TestDoctorReportsAValidConfiguration` | todo en orden | config válida | "todo en orden" |
-| `TestDoctorReportsAnUnwritableHome` | home no escribible | home con permiso denegado | sección `home` con ✗ |
+| `TestDoctorReportsAnUnwritableHome` | home no escribible | `ARGOS_HOME` apunta a un archivo | sección `home` con ✗ |
 | `TestDoctorSaysThatTheQdrantCollectionDoesNotExistYet` | colección todavía inexistente | Qdrant sin colección | "todavía no existe", no error |
 | `TestGetKeyReadsEveryDocumentedKey` | `getKey` cubre cada clave | config completa | el valor de cada clave |
 | `TestGetKeyRejectsAnUnknownKey` | clave inexistente | `clave.inventada` | error de uso |
@@ -161,7 +161,10 @@ go test ./cmd/argosctl/ -run TestDBDocs -v -count=1
 | `TestDBStatsJSONIsValidJSON` | el JSON de `db stats --json` | base sembrada | la salida parsea con `json.Valid` |
 | `TestConfigListIsYAMLThatParses` | la salida de `config list` | config del home temporal | parsea como YAML y tiene `paths` |
 | `TestConfigSetWithAValueThatHasNewlines` | un valor con saltos de línea | `config set qdrant.snapshots_path` | el valor sobrevive el viaje |
-| `TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip` | las 26 claves documentadas | `config set` + `config get` | cada valor se escribe y se lee igual |
+| `TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip` | las 26 claves documentadas | `config set` + relectura del archivo | cada valor se escribe y se lee igual |
+| `TestConfigSetWarnsWhenTheEnvironmentPinsTheKey` | una variable pisa la clave escrita | `config set qdrant.url` con `ARGOS_QDRANT_URL` | aviso a stderr y la escritura no se bloquea |
+| `TestConfigSetDoesNotWarnWhenNoVariablePinsTheKey` | ninguna variable pisa la clave | `config set index.collection` | sin aviso |
+| `TestConfigSetDoesNotFreezeTheEnvironmentInTheFile` | el entorno no se congela en el archivo | `config set` con `ARGOS_QDRANT_URL` exportada | el archivo conserva su `qdrant.url` |
 | `TestValidateDimsChecksTheEffectiveValueAgainstTheCatalogue` | las dims contra la entrada del catálogo | seis casos: sin dims, más que el modelo, truncado con y sin MRL, las del modelo y un reranker | error de uso o ninguna |
 | `TestDBCreateRefusesDimsTheModelCannotProduce` | `db create` con dims imposibles | `index.dims: 2048` sobre un modelo de 1024 | error con las dos cifras y la base no queda en disco |
 | `TestDBCreateRefusesToTruncateAModelWithoutMRL` | `db create` truncando un modelo que no es MRL | `index.dims: 512` sobre `e5-base` (768) | error que lo dice y la base no queda en disco |

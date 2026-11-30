@@ -153,8 +153,14 @@ func setInitialCollection(cfg config.Config, cfgPath, collection string) error {
 	if cfg.Index.Collection != "" {
 		return nil
 	}
-	cfg.Index.Collection = collection
-	if err := cfg.Save(cfgPath); err != nil {
+	// Se guarda lo que el archivo tiene: una variable del entorno que pisa
+	// una clave no queda congelada en el archivo.
+	stored, err := config.LoadStored(cfgPath)
+	if err != nil {
+		return fmt.Errorf("la base se creó pero no pude leer %s: %w", cfgPath, err)
+	}
+	stored.Index.Collection = collection
+	if err := stored.Save(cfgPath); err != nil {
 		return fmt.Errorf("la base se creó pero no pude guardar index.collection en %s: %w", cfgPath, err)
 	}
 	fmt.Printf("index.collection  %s (configuración inicial)\n", collection)

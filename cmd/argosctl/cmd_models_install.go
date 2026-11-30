@@ -89,7 +89,14 @@ func modelsInstall(args []string, use bool) error {
 		if err != nil {
 			return err
 		}
-		if err := cfg.Save(cfgPath); err != nil {
+		// Se guarda lo que el archivo tiene: una variable del entorno que
+		// pisa una clave no queda congelada en el archivo.
+		stored, err := config.LoadStored(cfgPath)
+		if err != nil {
+			return err
+		}
+		stored.Defaults = cfg.Defaults
+		if err := stored.Save(cfgPath); err != nil {
 			return err
 		}
 		if catModelTask(cat, fs.Arg(0)) == registry.TaskEmbedding {
