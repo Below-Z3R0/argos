@@ -135,6 +135,18 @@ cuesta:
   `structuredContent`: nunca una estructura que la fuente no mandó. Lo mismo
   con la tabla de `db list` o el detalle de `db info`.
 
+### El golden del catálogo
+
+`testdata/tools_list.golden.json` es la foto del `tools/list`: los nombres,
+las anotaciones de cada tool y el tamaño del schema. El test falla si una
+tool entra o cambia sin que el golden se actualice, y falla también si el
+schema crece más de **20%** respecto del golden: una tool nueva no entra sin
+revisar cuánto contexto cuesta.
+
+```bash
+UPDATE_GOLDEN=1 go test ./internal/mcp/tools/ -run Golden   # regenerar
+```
+
 ### El progreso de los jobs
 
 `index` y `eval` aceptan `wait: true`: la llamada **se queda** hasta que el

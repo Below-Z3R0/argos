@@ -1,0 +1,109 @@
+{
+  "tools": [
+    {
+      "name": "config",
+      "title": "Configuración de Argos",
+      "readOnly": false,
+      "destructive": true,
+      "idempotent": true,
+      "openWorld": false
+    },
+    {
+      "name": "db",
+      "title": "Bases de Argos",
+      "readOnly": false,
+      "destructive": true,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "doctor",
+      "title": "Diagnosticar el entorno",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "eval",
+      "title": "Evaluar el recall",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "index",
+      "title": "Indexar una base",
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "job_cancel",
+      "title": "Cancelar un job",
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": true,
+      "openWorld": false
+    },
+    {
+      "name": "job_list",
+      "title": "Listar jobs",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "job_status",
+      "title": "Estado de un job",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "models",
+      "title": "Modelos de Argos",
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": true,
+      "openWorld": true
+    },
+    {
+      "name": "paths",
+      "title": "Ver las rutas",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "search",
+      "title": "Buscar en el vault",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "service_status",
+      "title": "Estado del servicio",
+      "readOnly": true,
+      "destructive": false,
+      "idempotent": false,
+      "openWorld": false
+    },
+    {
+      "name": "snapshot",
+      "title": "Snapshots de Argos",
+      "readOnly": false,
+      "destructive": true,
+      "idempotent": false,
+      "openWorld": false
+    }
+  ],
+  "schema_bytes": 7662
+}

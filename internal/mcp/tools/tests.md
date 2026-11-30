@@ -25,7 +25,7 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 96.6% de statements del paquete
-Tests:     54 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso)
+Tests:     56 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -75,6 +75,15 @@ Tests:     54 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de s
 | `TestIndexWithWaitReturnsTheFinishedJob` | esperar devuelve el job terminado | `index` con `wait` | `structuredContent.done` en true |
 | `TestIndexWithoutWaitReturnsImmediately` | sin `wait` la llamada vuelve al instante | `index` | el `job_id` sin esperar |
 | `TestCancellingTheCallCancelsTheJob` | cancelar la llamada para el job | `index` con `wait` y el cliente se va | el job termina antes de su timeout |
+
+## El golden del catálogo (`golden_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestToolsListMatchesTheGolden` | el catálogo es el del snapshot: nombres y anotaciones | `testdata/tools_list.golden.json` | falla si cambió una tool o su anotación |
+| `TestTheSchemaDoesNotGrowWithoutReview` | el schema no crece más de 20% sin revisar | el tamaño del golden | falla si el schema pasó el 120% del golden |
+
+El golden se regenera con `UPDATE_GOLDEN=1 go test ./internal/mcp/tools/ -run Golden`.
 
 ## Casos
 
