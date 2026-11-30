@@ -51,6 +51,28 @@ func (d Deps) count(name string, res *mcp.CallToolResult, err error) {
 	d.Metrics.Inc("argos_mcp_calls_total", runtime.Labels{"tool": name, "status": statusOf(res, err)})
 }
 
+// addVaultResource registers the read-only vault://doc/{path} template.
+//
+// The handler delegates to readVaultDoc, which owns every defense; the MCP
+// layer only wraps the text and the MIME type.
+func addVaultResource(s *mcp.Server, d Deps) {
+	s.AddResourceTemplate(&mcp.ResourceTemplate{
+		URITemplate: vaultDocTemplate,
+		Name:        "vault-doc",
+		Title:       "Documento del vault",
+		Description: "Lee un .md o .txt del vault por ruta relativa (máximo 1 MiB).",
+		MIMEType:    "text/markdown",
+	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		text, mime, err := d.readVaultDoc(req.Params.URI)
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+			URI: req.Params.URI, MIMEType: mime, Text: text,
+		}}}, nil
+	})
+}
+
 // heavyJobSlot takes the one heavy job slot of the caller.
 //
 // One index or eval at a time per token: el resto recibe 429. La ranura se

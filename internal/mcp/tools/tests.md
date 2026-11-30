@@ -54,6 +54,23 @@ Tests:     65 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de s
 | `TestDBListWithAnUnknownTableHasNoStructure` | una tabla desconocida no se inventa | texto que no es tabla | texto crudo + `warning`, sin `dbs` |
 | `TestJobStatusStructuredContent` | `job_status` devuelve el job tipado | job terminado | `id`, `done` y el resto de los campos |
 
+## El resource del vault (`resources_test.go`)
+
+Los cuatro casos de seguridad corren **antes** del camino feliz: cada uno tiene que fallar
+con error y sin contenido.
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestVaultDocRejectsTraversal` | **defensa 1**: `..` no escapa, ni percent-encoded | `../etc/passwd`, `..%2F..%2Fetc%2Fpasswd`, `sub%2F..%2F..%2Fetc%2Fpasswd` | error que nombra el vault |
+| `TestVaultDocRejectsAbsolutePath` | **defensa 3**: una ruta absoluta se rechaza, no se une a la raíz | `/etc/passwd` y `/etc/passwd.md` | error con `absoluta` |
+| `TestVaultDocRejectsSymlinkOutside` | **defensa 2**: un symlink que apunta afuera no se sigue | `link.md` → archivo en otro `t.TempDir` | error que nombra el vault |
+| `TestVaultDocRejectsOversizeFile` | **defensa 4**: el tope de 1 MiB | archivo de 2 MB | error con `2097152` |
+| `TestVaultDocRejectsForeignExtension` | sólo `.md` y `.txt` | `config.yaml` | error con `extensión` |
+| `TestVaultDocReadsMarkdown` | la plantilla se lista y un archivo anidado se lee por MCP | `vault://doc/sub%2Fnota.md` | texto completo y `text/markdown` |
+| `TestVaultDocMissingFileIsAnError` | un archivo inexistente no es un documento vacío | `no-existe.md` | error |
+| `TestVaultDocRejectsEmptyURI` | una URI sin path no resuelve a la raíz | `vault://doc/` | error |
+| `TestVaultDocNeedsAVault` | sin `Deps.Vault` no se lee del filesystem | `Deps{}` | error |
+
 ## La superficie (`surface_test.go`)
 
 | Test | Qué prueba | Entrada | Salida esperada |
