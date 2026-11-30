@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Below-Z3R0/argos/internal/config"
 	"github.com/Below-Z3R0/argos/internal/mcp/daemon"
 	"github.com/Below-Z3R0/argos/internal/mcp/jobs"
 	"github.com/Below-Z3R0/argos/internal/mcp/runner"
@@ -80,6 +81,7 @@ func main() {
 		ReadOnly: *readOnly,
 		Groups:   groups,
 		Auth:     auth,
+		Vault:    vaultPath(),
 	})
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{JSONResponse: true})
@@ -119,6 +121,22 @@ func main() {
 	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdown)
+}
+
+// vaultPath resolves the vault root from the user configuration. The
+// resource is read-only; an empty path disables it with a clear error.
+func vaultPath() string {
+	path, err := config.FilePath()
+	if err != nil {
+		log.Printf("argos-mcp: config: %v", err)
+		return ""
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		log.Printf("argos-mcp: config: %v", err)
+		return ""
+	}
+	return cfg.Paths.Vault
 }
 
 // resolveBinary finds argosctl: explicit flag, PATH, then the sibling repo.

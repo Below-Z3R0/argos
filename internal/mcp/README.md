@@ -37,6 +37,11 @@ Registro en `internal/mcp/tools/tools.go` (`Register`). Todas reciben un
 `Deps` con el runner, el gestor de jobs, el cliente de `argosd`, el registro de
 métricas y el flag de solo lectura.
 
+Además de las tools, el servidor publica un resource **read-only**
+`vault://doc/{+path}` (un `.md`/`.txt` del vault, con tope de 1 MiB) y el prompt
+`buscar-y-citar`. No dependen de la superficie `-tools`; el detalle está en
+`tools/README.md`.
+
 | Tool | Input | Qué ejecuta | Notas |
 |---|---|---|---|
 | `search` | `query`, `db`, `model`, `exclude_dbs`, `k`, `max_per_file`, `min_score`, `rerank`, `mode`, `rerank_depth`, `filter`, `path_prefix` | `argosd`; si no responde, `argosctl search --json --local` | Si el daemon **responde con un error**, ese error se propaga (no hay fallback). El fallback es solo para el daemon caído y paga una carga de modelo por llamada |

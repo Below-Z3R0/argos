@@ -34,7 +34,8 @@ flag de solo lectura.
 - **No implementa los jobs.** Arranca el proceso y devuelve el `job_id`; el ciclo de vida
   es de `internal/mcp/jobs`.
 - **No reintenta, no reordena y no transacciona.** Un error del CLI es un error de la tool.
-- **No habla con Qdrant ni con el vault.** No los conoce.
+- **No habla con Qdrant.** Del vault sólo lee el resource `vault://doc/{+path}`: no lo
+  indexa, no lo escribe y no toca el índice.
 
 ## Features
 
@@ -71,6 +72,9 @@ tool nunca devuelve `error` de Go al SDK.
 
 - **Entrada:** `SearchInput` (12 campos).
 - **Salida:** el JSON crudo de `argosd`, sin re-mapeo.
+- **El body al daemon:** lleva todos los campos, incluido `path_prefix`; `argosd` lo
+  traduce a `filter["dirs"]`, la misma semántica que `argosctl --path-prefix`. Sin eso
+  el filtro de carpeta se perdía en silencio (BUG-01, cerrado).
 - **Errores:** si `argosd` **responde con un status distinto de 200**, ese error es la
   respuesta: se propaga con su status y su cuerpo y **no** se corre el CLI. Si
   `argosd` **no responde** (error de transporte), se registra en el log y la búsqueda
@@ -78,6 +82,34 @@ tool nunca devuelve `error` de Go al SDK.
 
 La distinción es la que sostiene el contrato: un error del daemon **es** la respuesta del
 daemon; el fallback al CLI solo existe para el daemon inalcanzable.
+
+### El resource `vault://doc/{+path}`
+
+Una plantilla de resource **read-only** que devuelve un documento del vault sin pasar por
+el índice. El `{+path}` es relativo a `paths.vault` y usa la expansión reservada de RFC
+6570: acepta los `/` de una ruta anidada tal cual (`system/README.md`) y también
+percent-encoded (`system%2FREADME.md`).
+
+- **Salida:** `contents[0].text` con el archivo entero y `mimeType` `text/markdown`
+  (`.md`) o `text/plain` (`.txt`).
+- **Cuatro defensas, en este orden:**
+  1. `filepath.Clean` + `filepath.Rel` contra la raíz: un `..` que se escapa es error.
+  2. `filepath.EvalSymlinks` + `filepath.Rel` otra vez: un symlink que apunta afuera es error.
+  3. Rutas absolutas rechazadas de entrada (`/etc/passwd` no se une a la raíz).
+  4. Tope de **1 MiB**; el error dice el tamaño real y el máximo.
+- **Sólo `.md` y `.txt`.** Cualquier otra extensión es error.
+- **No escribe ni indexa.** Es un `os.Open` + lectura acotada; no hay jobs ni estado.
+- **Los errores son errores JSON-RPC:** el cliente recibe un error, nunca contenido
+  parcial ni el texto del archivo prohibido.
+
+### El prompt `buscar-y-citar`
+
+Un prompt (no una tool) que arma el mensaje de usuario para una respuesta grounded:
+
+- **Argumentos:** `tema` (requerido; vacío o en blanco es error del servidor) y `db`
+  (opcional).
+- **El texto manda:** buscar con `search`, citar `path` + `heading`, no inventar citas ni
+  paths, y decir explícitamente cuando no hay resultados.
 
 ### Las anotaciones de cada tool
 
@@ -228,6 +260,9 @@ type Deps struct {
     Daemon   *daemon.Client
     Metrics  *runtime.Registry
     ReadOnly bool
+    Groups   Groups
+    Auth     *Auth
+    Vault    string // raíz de vault://doc/{+path}; vacío lo deshabilita
 }
 ```
 
@@ -288,21 +323,23 @@ Los flags que le importan a este paquete:
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `tools.go` | 638 | Registra las 13 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `EvalInput`, `IndexInput`, `SnapshotInput`, `JobInput`, `DBInput`, `ConfigInput`, `ModelsInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `tools.go` | 650 | Registra las 13 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `EvalInput`, `IndexInput`, `SnapshotInput`, `JobInput`, `DBInput`, `ConfigInput`, `ModelsInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
 | `output.go` | 355 | Los tipos de salida estructurada, el presupuesto de la respuesta y los parsers del JSON del daemon y de la tabla del CLI | `SearchOutput`, `SearchHit`, `DBOutput`, `DBMeta`, `JobOutput` | `internal/mcp/jobs` |
 | `progress.go` | 66 | La espera del job con notificaciones de progreso y el mapeo de la cancelación a `job_cancel` | `waitForJob` | `internal/mcp/jobs` |
 | `surface.go` | 98 | Las familias de tools y el flag `-tools`: qué se publica y qué no | `Group`, `Groups`, `AllGroups`, `ParseGroups` | — |
 | `auth.go` | 109 | Los tokens del servidor: la comparación en tiempo constante, el solo lectura por token y la ranura de job pesado | `Token`, `Auth`, `NewAuth`, `Identity`, `Auth.Authorize`, `Auth.Acquire` | — |
-| `serve.go` | 84 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id` | `addTool` | `internal/runtime` |
+| `serve.go` | 106 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id`; registra el resource del vault | `addTool`, `addVaultResource` | `internal/runtime` |
+| `resources.go` | 113 | Resuelve y lee un documento del vault para `vault://doc/{+path}`: traversal, symlinks, rutas absolutas, extensión y tope de 1 MiB | `readVaultDoc`, `maxVaultDocBytes` | `path/filepath`, `net/url`, `os` |
+| `prompts.go` | 58 | El prompt `buscar-y-citar`: registra los argumentos, valida `tema` y arma el texto grounded | `buscarYCitarPrompt`, `buildBuscarYCitar`, `addBuscarYCitar` | `github.com/modelcontextprotocol/go-sdk/mcp` |
 
 ### Bloques de `tools.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `Register` | 43–80 | Publica las tools de las familias que el servidor expone: una línea por familia |
-| las tools | 82–463 | Una función por tool: valida lo suyo (solo lectura, `force`, clave permitida, acción), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
-| tipos de entrada | 465–534 | Los 8 `*Input` con su `jsonschema`; el contrato que ve el cliente |
-| helpers | 536–638 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), `fail`, `writable` (el modo solo lectura y el token de solo lectura), `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+| `Register` | 47–85 | Publica las tools de las familias que el servidor expone: una línea por familia |
+| las tools | 88–483 | Una función por tool: valida lo suyo (solo lectura, `force`, clave permitida, acción), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
+| tipos de entrada | 485–556 | Los 8 `*Input` con su `jsonschema`; el contrato que ve el cliente |
+| helpers | 558–650 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), `fail`, `writable` (el modo solo lectura y el token de solo lectura), `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
 
 Las tools viven en una función cada una: colapsar una familia en una tool con
 `action` las dejó en un solo lugar, y el patrón (validar → armar args →

@@ -114,7 +114,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
-	var req service.SearchRequest
+	var req searchRequest
 	if err := decodeJSON(w, r, 1<<20, &req); err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, decodeError(err))
 		return
@@ -123,15 +123,30 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "query vacía")
 		return
 	}
+	// path_prefix is the CLI's --path-prefix: an exact match on "dirs" (the
+	// ancestors stored per chunk) restricts the search to that subtree.
+	if p := strings.Trim(req.PathPrefix, "/"); p != "" {
+		if req.Filter == nil {
+			req.Filter = map[string]string{}
+		}
+		req.Filter["dirs"] = p
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	resp, err := s.engine.Search(ctx, req)
+	resp, err := s.engine.Search(ctx, req.SearchRequest)
 	if err != nil {
 		status, code := statusForError(err)
 		writeError(w, status, code, err.Error())
 		return
 	}
 	writeJSON(w, resp)
+}
+
+// searchRequest is the body of POST /v1/search: the service contract plus
+// path_prefix, which the handler turns into the "dirs" filter.
+type searchRequest struct {
+	service.SearchRequest
+	PathPrefix string `json:"path_prefix,omitempty"`
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {

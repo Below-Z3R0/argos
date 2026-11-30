@@ -224,13 +224,12 @@ func TestSearchFallsBackToTheCLIWhenTheDaemonTimesOut(t *testing.T) {
 // La ruta del daemon y sus parámetros
 // ---------------------------------------------------------------------------
 
-// TestSearchOverTheDaemonLosesThePathPrefix documenta que el path_prefix se
-// pierde cuando la búsqueda va por el daemon.
+// TestSearchOverTheDaemonCarriesThePathPrefix: path_prefix reaches argosd in
+// the request body.
 //
-// BUG: `path_prefix` está en el contrato del tool y no viaja en el cuerpo que
-// se manda a argosd: el filtro de carpeta se pierde en silencio. Ver bugs.md,
-// BUG-01. Cuando se arregle, invertir este test.
-func TestSearchOverTheDaemonLosesThePathPrefix(t *testing.T) {
+// It used to document the opposite (BUG-01): the schema published the field
+// and the daemon path dropped it, so the folder filter vanished silently.
+func TestSearchOverTheDaemonCarriesThePathPrefix(t *testing.T) {
 	d := &advDaemon{status: http.StatusOK, body: `{"hits":[]}`}
 	dsrv := httptest.NewServer(d.handler())
 	defer dsrv.Close()
@@ -251,9 +250,8 @@ func TestSearchOverTheDaemonLosesThePathPrefix(t *testing.T) {
 	if err := json.Unmarshal([]byte(bodies[0]), &payload); err != nil {
 		t.Fatalf("body %q is not JSON: %v", bodies[0], err)
 	}
-	// BUG: el path_prefix no está en el cuerpo que se manda a argosd.
-	if _, ok := payload["path_prefix"]; ok {
-		t.Fatalf("body carries path_prefix: %v", payload)
+	if got := payload["path_prefix"]; got != "work" {
+		t.Fatalf("body path_prefix = %v, want work; body %s", got, bodies[0])
 	}
 	if got := calls(t, argvFile); len(got) != 0 {
 		t.Fatalf("the CLI must not run when the daemon answered: %v", got)
