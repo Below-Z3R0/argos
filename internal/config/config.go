@@ -158,12 +158,16 @@ type Devices struct {
 }
 
 // Default returns the configuration used when no file exists.
+//
+// It reads no environment: these are the values of the binary, nothing else.
+// The environment is applied by Load, after the file, so that a variable
+// wins over the file without touching the disk.
 func Default() Config {
 	return Config{
 		Paths: Paths{
-			Home:    defaultHome(),
-			Vault:   defaultVault(),
-			Compose: defaultCompose(),
+			Home:    homeDefault(),
+			Vault:   vaultDefault(),
+			Compose: composeDefault(),
 		},
 		Defaults: Defaults{
 			Embedding: "qwen3-embed-0.6b",
@@ -174,13 +178,103 @@ func Default() Config {
 			ExcludeDirs: []string{".git", ".obsidian", ".rag", ".trash", "node_modules", "venv", ".venv"},
 		},
 		Chunking:  Chunking{MaxTokens: 800, MinTokens: 500, Overlap: 120},
-		Qdrant:    Qdrant{URL: firstNonEmpty(envOr("ARGOS_QDRANT_URL"), "127.0.0.1:6334"), SnapshotsPath: "/qdrant/snapshots"},
-		Service:   Service{URL: firstNonEmpty(os.Getenv("ARGOS_SERVICE_URL"), "http://127.0.0.1:7712")},
-		Layout:    Layout{URL: firstNonEmpty(os.Getenv("ARGOS_LAYOUT_URL"), "http://127.0.0.1:5001"), Mode: firstNonEmpty(os.Getenv("ARGOS_LAYOUT"), "auto")},
+		Qdrant:    Qdrant{URL: "127.0.0.1:6334", SnapshotsPath: "/qdrant/snapshots"},
+		Service:   Service{URL: "http://127.0.0.1:7712"},
+		Layout:    Layout{URL: "http://127.0.0.1:5001", Mode: "auto"},
 		Index:     Index{Collection: "", Dims: 0, Quantization: "int8", UpsertBatch: DefaultUpsertBatch},
 		Search:    Search{Hybrid: true},
 		Resources: Resources{Mode: "auto", Devices: Devices{Embed: "auto", Rerank: "auto"}, Threads: 0, Batch: 1, PauseAtPct: 90},
 	}
+}
+
+// envOverride is one environment variable and the configuration field it
+// overrides. The environment wins over the file: the deployment overrides
+// the persisted state without editing the disk.
+type envOverride struct {
+	// env is the name of the variable.
+	env string
+	// key is the configuration key, as the CLI names it ("paths.home").
+	key string
+	// read returns the value of the variable, or "" when it is not set.
+	read func() string
+	// apply writes the value into the configuration.
+	apply func(*Config, string)
+}
+
+// envOverrides is the whole table env → campo. A variable that is not here
+// does not override anything.
+var envOverrides = []envOverride{
+	{
+		env:   "ARGOS_QDRANT_URL",
+		key:   "qdrant.url",
+		read:  func() string { return envOr("ARGOS_QDRANT_URL") },
+		apply: func(c *Config, v string) { c.Qdrant.URL = v },
+	},
+	{
+		env:   "ARGOS_SERVICE_URL",
+		key:   "service.url",
+		read:  func() string { return envText("ARGOS_SERVICE_URL") },
+		apply: func(c *Config, v string) { c.Service.URL = v },
+	},
+	{
+		env:   "ARGOS_LAYOUT_URL",
+		key:   "layout.url",
+		read:  func() string { return envText("ARGOS_LAYOUT_URL") },
+		apply: func(c *Config, v string) { c.Layout.URL = v },
+	},
+	{
+		env:   "ARGOS_LAYOUT",
+		key:   "layout.mode",
+		read:  func() string { return envText("ARGOS_LAYOUT") },
+		apply: func(c *Config, v string) { c.Layout.Mode = v },
+	},
+	{
+		env:   "ARGOS_HOME",
+		key:   "paths.home",
+		read:  func() string { return envPath("ARGOS_HOME") },
+		apply: func(c *Config, v string) { c.Paths.Home = v },
+	},
+	{
+		env:   "ARGOS_VAULT",
+		key:   "paths.vault",
+		read:  func() string { return envPath("ARGOS_VAULT") },
+		apply: func(c *Config, v string) { c.Paths.Vault = v },
+	},
+	{
+		env:   "ARGOS_COMPOSE_DIR",
+		key:   "paths.compose",
+		read:  func() string { return envPath("ARGOS_COMPOSE_DIR") },
+		apply: func(c *Config, v string) { c.Paths.Compose = v },
+	},
+}
+
+// applyEnv writes the environment over the configuration: the env wins over
+// the file. A variable that is not set, or that is blank, changes nothing.
+func applyEnv(cfg *Config) {
+	for _, o := range envOverrides {
+		v := o.read()
+		if v == "" {
+			continue
+		}
+		o.apply(cfg, v)
+	}
+}
+
+// EnvOverrideFor returns the environment variable that pins the given
+// configuration key in this environment, or "" when no variable does. It is
+// what `config set` uses to warn that the key it writes will not take
+// effect while the variable is exported.
+func EnvOverrideFor(key string) string {
+	for _, o := range envOverrides {
+		if o.key != key {
+			continue
+		}
+		if o.read() == "" {
+			return ""
+		}
+		return o.env
+	}
+	return ""
 }
 
 // FilePath is where the config lives: inside the state root, next to the
@@ -200,16 +294,46 @@ func FilePath() (string, error) {
 	return filepath.Join(home, "config.yaml"), nil
 }
 
-// Load reads path. A missing file is not an error: it returns the defaults.
+// Load reads path and applies the environment over it: the env wins over
+// the file and the file wins over the defaults.
+//
+// A missing file is not an error: it returns the defaults.
 func Load(path string) (Config, error) {
+	cfg, err := loadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	applyEnv(&cfg)
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// LoadStored reads path as it is stored: the file wins over the defaults and
+// the environment is not applied.
+//
+// It is what `config set` writes back: a variable that pins a key must not
+// be frozen into the file, and the key the user wrote has to be the one
+// that stays in the file.
+func LoadStored(path string) (Config, error) {
+	cfg, err := loadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// loadFile reads path over the defaults, without the environment.
+func loadFile(path string) (Config, error) {
 	cfg := Default()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		// The defaults are a config too: they have to pass the same
 		// validation as one read from the disk.
-		if err := cfg.Validate(); err != nil {
-			return Config{}, err
-		}
 		return cfg, nil
 	}
 	if err != nil {
@@ -227,10 +351,7 @@ func Load(path string) (Config, error) {
 	// checkout. The file wins over the default everywhere else, so without
 	// this a stale empty value would freeze the compose at "no checkout".
 	if cfg.Paths.Compose == "" {
-		cfg.Paths.Compose = defaultCompose()
-	}
-	if err := cfg.Validate(); err != nil {
-		return Config{}, err
+		cfg.Paths.Compose = composeDefault()
 	}
 	return cfg, nil
 }
@@ -375,12 +496,30 @@ func Home() string {
 	return home
 }
 
+// defaultHome is the state root the environment asks for: ARGOS_HOME if it
+// is set, the fallback of the binary otherwise. It is read before the file:
+// it decides where the file is.
 func defaultHome() string {
 	if dir := os.Getenv("ARGOS_HOME"); dir != "" {
 		return expandTilde(dir)
 	}
+	return homeDefault()
+}
+
+// homeDefault is the state root of the binary: ~/Services/argos. It reads no
+// environment: Default() is the values of the binary and nothing else.
+func homeDefault() string {
 	if home, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(home, "Services", "argos")
+	}
+	return ""
+}
+
+// vaultDefault is the corpus of the binary: ~/Documents/Knowledge. It reads
+// no environment: ARGOS_VAULT is an override applied by Load.
+func vaultDefault() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, "Documents", "Knowledge")
 	}
 	return ""
 }
@@ -412,15 +551,37 @@ func envOr(key string) string {
 	return v
 }
 
-func defaultVault() string {
-	if v := os.Getenv("ARGOS_VAULT"); v != "" {
-		return expandTilde(v)
+// envText reads an env override of a plain value: a blank variable is not
+// set and does not override anything.
+func envText(key string) string {
+	return strings.TrimSpace(firstNonEmpty(os.Getenv(key)))
+}
+
+// envPath reads an env override of a path: a blank variable is not set, and
+// a leading "~" is expanded like in the file.
+func envPath(key string) string {
+	v := envText(key)
+	if v == "" {
+		return ""
 	}
+	return expandTilde(v)
+}
+
+// composeDefault is the checkout of the binary: the first one that holds a
+// compose.yaml. It reads no environment: ARGOS_COMPOSE_DIR is an override
+// applied by Load.
+func composeDefault() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, "Documents", "Knowledge")
+	for _, rel := range composeCandidates {
+		dir := filepath.Join(home, rel)
+		if isComposeCheckout(dir) {
+			return dir
+		}
+	}
+	return ""
 }
 
 func firstNonEmpty(values ...string) string {
@@ -437,30 +598,6 @@ func firstNonEmpty(values ...string) string {
 var composeCandidates = []string{
 	filepath.Join("Documents", "Github", "Argos", "argos"),
 	filepath.Join("Documents", "Github", "argos"),
-}
-
-// defaultCompose is where `argosctl init` writes the stack's .env: the
-// repository checkout, not a copy under Documents/Docker.
-//
-// The default is resolved by looking for a checkout that exists instead of
-// by pinning a path that may be gone: a default that points nowhere makes
-// `init` write nothing and report nothing. When no checkout is found the
-// result is empty, and `argosctl init` skips the compose step.
-func defaultCompose() string {
-	if dir := os.Getenv("ARGOS_COMPOSE_DIR"); dir != "" {
-		return expandTilde(dir)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	for _, rel := range composeCandidates {
-		dir := filepath.Join(home, rel)
-		if isComposeCheckout(dir) {
-			return dir
-		}
-	}
-	return ""
 }
 
 // isComposeCheckout reports whether dir holds the compose file the stack is
