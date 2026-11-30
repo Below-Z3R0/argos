@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -22,6 +25,10 @@ type Result struct {
 	ExitCode int
 	Duration time.Duration
 	TimedOut bool
+	Canceled bool
+	// Signal is the number of the signal that killed the process when the
+	// death was not caused by this runner's context; empty otherwise.
+	Signal string
 }
 
 // Runner executes a binary with a timeout and an output cap.
@@ -70,13 +77,34 @@ func (r *Runner) Run(ctx context.Context, args ...string) (Result, error) {
 		res.ExitCode = 0
 	case errors.As(err, &exitErr):
 		res.ExitCode = exitErr.ExitCode()
+		res.Signal = signalOf(exitErr.ProcessState)
 	default:
 		return res, fmt.Errorf("runner: exec %s: %w", r.Bin, err)
 	}
-	if runCtx.Err() == context.DeadlineExceeded {
+	// The cause wins over the signal: a kill sent by this context is a
+	// timeout or a cancellation, not an external death.
+	switch runCtx.Err() {
+	case context.DeadlineExceeded:
 		res.TimedOut = true
+		res.Signal = ""
+	case context.Canceled:
+		res.Canceled = true
+		res.Signal = ""
 	}
 	return res, nil
+}
+
+// signalOf returns the number of the signal that killed the process, or ""
+// when the process was not signaled or its state is unknown.
+func signalOf(ps *os.ProcessState) string {
+	if ps == nil {
+		return ""
+	}
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() {
+		return ""
+	}
+	return strconv.Itoa(int(ws.Signal()))
 }
 
 // limitedBuffer keeps at most limit bytes and records the truncation.

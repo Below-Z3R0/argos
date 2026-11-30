@@ -16,8 +16,9 @@ colgarse para siempre) y hay que **acotar la salida** (un `index` puede escupir
 megabytes de log y el contexto del agente es finito).
 
 Este paquete es el que pone esos dos topes y devuelve el resultado de la
-ejecución de forma que el llamador pueda distinguir las cuatro salidas posibles:
-terminó bien, terminó mal, no arrancó, o se pasó de tiempo.
+ejecución de forma que el llamador pueda distinguir las salidas posibles:
+terminó bien, terminó mal, no arrancó, se pasó de tiempo, lo cancelaron o lo
+mató una señal externa.
 
 ## Qué NO hace
 
@@ -37,7 +38,7 @@ terminó bien, terminó mal, no arrancó, o se pasó de tiempo.
 
 - **Entrada:** un `context.Context` y los argumentos del comando.
 - **Salida:** un `Result` con `stdout`, `stderr`, `exit_code`, `duration`,
-  `TimedOut`.
+  `TimedOut`, `Canceled` y `Signal`.
 - **Errores:** **solo** cuando el proceso **no llegó a ejecutarse** (el binario
   no existe, no es ejecutable, el `context` ya estaba cancelado antes de
   arrancar). Un comando que corre y sale con código 3 **no** es un error: es un
@@ -51,8 +52,25 @@ salida a un error de tool con el mensaje del CLI adentro.
 | Sale con 0 | `nil` | `exit_code: 0` |
 | Sale con 3 | `nil` | `exit_code: 3` |
 | Se pasa del timeout | `nil` | `exit_code: -1`, `TimedOut` true |
+| Cancelan el `context` | `nil` | `exit_code: -1`, `Canceled` true |
+| Muere por una señal externa | `nil` | `exit_code: -1`, `Signal` con el número |
 | El binario no existe | error | `exit_code: 0` |
 | El `context` ya estaba cancelado | error | `exit_code: 0` |
+
+### La causa: timeout, cancelación o señal
+
+Los tres casos dejan `exit_code: -1`, porque es el código que `exec` da a
+cualquier proceso terminado por señal. Lo que los separa es el `Result`:
+
+- `TimedOut` sólo si el contexto derivado venció (`context.DeadlineExceeded`).
+- `Canceled` sólo si el contexto se canceló (`context.Canceled`).
+- `Signal` con el número de la señal cuando el proceso murió por una señal que
+  **no** vino de este contexto (`"9"` para un SIGKILL externo). Si el kill fue
+  del runner, `Signal` queda vacío: la causa ya está en `TimedOut` o
+  `Canceled`. Sin `ProcessState`, también queda vacío: el runner no inventa.
+
+La causa manda sobre la señal: un timeout y una cancelación matan con la misma
+señal (SIGKILL) y aun así no se reportan como `Signal`.
 
 ### El timeout
 
@@ -109,6 +127,8 @@ type Result struct {
     ExitCode int
     Duration time.Duration
     TimedOut bool
+    Canceled bool
+    Signal   string // número de la señal externa, "" si no hubo
 }
 ```
 
@@ -135,7 +155,7 @@ Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `runner.go` | 115 | Ejecuta el binario con timeout y tope de salida por stream, y devuelve stdout, stderr, código de salida y duración | `Result`, `Runner`, `New`, `Run` | — (solo biblioteca estándar) |
+| `runner.go` | 143 | Ejecuta el binario con timeout y tope de salida por stream, y devuelve stdout, stderr, código de salida, duración y la causa de la muerte | `Result`, `Runner`, `New`, `Run` | — (solo biblioteca estándar) |
 
 ## Decisiones
 
@@ -193,8 +213,8 @@ proceso.
   inventar una tercera vía de cancelación.
 - **Alternativa descartada:** un contexto propio, desconectado del llamador, con
   su propio `Cancel`.
-- **Costo:** cancelar el contexto del llamador **sí** mata el proceso, y el
-  runner no distingue ese caso del timeout: en los dos el proceso muere por
-  señal y el `Result` queda con `exit_code: -1`. Solo `TimedOut` los separa, y
-  es el único que marca el deadline.
+- **Costo:** cancelar el contexto del llamador **sí** mata el proceso y el
+  `exit_code` queda en -1 para los dos casos; a partir del `Result`, `TimedOut`
+  y `Canceled` dicen cuál de los dos fue. La distinción es del `Result`, no del
+  código de salida.
 
