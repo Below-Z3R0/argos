@@ -34,7 +34,7 @@ models:
       params: "0.6B"
       dims: 1024
       default_dims: 512          # tamaño que usa Argos si index.dims = 0
-      max_tokens: 32768
+      max_tokens: 4096           # el máximo del export ONNX, no el del paper
       pooling: last_token
       quant: int8
       ram_mb: 900
