@@ -112,11 +112,14 @@ más se mira** (el runner falló, o sea el servidor está mal configurado) y una
 alarma por umbral de error se dispara sin causa. El mismo número de
 `outcome="error"` no se puede comparar con el de `outcome="ok"`.
 
-### Fix propuesto
+### Fix aplicado — cerrado en la fase F5 (mcp-v2)
 
-Que `fail` **no** cuente y que el conteo quede en un solo lugar, o que `run` no
-cuente y deje el conteo en `fail`. Elegir uno: el invariante es "una llamada =
-un incremento".
+El conteo vive **en un solo lugar**: el wrapper que registra cada tool
+(`addTool`, en `serve.go`). `Deps.run` y `Deps.fail` ya no cuentan nada: el
+wrapper mira el resultado y cuenta una vez, con las labels `tool` y `status`.
+
+El invariante quedó como "una llamada = un incremento", y el test que afirmaba
+el doble conteo se invirtió y se renombró (`TestAFailedCallCountsOneError`).
 
 ---
 

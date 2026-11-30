@@ -911,10 +911,10 @@ func TestMetricsCountCalls(t *testing.T) {
 	callTool(t, cs, "db", map[string]any{"action": "rm", "name": "kb", "force": false}) // error
 
 	out := reg.Render()
-	if !strings.Contains(out, `argos_mcp_calls_total{outcome="ok"} 1`) {
+	if !strings.Contains(out, `argos_mcp_calls_total{status="ok",tool="doctor"} 1`) {
 		t.Fatalf("no ok counter in:\n%s", out)
 	}
-	if !strings.Contains(out, `argos_mcp_calls_total{outcome="error"} 1`) {
+	if !strings.Contains(out, `argos_mcp_calls_total{status="error",tool="db"} 1`) {
 		t.Fatalf("no error counter in:\n%s", out)
 	}
 }

@@ -152,7 +152,7 @@ cada tool pasa al runner: `search` (con todos los flags y sin opcionales),
 
 | Test | Qué prueba |
 |---|---|
-| `TestMetricsCountCalls` | Se cuenta `argos_mcp_calls_total{outcome="ok"}` y `{outcome="error"}` |
+| `TestMetricsCountCalls` | Se cuenta `argos_mcp_calls_total{status="ok",tool="doctor"}` y `{status="error",tool="db"}` |
 | `TestMetricsCountDaemonSearch` | Una búsqueda que va por el daemon cuenta `argos_mcp_search_total{source="daemon"}` |
 | `TestMetricsCountCLISearch` | Una búsqueda que cae al CLI local cuenta `argos_mcp_search_total{source="cli"}` y **no** cuenta `source="daemon"` |
 

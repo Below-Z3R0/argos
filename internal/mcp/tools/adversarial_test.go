@@ -444,13 +444,13 @@ func TestACommandThatFailsWithNoOutputStillReportsTheExitCode(t *testing.T) {
 	}
 }
 
-// TestTheToolCountsTheErrorsOnce documenta que una llamada fallida suma UN
-// error al contador... salvo cuando el runner falla, que suma DOS.
+// TestAFailedCallCountsOneError documenta que una llamada fallida suma UN
+// error al contador.
 //
-// BUG: la tool cuenta el error dos veces en el camino `err != nil` del runner:
-// `run` suma el fallo y después `fail` lo vuelve a sumar. Ver bugs.md,
-// BUG-02. Cuando se arregle, invertir este test.
-func TestTheToolCountsTheErrorsOnce(t *testing.T) {
+// El contador vive en el wrapper de la tool, así que cuenta la llamada una
+// sola vez: antes sumaba dos cuando el runner fallaba (BUG-02 de este
+// paquete, ya cerrado). El contador también lleva el nombre de la tool.
+func TestAFailedCallCountsOneError(t *testing.T) {
 	// Un binario que no existe: el runner devuelve err != nil.
 	r := runner.New(filepath.Join(t.TempDir(), "no-existe"), 5*time.Second, 1<<20)
 	reg := runtime.New()
@@ -460,9 +460,8 @@ func TestTheToolCountsTheErrorsOnce(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
-	// BUG: el contador de errores sube de a uno por llamada.
-	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `outcome="error"`); got != 2 {
-		t.Fatalf("error counter = %v, want 2 (BUG-02: la tool cuenta el error dos veces)", got)
+	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `status="error",tool="db"`); got != 1 {
+		t.Fatalf("error counter = %v, want 1", got)
 	}
 }
 
@@ -478,7 +477,7 @@ func TestTheToolCountsANonZeroExitOnce(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
-	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `outcome="error"`); got != 1 {
+	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `status="error",tool="db"`); got != 1 {
 		t.Fatalf("error counter = %v, want 1", got)
 	}
 }
@@ -491,7 +490,7 @@ func TestTheToolCountsTheSuccessesOnce(t *testing.T) {
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Metrics: reg})
 
 	callTool(t, cs, "db", map[string]any{"action": "list"})
-	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `outcome="ok"`); got != 1 {
+	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `status="ok",tool="db"`); got != 1 {
 		t.Fatalf("ok counter = %v, want 1", got)
 	}
 }
