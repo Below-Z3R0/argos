@@ -268,7 +268,8 @@ Ningún consumidor usa `Mode` para decidir el dispositivo de ejecución — para
 **Severidad: MEDIUM**
 **`internal/config/config.go:160-176`**
 
-**Estado: ARREGLADO** — commits `f636f9f` (precedencia) y `c95ebb9` (aviso de `config set`).
+**Estado: ARREGLADO** — commits `f636f9f` (precedencia), `c95ebb9` (aviso de `config set`)
+y `ffba67a` (el entorno no queda congelado en el archivo).
 
 **Qué cambió.** La precedencia es ahora **env > archivo > default**. `Default()` dejó de leer el
 entorno: son los valores del binario y nada más. El archivo se decodifica sobre esos defaults y
@@ -293,12 +294,21 @@ No bloquea la escritura. Para que el archivo no congele el valor del despliegue,
 escribe desde `LoadStored` (el archivo y los defaults, **sin** entorno): lo que el usuario escribió
 es lo que queda en el archivo.
 
+**El archivo tampoco se congela.** Guardar la configuración efectiva metía el valor del
+despliegue en el `config.yaml`: `init` escribía `qdrant.url: qdrant:6334` aunque el archivo
+dijera `127.0.0.1:6334`, y lo mismo `db create` y `models use`. Los tres guardan ahora la
+vista guardada (`LoadStored`: el archivo y los defaults, sin entorno) más lo que el comando
+cambió (`ffba67a`).
+
 **Tests.** `TestLoadEnvironmentOverridesFile` (el que afirmaba la precedencia vieja se invirtió y
 renombró), `TestLoadEnvironmentOverridesEachKey` (las 7 claves), `TestArgosConfigStillChoosesTheFile`,
 `TestLoadKeepsEnvironmentWhenFileOmitsTheKey`, `TestLoadIgnoresABlankEnvironment`,
 `TestLoadStoredIgnoresTheEnvironment`, `TestDefaultIgnoresTheEnvironment`,
 `TestComposeDefaultIgnoresTheEnvironment` y `TestVaultDefaultIgnoresTheEnvironment` (los tres
 últimos son los invertidos de los que fijaban que `Default()` leía el env).
+Del lado del CLI: `TestConfigSetWarnsWhenTheEnvironmentPinsTheKey`,
+`TestConfigSetDoesNotWarnWhenNoVariablePinsTheKey` y
+`TestConfigSetDoesNotFreezeTheEnvironmentInTheFile`.
 
 **Motivo técnico.** Invertir la precedencia es cambiar la semántica de `Load()`, que es
 API pública: hoy `argosctl config set paths.home X` escribe el archivo y el archivo
@@ -701,7 +711,7 @@ colección.
 |---|---|---|---|---|---|
 | BUG-3 | `paths.compose` apuntaba a `~/Documents/Github/argos`, que no existe | HIGH | `config.go:409` | **ARREGLADO** | `4a50706`, `19dc40f` |
 | BUG-2 | `index.collection` = `argos_vault` no corresponde a ninguna base | MEDIUM | `config.go:175` | **ARREGLADO** | `9ae8c11` |
-| BUG-5 | La precedencia real era `archivo > env > default` | MEDIUM | `config.go:172` | **ARREGLADO** | `f636f9f`, `c95ebb9` |
+| BUG-5 | La precedencia real era `archivo > env > default` | MEDIUM | `config.go:172` | **ARREGLADO** | `f636f9f`, `c95ebb9`, `ffba67a` |
 | BUG-4 | `resources.pause_at_pct` no lo lee nadie | LOW | `config.go:109` | **ARREGLADO** | `88409cc` |
 | BUG-6 | `paths.vault` no se validaba | LOW | `config.go:254` | **ARREGLADO** | `ceadb28` |
 | BUG-7 | `Load()` no validaba cuando el archivo no existe | LOW | `config.go:172` | **ARREGLADO** | `02eb9f3` |
