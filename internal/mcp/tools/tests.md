@@ -71,6 +71,14 @@ con error y sin contenido.
 | `TestVaultDocRejectsEmptyURI` | una URI sin path no resuelve a la raíz | `vault://doc/` | error |
 | `TestVaultDocNeedsAVault` | sin `Deps.Vault` no se lee del filesystem | `Deps{}` | error |
 
+## El prompt `buscar-y-citar` (`prompts_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestBuscarYCitarPromptIsListed` | el prompt se publica con sus argumentos | `prompts/list` | `tema` requerido y `db` opcional |
+| `TestBuscarYCitarBuildsGroundedInstructions` | el texto pide buscar, citar y admitir el vacío | `tema`, `db=knowledge` | menciona `search`, `path`, `heading`, `no devuelve resultados` |
+| `TestBuscarYCitarNeedsTema` | `tema` se exige de verdad | sin `tema` y con `tema` en blanco | error del servidor en los dos |
+
 ## La superficie (`surface_test.go`)
 
 | Test | Qué prueba | Entrada | Salida esperada |

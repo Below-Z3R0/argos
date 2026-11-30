@@ -329,6 +329,7 @@ Los flags que le importan a este paquete:
 | `auth.go` | 109 | Los tokens del servidor: la comparación en tiempo constante, el solo lectura por token y la ranura de job pesado | `Token`, `Auth`, `NewAuth`, `Identity`, `Auth.Authorize`, `Auth.Acquire` | — |
 | `serve.go` | 84 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id`; registra el resource del vault | `addTool`, `addVaultResource` | `internal/runtime` |
 | `resources.go` | 110 | Resuelve y lee un documento del vault para `vault://doc/{path}`: traversal, symlinks, rutas absolutas, extensión y tope de 1 MiB | `readVaultDoc`, `maxVaultDocBytes` | `path/filepath`, `net/url`, `os` |
+| `prompts.go` | 57 | El prompt `buscar-y-citar`: registra los argumentos, valida `tema` y arma el texto grounded | `buscarYCitarPrompt`, `buildBuscarYCitar`, `addBuscarYCitar` | `github.com/modelcontextprotocol/go-sdk/mcp` |
 
 ### Bloques de `tools.go`
 

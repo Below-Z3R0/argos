@@ -39,11 +39,11 @@ type Deps struct {
 }
 
 // Register adds the tools of the exposed families to the server, plus the
-// read-only vault resource.
+// read-only vault resource and the search-and-cite prompt.
 //
 // The families come from Deps.Groups: a nil Groups publishes everything, and
 // a set publishes only what it names. That is what the -tools flag of
-// argos-mcp moves. The resource does not depend on that surface.
+// argos-mcp moves. Resources and prompts do not depend on that surface.
 func Register(s *mcp.Server, d Deps) {
 	if d.Groups.Has(GroupSearch) {
 		addSearch(s, d)
@@ -83,6 +83,7 @@ func Register(s *mcp.Server, d Deps) {
 	// Resources and prompts are read-only: they belong to the server, not to
 	// a tool family.
 	addVaultResource(s, d)
+	addBuscarYCitar(s)
 }
 
 // addSearch registers the search tool.
