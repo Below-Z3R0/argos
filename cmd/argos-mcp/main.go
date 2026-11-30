@@ -35,6 +35,7 @@ func main() {
 	timeout := flag.Duration("timeout", 60*time.Second, "timeout por invocación del CLI")
 	jobTimeout := flag.Duration("job-timeout", 0, "timeout por job de index/eval (0 = sin límite)")
 	readOnly := flag.Bool("read-only", false, "deshabilita tools que escriben")
+	toolsFlag := flag.String("tools", "all", "superficie de tools: all o una lista de familias (search,status,jobs,...)")
 	argosd := flag.String("argosd", "http://127.0.0.1:7712", "URL de argosd para búsquedas (vacío usa el CLI)")
 	showVersion := flag.Bool("version", false, "muestra la versión")
 	flag.Parse()
@@ -54,6 +55,11 @@ func main() {
 	jobRunner := runner.New(bin, *jobTimeout, 256<<10)
 	jm := jobs.New(jobRunner, 20)
 
+	groups, err := tools.ParseGroups(*toolsFlag)
+	if err != nil {
+		log.Fatalf("argos-mcp: %v", err)
+	}
+
 	srv := mcp.NewServer(&mcp.Implementation{Name: "argos-mcp", Version: version}, nil)
 	reg := runtime.New()
 	tools.Register(srv, tools.Deps{
@@ -62,6 +68,7 @@ func main() {
 		Daemon:   daemon.New(*argosd),
 		Metrics:  reg,
 		ReadOnly: *readOnly,
+		Groups:   groups,
 	})
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{JSONResponse: true})
@@ -89,7 +96,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("argos-mcp %s escuchando en http://%s/mcp (cli: %s, read-only: %v)", version, *addr, bin, *readOnly)
+		log.Printf("argos-mcp %s escuchando en http://%s/mcp (cli: %s, read-only: %v, tools: %s)", version, *addr, bin, *readOnly, *toolsFlag)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("argos-mcp: %v", err)
 		}

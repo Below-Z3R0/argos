@@ -7,7 +7,7 @@ que solo se ven desde acá.
 Severidades: **HIGH** = resultado incorrecto o pérdida de work · **MEDIUM** =
 comportamiento engañoso o crash · **LOW** = observabilidad o ergonomia.
 
-Los tres hallazgos de acá se verificaron con sondas (`zz_probe*_test.go`) escritas
+Los hallazgos de acá se verificaron con sondas (`zz_probe*_test.go`) escritas
 para el caso, corridas y **borradas** después: el repositorio no guarda las sondas.
 
 ---
@@ -177,3 +177,38 @@ rechazar un `Deps` incompleto al arrancar, antes de registrar nada.
 - **`Runner` es un tipo concreto, no una interfaz.** Los tests usan un binario
   falso (script de shell) en lugar de un doble. Limitación de testeabilidad
   conocida.
+
+---
+
+## BUG-04 — Una tool colapsada no puede decir si su acción lee o escribe
+
+- **Severidad:** MEDIUM
+- **Ubicación:** `internal/mcp/tools/tools.go` (`addDB`, `addConfig`, `addModels`,
+  `addSnapshot`)
+- **Tipo:** pérdida de granularidad
+- **Estado:** ✅ **aceptado** — `feat(mcp): la superficie se elige con --tools y
+  el CRUD colapsado` (rama `mod/mcp-v2`).
+
+### Qué se rompe
+
+`db`, `config`, `models` y `snapshot` son una tool cada una con un `action`.
+Las anotaciones MCP son **por tool**, no por acción: la tool colapsada se
+declara como escritura (`readOnlyHint: false`) y, si alguna de sus acciones
+borra, como destructiva.
+
+El efecto: un cliente que auto-aprueba las lecturas tiene que pedir
+confirmación también para `db` con `action=list`, que solo lee.
+
+### Por qué se acepta
+
+El precio de la granularidad es el contexto: 24 tools publicaban 7 KB de
+schema en cada request mientras el cliente estaba conectado. 13 tools con
+`action` es la mitad. El cliente ve las acciones en la descripción y en el
+enum del schema, y el servidor sigue aplicando el modo solo lectura por
+acción: lo que se perdió es la *pista* para el cliente, no la protección.
+
+### Alternativa descartada
+
+Dejar 24 tools y que el perfil remoto los recorte. Se perdió en la práctica:
+la superficie por defecto es la que paga el agente local, y el recorte por
+`-tools` alcanza solo cuando el cliente remoto elige el perfil chico.

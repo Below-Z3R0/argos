@@ -25,7 +25,7 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 96.6% de statements del paquete
-Tests:     43 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida)
+Tests:     50 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -53,6 +53,19 @@ Tests:     43 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de s
 | `TestDBInfoStructuredContent` | `db_info` devuelve el detalle tipado | detalle del CLI | `db` con name, source, model, dims, quant, files, chunks |
 | `TestDBListWithAnUnknownTableHasNoStructure` | una tabla desconocida no se inventa | texto que no es tabla | texto crudo + `warning`, sin `dbs` |
 | `TestJobStatusStructuredContent` | `job_status` devuelve el job tipado | job terminado | `id`, `done` y el resto de los campos |
+
+## La superficie (`surface_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestAllGroupsPublishEveryTool` | la superficie completa publica 13 tools | `all` | los 13 nombres, uno por tool |
+| `TestTheRemoteProfilePublishesFiveTools` | el perfil remoto publica 5 tools | `search,status,jobs` | search, service_status y los tres jobs |
+| `TestNilGroupsMeansEverything` | un `Groups` nil publica todo | `nil` | 13 tools |
+| `TestParseGroupsRejectsAnUnknownFamily` | una familia mal escrita no pasa | `search,busqueda` | error que nombra la familia |
+| `TestParseGroupsRejectsAnEmptySpec` | un flag vacío no pasa | `""` | error |
+| `TestParseGroupsAllIsEveryFamily` | `all` son todas las familias | `all` | 11 familias |
+| `TestTheCollapsedToolsCarryTheirAction` | las familias colapsadas son 4 tools | `db,config,models,snapshot` | 4 tools con nombre de familia |
+| `TestTheActionEnumIsInTheSchema` | el cliente ve las acciones en el schema | el catálogo | la descripción de `action` lista las acciones |
 
 ## Casos
 

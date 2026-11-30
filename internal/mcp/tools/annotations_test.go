@@ -49,9 +49,8 @@ func TestEveryToolHasAnnotations(t *testing.T) {
 // auto-approves reads must not be asked to approve one of these.
 func TestReadOnlyToolsAreMarkedAsSuch(t *testing.T) {
 	reads := []string{
-		"search", "service_status", "db_list", "db_info", "models_catalog",
-		"job_status", "job_list", "doctor", "paths", "config_get",
-		"snapshot_list", "eval",
+		"search", "service_status", "job_status", "job_list", "doctor",
+		"paths", "eval",
 	}
 	byName := toolMap(t)
 	for _, name := range reads {
@@ -72,9 +71,7 @@ func TestReadOnlyToolsAreMarkedAsSuch(t *testing.T) {
 // look like reads, or a client would auto-approve them.
 func TestWriteToolsAreNotMarkedAsReadOnly(t *testing.T) {
 	writes := []string{
-		"db_create", "db_rm", "config_set", "models_install", "models_use",
-		"models_load", "models_unload", "index", "snapshot_create",
-		"snapshot_delete", "snapshot_restore", "job_cancel",
+		"db", "config", "models", "snapshot", "index", "job_cancel",
 	}
 	byName := toolMap(t)
 	for _, name := range writes {
@@ -91,7 +88,7 @@ func TestWriteToolsAreNotMarkedAsReadOnly(t *testing.T) {
 // TestDestructiveToolsAreMarked pins the four tools that destroy data: a
 // client asks the user before calling them.
 func TestDestructiveToolsAreMarked(t *testing.T) {
-	destructive := []string{"db_rm", "snapshot_delete", "snapshot_restore", "config_set"}
+	destructive := []string{"db", "config", "snapshot"}
 	byName := toolMap(t)
 	for _, name := range destructive {
 		tool := byName[name]
@@ -118,7 +115,7 @@ func TestDestructiveToolsAreMarked(t *testing.T) {
 // TestIdempotentToolsAreMarked pins the tools that can be called twice with
 // the same effect.
 func TestIdempotentToolsAreMarked(t *testing.T) {
-	idempotent := []string{"models_load", "config_get", "config_set", "job_cancel"}
+	idempotent := []string{"models", "config", "job_cancel"}
 	byName := toolMap(t)
 	for _, name := range idempotent {
 		if !byName[name].Annotations.IdempotentHint {
