@@ -1,6 +1,6 @@
 # internal/mcp/tools
 
-Registro de las **24 tools MCP** que exponen Argos. Cada tool traduce una llamada MCP en
+Registro de las **13 tools MCP** que exponen Argos. Cada tool traduce una llamada MCP en
 una invocación de `argosctl` o en una petición HTTP a `argosd`, y devuelve la salida
 cruda del CLI o el JSON del daemon.
 
@@ -38,25 +38,29 @@ flag de solo lectura.
 
 ## Features
 
-### Las 24 tools
+### Las 13 tools
 
-Registro en `Register` (`tools.go:35`). Todas reciben un `Deps` con el runner, el gestor
-de jobs, el cliente de `argosd`, el registro de métricas y el flag de solo lectura.
+Registro en `Register` (`tools.go`). Todas reciben un `Deps` con el runner, el
+gestor de jobs, el cliente de `argosd`, el registro de métricas, el flag de solo
+lectura y las familias que el servidor publica.
 
 | Tool | Qué ejecuta | Camino |
 |---|---|---|
 | `search` | `argosd`; si no responde, `argosctl search --json --local` | daemon primero, CLI de respaldo |
 | `service_status` | `GET /v1/status` | daemon |
-| `db_list` · `db_info` | `argosctl db list` · `db info <name>` | CLI |
-| `db_create` · `db_rm` | `argosctl db create <path>` · `db rm <name> --force` | CLI, escriben |
-| `models_load` · `models_unload` | `POST /v1/models/load` · `/unload` | daemon |
-| `models_install` · `models_use` · `models_catalog` | `argosctl models install --yes <id>` · `use <id>` · `catalog` | CLI |
+| `db` (`list`·`info`·`create`·`rm`) | `argosctl db list` · `info <name>` · `create <path>` · `rm <name> --force` | CLI |
+| `models` (`load`·`unload`·`install`·`use`·`catalog`) | `POST /v1/models/load` · `/unload` · `argosctl models install --yes <id>` · `use <id>` · `catalog` | daemon o CLI |
+| `config` (`get`·`set`) | `argosctl config get <key>` · `set <key> <value>` | CLI |
+| `snapshot` (`create`·`list`·`delete`·`restore`) | `argosctl snapshot ...` | CLI |
 | `index` | job, o `argosctl index --dry-run` si `dry_run` | job o CLI |
 | `eval` | job | job |
 | `job_status` · `job_list` · `job_cancel` | — | `internal/mcp/jobs` |
-| `config_get` · `config_set` | `argosctl config get <key>` · `set <key> <value>` | CLI |
-| `snapshot_create` · `snapshot_list` · `snapshot_delete` · `snapshot_restore` | `argosctl snapshot ...` | CLI |
 | `doctor` · `paths` | `argosctl doctor` · `paths` | CLI |
+
+**Las familias** (`surface.go`) son lo que el flag `--tools` mueve:
+`search`, `status`, `jobs`, `db`, `config`, `models`, `snapshot`, `index`,
+`eval`, `doctor`, `paths`. `all` publica todas; `search,status,jobs` publica
+las 5 tools del perfil remoto.
 
 **Entrada:** los `*Input` de abajo, con el schema JSON que el SDK publica al cliente.
 **Salida:** el `TextContent` con la salida cruda del CLI, o el JSON del daemon tal cual
@@ -225,6 +229,7 @@ Los flags que le importan a este paquete:
 | `--argosctl` | `PATH` o el repo hermano | Binario que ejecuta el runner |
 | `--argosd` | `http://127.0.0.1:7712` | URL del daemon; **vacío** desactiva el daemon y deja solo el CLI |
 | `--read-only` | `false` | Bloquea las tools que escriben |
+| `--tools` | `all` | Publica solo las familias nombradas (`search,status,jobs`) |
 | `--timeout` | `60s` | Timeout por llamada al CLI |
 | `--job-timeout` | `0` (sin límite) | Timeout por job de `index`/`eval` |
 | `--addr` | `127.0.0.1:7711` | Dirección de escucha |
@@ -233,20 +238,22 @@ Los flags que le importan a este paquete:
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `tools.go` | 598 | Registra las 24 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `DBNameInput`, `EvalInput`, `DBCreateInput`, `IndexInput`, `DBOptInput`, `SnapshotInput`, `DBRmInput`, `JobInput`, `CatalogInput`, `ModelKindInput`, `ModelInput`, `ConfigInput`, `ConfigSetInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `tools.go` | 638 | Registra las 13 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `EvalInput`, `IndexInput`, `SnapshotInput`, `JobInput`, `DBInput`, `ConfigInput`, `ModelsInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
 | `output.go` | 355 | Los tipos de salida estructurada, el presupuesto de la respuesta y los parsers del JSON del daemon y de la tabla del CLI | `SearchOutput`, `SearchHit`, `DBOutput`, `DBMeta`, `JobOutput` | `internal/mcp/jobs` |
+| `surface.go` | 98 | Las familias de tools y el flag `-tools`: qué se publica y qué no | `Group`, `Groups`, `AllGroups`, `ParseGroups` | — |
 
 ### Bloques de `tools.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `Register` | 35–408 | Las 24 tools: cada closure valida lo suyo (solo lectura, `force`, clave permitida), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
-| tipos de entrada | 410–494 | Los 15 `*Input` con su `jsonschema`; el contrato que ve el cliente |
-| helpers | 496–598 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+| `Register` | 43–80 | Publica las tools de las familias que el servidor expone: una línea por familia |
+| las tools | 82–463 | Una función por tool: valida lo suyo (solo lectura, `force`, clave permitida, acción), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
+| tipos de entrada | 465–534 | Los 8 `*Input` con su `jsonschema`; el contrato que ve el cliente |
+| helpers | 536–638 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
 
-`Register` es el bloque grande: 374 de las 598 líneas. Cada tool son ~15 líneas de
-closure; el patrón es siempre el mismo (validar → armar args → ejecutar → envolver), y
-por eso el bloque grew sin necesidad de un archivo por familia.
+Las tools viven en una función cada una: colapsar una familia en una tool con
+`action` las dejó en un solo lugar, y el patrón (validar → armar args →
+ejecutar → envolver) se ve de un vistazo.
 
 ## Decisiones
 

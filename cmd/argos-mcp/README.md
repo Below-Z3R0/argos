@@ -55,11 +55,42 @@ viven dos rutas propias:
 - **Errores:** los del protocolo los maneja el SDK; los de negocio son los del
   CLI o del servicio, y vuelven como error de tool.
 
-### 24 tools
+### La superficie: 13 tools, o las 5 del perfil remoto
 
 Las registra `internal/mcp/tools` (`tools.Register`) con un `Deps` que lleva el
-runner, el gestor de jobs, el cliente de `argosd`, el registro de métricas y el
-flag de solo lectura. La lista completa está en `internal/mcp/README.md`.
+runner, el gestor de jobs, el cliente de `argosd`, el registro de métricas, el
+flag de solo lectura y las **familias** que el servidor publica.
+
+El flag `--tools` mueve esa superficie:
+
+| Valor | Tools | Para qué |
+|---|---|---|
+| `all` (defecto) | 13 | el agente local, con todo a mano |
+| `search,status,jobs` | 5 | el acceso remoto: buscar, ver el estado y los jobs |
+
+Cada tool publica el `tools/list` completo en cada request mientras el cliente
+está conectado: 13 tools es la mitad de contexto que 24. El perfil remoto son
+5.
+
+### 13 tools
+
+| Tool | Qué hace |
+|---|---|
+| `search` | busca pasajes |
+| `service_status` | estado de `argosd` |
+| `job_status` · `job_list` · `job_cancel` | los jobs de indexado y eval |
+| `db` | `action=list\|info\|create\|rm` |
+| `config` | `action=get\|set` |
+| `models` | `action=load\|unload\|install\|use\|catalog` |
+| `snapshot` | `action=create\|list\|delete\|restore` |
+| `index` · `eval` | indexar y evaluar (jobs) |
+| `doctor` · `paths` | diagnóstico y rutas |
+
+Las familias de `db`, `config`, `models` y `snapshot` están **colapsadas**: una
+tool con un `action` en vez de cuatro o cinco tools con el mismo nombre de
+familia. Lo que se pierde es el hint por tool (una tool con acciones de
+lectura y de escritura se declara como escritura); lo que se gana es el
+contexto que el agente no gasta en nombres y schemas repetidos.
 
 ### Dos runners, dos timeouts
 
@@ -97,7 +128,7 @@ flags se corre.
 
 | Dependencia | Para qué |
 |---|---|
-| `internal/mcp/tools` | `tools.Register` y `tools.Deps`: las 24 tools |
+| `internal/mcp/tools` | `tools.Register` y `tools.Deps`: las 13 tools y las familias que publica |
 | `internal/mcp/runner` | `runner.New`: invocar el binario de `argosctl` y capturar su salida |
 | `internal/mcp/jobs` | `jobs.New`: los jobs en segundo plano (índice y eval) |
 | `internal/mcp/daemon` | `daemon.New`: el cliente HTTP de `argosd` |
@@ -108,7 +139,7 @@ flags se corre.
 
 ```bash
 argos-mcp [--addr host:puerto] [--argosctl /ruta/al/binario] \
-          [--timeout 60s] [--job-timeout 0] [--read-only] \
+          [--timeout 60s] [--job-timeout 0] [--read-only] [--tools all] \
           [--argosd http://127.0.0.1:7712] [--version]
 ```
 
@@ -119,6 +150,7 @@ argos-mcp [--addr host:puerto] [--argosctl /ruta/al/binario] \
 | `--timeout` | `60s` | Timeout por invocación del CLI |
 | `--job-timeout` | `0` (sin límite) | Timeout por job de index o eval |
 | `--read-only` | `false` | Deshabilita las tools que escriben |
+| `--tools` | `all` | Superficie de tools: `all` o una lista de familias (`search,status,jobs`) |
 | `--argosd` | `http://127.0.0.1:7712` | URL de `argosd` para las búsquedas; vacío usa el CLI |
 | `--version` | — | Muestra la versión y sale |
 
@@ -138,7 +170,7 @@ argos-mcp --read-only
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `main.go` | 120 | Arranca el servidor MCP: resuelve el binario del CLI, arma los dos runners, el gestor de jobs y el cliente del daemon, registra las 24 tools y sirve `/mcp`, `/healthz` y `/metrics` hasta que llegue una señal | El binario `argos-mcp`; nada importable (`package main`) | `internal/mcp/tools`, `internal/mcp/runner`, `internal/mcp/jobs`, `internal/mcp/daemon`, `internal/runtime` |
+| `main.go` | 127 | Arranca el servidor MCP: resuelve el binario del CLI, arma los dos runners, el gestor de jobs y el cliente del daemon, publica las familias que pide `--tools` y sirve `/mcp`, `/healthz` y `/metrics` hasta que llegue una señal | El binario `argos-mcp`; nada importable (`package main`) | `internal/mcp/tools`, `internal/mcp/runner`, `internal/mcp/jobs`, `internal/mcp/daemon`, `internal/runtime` |
 
 ## Decisiones
 

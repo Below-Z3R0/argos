@@ -206,7 +206,7 @@ esac
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5)})
 
-	res := callTool(t, cs, "db_list", nil)
+	res := callTool(t, cs, "db", map[string]any{"action": "list"})
 	out, ok := res.StructuredContent.(map[string]any)
 	if !ok {
 		t.Fatalf("no structured content: %#v", res.StructuredContent)
@@ -247,7 +247,7 @@ esac
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5)})
 
-	res := callTool(t, cs, "db_info", map[string]any{"name": "kb"})
+	res := callTool(t, cs, "db", map[string]any{"action": "info", "name": "kb"})
 	out, ok := res.StructuredContent.(map[string]any)
 	if !ok {
 		t.Fatalf("no structured content: %#v", res.StructuredContent)
@@ -271,7 +271,7 @@ func TestDBListWithAnUnknownTableHasNoStructure(t *testing.T) {
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5)})
 
-	res := callTool(t, cs, "db_list", nil)
+	res := callTool(t, cs, "db", map[string]any{"action": "list"})
 	out, ok := res.StructuredContent.(map[string]any)
 	if !ok {
 		t.Fatalf("no structured content: %#v", res.StructuredContent)
