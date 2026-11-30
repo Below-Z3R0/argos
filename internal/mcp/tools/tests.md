@@ -108,6 +108,7 @@ El golden se regenera con `UPDATE_GOLDEN=1 go test ./internal/mcp/tools/ -run Go
 | `TestConfigSetRejectsUnknownKey` | `allowedKey` acepta claves conocidas y rechaza las demás | `index.dims` / `some.unknown` | Acepta la primera, rechaza la segunda |
 | `TestConfigSetRejectsUnknownKeyOverMCP` | Lo mismo, pero por el camino MCP completo | `unknown.key` | Error `no permitida` y **0 llamadas** al CLI |
 | `TestSearchUsesDaemonWhenAvailable` | Con daemon vivo, `search` va al daemon | `query=x` | El hit viene del daemon, no del CLI |
+| `TestSearchOverTheDaemonCarriesThePathPrefix` | **BUG-01 cerrado** (invierte `...LosesThePathPrefix`): el body lleva `path_prefix` | `query=hola`, `path_prefix=work` | `path_prefix:"work"` en el JSON del daemon; 0 llamadas al CLI |
 | `TestToolArgumentAssembly` | **El argv exacto** de cada tool (20 casos en tabla) | Flags de `search`, `db`, `models`, `config`, `snapshot`, `doctor`, `paths`, `index` | Cada argv, comparado con `reflect.DeepEqual` |
 | `TestIndexWithoutDryRunRunsAsJob` | `index` sin `dry_run` arranca un **job** y devuelve `job_id` | `db`, `path`, `full` | JSON con `id`; argv `index --db kb --path /tmp/x --full` |
 | `TestEvalRunsAsJob` | `eval` arranca un job | `db`, `file`, `k`, `rerank`, `mode` | JSON con `id`; argv `eval --file q.yaml --db kb --k 5 --rerank off --mode dense` |

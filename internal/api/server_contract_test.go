@@ -280,6 +280,51 @@ func TestSearchForwardsWholeRequest(t *testing.T) {
 	}
 }
 
+func TestSearchPathPrefixBecomesTheDirsFilter(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/search", `{"query":"hola","path_prefix":"/work/"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := eng.lastReq.Filter["dirs"]; got != "work" {
+		t.Fatalf("filter.dirs = %q, want work", got)
+	}
+}
+
+func TestSearchPathPrefixWinsOverTheDirsFilter(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/search", `{"query":"hola","path_prefix":"work","filter":{"dirs":"learning","lang":"es"}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := eng.lastReq.Filter["dirs"]; got != "work" {
+		t.Fatalf("filter.dirs = %q, path_prefix must win", got)
+	}
+	if got := eng.lastReq.Filter["lang"]; got != "es" {
+		t.Fatalf("the other filters must survive, got %q", got)
+	}
+}
+
+func TestSearchWithoutPathPrefixKeepsTheDirsFilter(t *testing.T) {
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
+	defer srv.Close()
+
+	resp := post(t, srv, "/v1/search", `{"query":"hola","filter":{"dirs":"learning"}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := eng.lastReq.Filter["dirs"]; got != "learning" {
+		t.Fatalf("filter.dirs = %q, want learning", got)
+	}
+}
+
 func TestSearchSetsTwoMinuteTimeout(t *testing.T) {
 	eng := &stubEngine{}
 	srv := httptest.NewServer(New(eng).Handler())

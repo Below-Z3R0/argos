@@ -71,6 +71,9 @@ tool nunca devuelve `error` de Go al SDK.
 
 - **Entrada:** `SearchInput` (12 campos).
 - **Salida:** el JSON crudo de `argosd`, sin re-mapeo.
+- **El body al daemon:** lleva todos los campos, incluido `path_prefix`; `argosd` lo
+  traduce a `filter["dirs"]`, la misma semántica que `argosctl --path-prefix`. Sin eso
+  el filtro de carpeta se perdía en silencio (BUG-01, cerrado).
 - **Errores:** si `argosd` **responde con un status distinto de 200**, ese error es la
   respuesta: se propaga con su status y su cuerpo y **no** se corre el CLI. Si
   `argosd` **no responde** (error de transporte), se registra en el log y la búsqueda
