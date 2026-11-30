@@ -18,7 +18,7 @@ sirve para el job largo y el corto.
 
 ```
 Cobertura: 96.9 % de statements del paquete
-Tests:     26 funciones (6 originales + 20 adversariales)
+Tests:     29 funciones (6 originales + 20 adversariales + 3 de la foto)
 ```
 
 ## Casos
@@ -31,6 +31,14 @@ Tests:     26 funciones (6 originales + 20 adversariales)
 | `TestUnknownJob` | Un id inexistente no existe | `Get("nope")` | `ok` es `false` |
 | `TestGetWindowPaginatesOutput` | La salida se pagina por bytes | salida de 10 bytes | Ventana completa: `TotalBytes` 10, `Output` completa, `More` false. Ventana de 4: `Output` "0123", `More` true. Cola: "456789", `More` false |
 | `TestGetWindowClampsOffsetAndLimit` | Un rango inválido se acota y no entra en panic | `GetWindow(id, -5, -1)` | `ok` true, `Offset` 0; un id inexistente devuelve `ok` false |
+
+## La foto del job (`snapshot_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestStartReturnsASnapshotNotTheLiveJob` | `Start` no devuelve el struct que la goroutine muta (carrera de datos, BUG-01) | job con `sleep 0.05` | el `*Job` devuelto se puede serializar sin carrera mientras el job corre |
+| `TestStartSnapshotDoesNotChangeWhileTheJobRuns` | la foto queda congelada en el arranque | job con `sleep 0.05` | la foto tiene `Done` false después de que el job terminó |
+| `TestGetReturnsACopy` | `Get` también devuelve una copia | job terminado | mutar la copia no cambia el estado del manager |
 
 ## Los adversariales (`adversarial_test.go`)
 

@@ -63,6 +63,9 @@ func (m *Manager) Start(ctx context.Context, args ...string) (*Job, error) {
 	m.order = append(m.order, id)
 	m.cancels[id] = cancel
 	evicted := m.evictLocked()
+	// The caller gets a snapshot, not the live job: the goroutine below keeps
+	// writing to it, and a caller that marshals it would race with that.
+	snapshot := *job
 	m.mu.Unlock()
 	_ = evicted
 
@@ -90,7 +93,7 @@ func (m *Manager) Start(ctx context.Context, args ...string) (*Job, error) {
 		// running, and the limit must hold once they finish.
 		m.evictLocked()
 	}()
-	return job, nil
+	return &snapshot, nil
 }
 
 // Cancel stops a running job. It returns false when the id is unknown or the

@@ -55,11 +55,58 @@ viven dos rutas propias:
 - **Errores:** los del protocolo los maneja el SDK; los de negocio son los del
   CLI o del servicio, y vuelven como error de tool.
 
-### 24 tools
+### La superficie: 13 tools, o las 5 del perfil remoto
 
 Las registra `internal/mcp/tools` (`tools.Register`) con un `Deps` que lleva el
-runner, el gestor de jobs, el cliente de `argosd`, el registro de métricas y el
-flag de solo lectura. La lista completa está en `internal/mcp/README.md`.
+runner, el gestor de jobs, el cliente de `argosd`, el registro de métricas, el
+flag de solo lectura y las **familias** que el servidor publica.
+
+El flag `--tools` mueve esa superficie:
+
+| Valor | Tools | Para qué |
+|---|---|---|
+| `all` (defecto) | 13 | el agente local, con todo a mano |
+| `search,status,jobs` | 5 | el acceso remoto: buscar, ver el estado y los jobs |
+
+Cada tool publica el `tools/list` completo en cada request mientras el cliente
+está conectado: 13 tools es la mitad de contexto que 24. El perfil remoto son
+5.
+
+#### La medición (por HTTP, con el binario)
+
+`initialize` + `tools/list` contra el binario, en `127.0.0.1:7799`:
+
+| Superficie | Tools | Bytes del `tools/list` | Tokens (≈) |
+|---|---|---|---|
+| antes (24 tools, sin anotaciones) | 24 | 8.227 | 2.057 |
+| `-tools all` (hoy) | 13 | 7.738 | 1.934 |
+| `-tools search,status,jobs` | 5 | 3.168 | 792 |
+
+Los bytes bajan **489** contra la versión de antes, y las tools **11** menos.
+El schema pesa un poco más por tool porque cada una declara sus anotaciones
+(`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`):
+eso es lo que permite que el cliente sepa qué tool es de escritura sin
+preguntar. El perfil remoto es el que de verdad recorta: **-59%** de los bytes.
+
+### 13 tools
+
+| Tool | Qué hace |
+|---|---|
+| `search` | busca pasajes |
+| `service_status` | estado de `argosd` |
+| `job_status` · `job_list` · `job_cancel` | los jobs de indexado y eval |
+| `db` | `action=list\|info\|create\|rm` |
+| `config` | `action=get\|set` |
+| `models` | `action=load\|unload\|install\|use\|catalog` |
+| `snapshot` | `action=create\|list\|delete\|restore` |
+| `index` · `eval` | indexar y evaluar (jobs) |
+| `doctor` · `paths` | diagnóstico y rutas |
+
+Las familias de `db`, `config`, `models` y `snapshot` están **colapsadas**: una
+tool con un `action` en vez de cuatro o cinco tools con el mismo nombre de
+familia. Lo que se pierde es el hint por tool (una tool con acciones de
+lectura y de escritura se declara como escritura); lo que se gana es el
+contexto que el agente no gasta en nombres y schemas repetidos.
 
 ### Dos runners, dos timeouts
 
@@ -72,6 +119,33 @@ rápidas.
 - **Salida:** el mismo formato de salida que el CLI.
 - **Errores:** un timeout de tool es un error de tool con el mensaje del
   runner.
+
+### Los tokens: `--token-file`
+
+El servidor acepta un archivo de tokens, uno por línea:
+
+```
+# el token de escritura
+secreto-de-escritura
+# el token de solo lectura
+secreto-de-lectura:ro
+```
+
+- **Entrada:** `Authorization: Bearer <token>`.
+- **Salida:** sin token válido, la respuesta es **401** con
+  `WWW-Authenticate: Bearer`.
+- **Errores:** un archivo que no existe o que no tiene tokens deja al servidor
+  sin arrancar: es un error de configuración, no un servidor abierto.
+- **El `:ro`:** ese token puede buscar y leer, pero no escribe.
+- **El rate limit:** un `index` o un `eval` por token a la vez; el segundo
+  recibe **429**.
+- **Sin `--token-file`** el servidor no pide credenciales: escucha en loopback.
+- **Solo `/mcp` pide token.** `/healthz` y `/metrics` quedan abiertas: el
+  liveness del contenedor y el scrape no llevan credenciales.
+
+Cada request lleva un `X-Request-Id`: si el cliente no manda uno, el servidor
+lo genera, lo devuelve en el header y lo loguea. Las tools lo loguean con el
+nombre de la tool, para poder correlacionar.
 
 ### Solo lectura
 
@@ -97,7 +171,7 @@ flags se corre.
 
 | Dependencia | Para qué |
 |---|---|
-| `internal/mcp/tools` | `tools.Register` y `tools.Deps`: las 24 tools |
+| `internal/mcp/tools` | `tools.Register` y `tools.Deps`: las 13 tools y las familias que publica |
 | `internal/mcp/runner` | `runner.New`: invocar el binario de `argosctl` y capturar su salida |
 | `internal/mcp/jobs` | `jobs.New`: los jobs en segundo plano (índice y eval) |
 | `internal/mcp/daemon` | `daemon.New`: el cliente HTTP de `argosd` |
@@ -108,7 +182,7 @@ flags se corre.
 
 ```bash
 argos-mcp [--addr host:puerto] [--argosctl /ruta/al/binario] \
-          [--timeout 60s] [--job-timeout 0] [--read-only] \
+          [--timeout 60s] [--job-timeout 0] [--read-only] [--tools all] \
           [--argosd http://127.0.0.1:7712] [--version]
 ```
 
@@ -119,6 +193,7 @@ argos-mcp [--addr host:puerto] [--argosctl /ruta/al/binario] \
 | `--timeout` | `60s` | Timeout por invocación del CLI |
 | `--job-timeout` | `0` (sin límite) | Timeout por job de index o eval |
 | `--read-only` | `false` | Deshabilita las tools que escriben |
+| `--tools` | `all` | Superficie de tools: `all` o una lista de familias (`search,status,jobs`) |
 | `--argosd` | `http://127.0.0.1:7712` | URL de `argosd` para las búsquedas; vacío usa el CLI |
 | `--version` | — | Muestra la versión y sale |
 
@@ -138,7 +213,8 @@ argos-mcp --read-only
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `main.go` | 120 | Arranca el servidor MCP: resuelve el binario del CLI, arma los dos runners, el gestor de jobs y el cliente del daemon, registra las 24 tools y sirve `/mcp`, `/healthz` y `/metrics` hasta que llegue una señal | El binario `argos-mcp`; nada importable (`package main`) | `internal/mcp/tools`, `internal/mcp/runner`, `internal/mcp/jobs`, `internal/mcp/daemon`, `internal/runtime` |
+| `main.go` | 138 | Arranca el servidor MCP: resuelve el binario del CLI, arma los dos runners, el gestor de jobs y el cliente del daemon, publica las familias que pide `--tools` y sirve `/mcp`, `/healthz` y `/metrics` hasta que llegue una señal | El binario `argos-mcp`; nada importable (`package main`) | `internal/mcp/tools`, `internal/mcp/runner`, `internal/mcp/jobs`, `internal/mcp/daemon`, `internal/runtime` |
+| `auth.go` | 95 | El archivo de tokens, el middleware que responde 401 y el que pone el `X-Request-Id` en cada request | `loadTokens`, `authMiddleware`, `requestIDMiddleware` | `internal/mcp/tools` |
 
 ## Decisiones
 
@@ -151,6 +227,14 @@ argos-mcp --read-only
   cliente lance el binario y muere con él.
 - **Costo:** el servidor escucha en un puerto y hay que protegerlo; por
   eso `--read-only` existe.
+
+### El token se compara en tiempo constante
+
+- **Por qué:** un token válido que se parece a otro no puede medir cuánto
+  tardó la comparación: si el servidor salta al primer token que coincide, el
+  tiempo de respuesta dice cuál es.
+- **Alternativa descartada:** comparar con `==` y salir en el primer match.
+- **Costo:** se comparan todos los tokens de la lista, siempre.
 
 ### Dos runners con timeouts distintos
 

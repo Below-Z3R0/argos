@@ -1,6 +1,6 @@
 # internal/mcp/tools
 
-Registro de las **24 tools MCP** que exponen Argos. Cada tool traduce una llamada MCP en
+Registro de las **13 tools MCP** que exponen Argos. Cada tool traduce una llamada MCP en
 una invocación de `argosctl` o en una petición HTTP a `argosd`, y devuelve la salida
 cruda del CLI o el JSON del daemon.
 
@@ -38,25 +38,29 @@ flag de solo lectura.
 
 ## Features
 
-### Las 24 tools
+### Las 13 tools
 
-Registro en `Register` (`tools.go:35`). Todas reciben un `Deps` con el runner, el gestor
-de jobs, el cliente de `argosd`, el registro de métricas y el flag de solo lectura.
+Registro en `Register` (`tools.go`). Todas reciben un `Deps` con el runner, el
+gestor de jobs, el cliente de `argosd`, el registro de métricas, el flag de solo
+lectura y las familias que el servidor publica.
 
 | Tool | Qué ejecuta | Camino |
 |---|---|---|
 | `search` | `argosd`; si no responde, `argosctl search --json --local` | daemon primero, CLI de respaldo |
 | `service_status` | `GET /v1/status` | daemon |
-| `db_list` · `db_info` | `argosctl db list` · `db info <name>` | CLI |
-| `db_create` · `db_rm` | `argosctl db create <path>` · `db rm <name> --force` | CLI, escriben |
-| `models_load` · `models_unload` | `POST /v1/models/load` · `/unload` | daemon |
-| `models_install` · `models_use` · `models_catalog` | `argosctl models install --yes <id>` · `use <id>` · `catalog` | CLI |
+| `db` (`list`·`info`·`create`·`rm`) | `argosctl db list` · `info <name>` · `create <path>` · `rm <name> --force` | CLI |
+| `models` (`load`·`unload`·`install`·`use`·`catalog`) | `POST /v1/models/load` · `/unload` · `argosctl models install --yes <id>` · `use <id>` · `catalog` | daemon o CLI |
+| `config` (`get`·`set`) | `argosctl config get <key>` · `set <key> <value>` | CLI |
+| `snapshot` (`create`·`list`·`delete`·`restore`) | `argosctl snapshot ...` | CLI |
 | `index` | job, o `argosctl index --dry-run` si `dry_run` | job o CLI |
 | `eval` | job | job |
 | `job_status` · `job_list` · `job_cancel` | — | `internal/mcp/jobs` |
-| `config_get` · `config_set` | `argosctl config get <key>` · `set <key> <value>` | CLI |
-| `snapshot_create` · `snapshot_list` · `snapshot_delete` · `snapshot_restore` | `argosctl snapshot ...` | CLI |
 | `doctor` · `paths` | `argosctl doctor` · `paths` | CLI |
+
+**Las familias** (`surface.go`) son lo que el flag `--tools` mueve:
+`search`, `status`, `jobs`, `db`, `config`, `models`, `snapshot`, `index`,
+`eval`, `doctor`, `paths`. `all` publica todas; `search,status,jobs` publica
+las 5 tools del perfil remoto.
 
 **Entrada:** los `*Input` de abajo, con el schema JSON que el SDK publica al cliente.
 **Salida:** el `TextContent` con la salida cruda del CLI, o el JSON del daemon tal cual
@@ -75,6 +79,92 @@ tool nunca devuelve `error` de Go al SDK.
 La distinción es la que sostiene el contrato: un error del daemon **es** la respuesta del
 daemon; el fallback al CLI solo existe para el daemon inalcanzable.
 
+### Las anotaciones de cada tool
+
+Cada tool publica sus `annotations`: el `title` que ve el cliente y los cuatro
+hints que le dicen si puede auto-aprobar la llamada.
+
+| Hint | Qué significa |
+|---|---|
+| `readOnlyHint` | la tool no modifica el entorno |
+| `destructiveHint` | la tool borra datos (pide confirmación) |
+| `idempotentHint` | llamarla dos veces con lo mismo tiene el mismo efecto |
+| `openWorldHint` | la tool toca entidades externas (red) |
+
+- **Lecturas** (`readOnlyHint: true`): `search`, `service_status`, `db_list`,
+  `db_info`, `models_catalog`, `job_status`, `job_list`, `doctor`, `paths`,
+  `config_get`, `snapshot_list`, `eval`.
+- **Escrituras** (`readOnlyHint: false`): las demás.
+- **Destructivas** (`destructiveHint: true`): `db_rm`, `snapshot_delete`,
+  `snapshot_restore`, `config_set`.
+- **Idempotentes** (`idempotentHint: true`): `models_load`, `config_get`,
+  `config_set`, `job_cancel`.
+- **Mundo abierto** (`openWorldHint: true`): solo `models_install`, que baja
+  el modelo de la red. Las demás hablan con el vault local.
+
+Las anotaciones son **una promesa del servidor**, no un permiso: el modo solo
+lectura sigue siendo lo que impide escribir (`Deps.ReadOnly`).
+
+### La salida estructurada y el presupuesto
+
+Cuatro lecturas devuelven **además** del texto un objeto tipado
+(`structuredContent`), que es lo que un cliente puede ordenar, truncar y
+renderizar sin re-parsear un string:
+
+| Tool | `structuredContent` | De dónde sale |
+|---|---|---|
+| `search` | `SearchOutput` | el JSON del daemon, decodificado |
+| `db_list` · `db_info` | `DBOutput` | la tabla y el detalle que imprime el CLI |
+| `job_status` | `JobOutput` | el job del manager |
+
+El texto sigue siendo lo que era: el JSON crudo del daemon o la salida del
+CLI. Es la compatibilidad: un cliente viejo que solo lee texto no cambia.
+
+**El presupuesto de la respuesta** es lo que hace que el MCP valga lo que
+cuesta:
+
+| Regla | Valor | Qué hace |
+|---|---|---|
+| `k` por defecto | 5 | sin `k`, el cliente recibe 5 passages, no 20 |
+| `k` máximo | 20 | pedir más es un **error**, no una respuesta más chica |
+| `snippet` | 400 caracteres | el texto de un passage se corta en un límite de rune |
+| `truncated` | `true` + `total` | el cliente sabe que recortó y cuántos había |
+
+- **Lo que no parsea no se inventa.** Si el daemon contesta algo que no es
+  JSON, la tool devuelve el texto crudo y un `warning` en el
+  `structuredContent`: nunca una estructura que la fuente no mandó. Lo mismo
+  con la tabla de `db list` o el detalle de `db info`.
+
+### El golden del catálogo
+
+`testdata/tools_list.golden.json` es la foto del `tools/list`: los nombres,
+las anotaciones de cada tool y el tamaño del schema. El test falla si una
+tool entra o cambia sin que el golden se actualice, y falla también si el
+schema crece más de **20%** respecto del golden: una tool nueva no entra sin
+revisar cuánto contexto cuesta.
+
+```bash
+UPDATE_GOLDEN=1 go test ./internal/mcp/tools/ -run Golden   # regenerar
+```
+
+### El progreso de los jobs
+
+`index` y `eval` aceptan `wait: true`: la llamada **se queda** hasta que el
+job termina, y en el meantime manda notificaciones de progreso.
+
+- **El token:** el cliente lo manda en el `_meta` de la llamada
+  (`progressToken`). Si no lo mandó, no hay notificación: no hay a qué
+  pegarla.
+- **La notificación:** `req.Session.NotifyProgress` cada 10 s, con el avance
+  y el mensaje del job.
+- **La cancelación:** el SDK cancela el contexto de la llamada cuando el
+  cliente manda `notifications/cancelled`. Ese contexto es el que mira la
+  espera, así que cancelar la llamada **cancela el job**: el job está
+  identificado, y eso es un `job_cancel`.
+
+Sin `wait`, el comportamiento es el de siempre: la tool devuelve el `job_id`
+y el cliente consulta `job_status`.
+
 ### El modo solo lectura
 
 `Deps.ReadOnly` bloquea, antes de tocar el disco, las tools que escriben: `db_create`,
@@ -85,11 +175,31 @@ daemon; el fallback al CLI solo existe para el daemon inalcanzable.
 - `index` con `dry_run` **sí** se permite: no escribe.
 - `db_rm` además exige `force: true`: sin él, la tool no invoca el CLI.
 
+### Los tokens y el acceso remoto
+
+`Deps.Auth` es el conjunto de tokens del servidor. Sin `Auth` (nil) el servidor
+no pide credenciales: escucha en loopback y cada tool anda.
+
+- **El token:** `Authorization: Bearer <secreto>`. La comparación es en **tiempo
+  constante**: un token que se parece al primero no mide cuánto tardó el
+  resto.
+- **El 401:** lo responde el servidor HTTP (`cmd/argos-mcp`), no este paquete:
+  sin token válido, la petición no llega a la tool.
+- **El solo lectura por token:** un token marcado `:ro` no escribe, aunque el
+  servidor no esté en `--read-only`. El error dice qué token fue.
+- **Un job pesado por token:** `index` y `eval` toman una ranura por token. Si
+  el token ya tiene una, la tool devuelve **429**. La ranura se libera cuando
+  el job termina, no cuando la llamada vuelve: sin `wait` la tool se va
+  enseguida y el job sigue.
+- **El `request_id`:** el servidor HTTP pone un id en el header
+  `X-Request-Id`; la tool lo lee de los headers de la llamada y lo loguea con
+  el nombre de la tool, para poder correlacionar.
+
 ### Métricas
 
 | Métrica | Labels | Cuándo |
 |---|---|---|
-| `argos_mcp_calls_total` | `outcome="ok"` \| `"error"` | una vez por llamada al CLI (`Deps.run`) |
+| `argos_mcp_calls_total` | `tool="<nombre>"`, `status="ok"` \| `"error"` | una vez por llamada de tool (el wrapper la cuenta) |
 | `argos_mcp_search_total` | `source="daemon"` \| `"cli"` | una vez por búsqueda, según el camino |
 
 El registro es opcional: si `Deps.Metrics` es `nil`, las tools funcionan igual y no
@@ -169,6 +279,7 @@ Los flags que le importan a este paquete:
 | `--argosctl` | `PATH` o el repo hermano | Binario que ejecuta el runner |
 | `--argosd` | `http://127.0.0.1:7712` | URL del daemon; **vacío** desactiva el daemon y deja solo el CLI |
 | `--read-only` | `false` | Bloquea las tools que escriben |
+| `--tools` | `all` | Publica solo las familias nombradas (`search,status,jobs`) |
 | `--timeout` | `60s` | Timeout por llamada al CLI |
 | `--job-timeout` | `0` (sin límite) | Timeout por job de `index`/`eval` |
 | `--addr` | `127.0.0.1:7711` | Dirección de escucha |
@@ -177,19 +288,25 @@ Los flags que le importan a este paquete:
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `tools.go` | 559 | Registra las 24 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `DBNameInput`, `EvalInput`, `DBCreateInput`, `IndexInput`, `DBOptInput`, `SnapshotInput`, `DBRmInput`, `JobInput`, `CatalogInput`, `ModelKindInput`, `ModelInput`, `ConfigInput`, `ConfigSetInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `tools.go` | 638 | Registra las 13 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `EvalInput`, `IndexInput`, `SnapshotInput`, `JobInput`, `DBInput`, `ConfigInput`, `ModelsInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `output.go` | 355 | Los tipos de salida estructurada, el presupuesto de la respuesta y los parsers del JSON del daemon y de la tabla del CLI | `SearchOutput`, `SearchHit`, `DBOutput`, `DBMeta`, `JobOutput` | `internal/mcp/jobs` |
+| `progress.go` | 66 | La espera del job con notificaciones de progreso y el mapeo de la cancelación a `job_cancel` | `waitForJob` | `internal/mcp/jobs` |
+| `surface.go` | 98 | Las familias de tools y el flag `-tools`: qué se publica y qué no | `Group`, `Groups`, `AllGroups`, `ParseGroups` | — |
+| `auth.go` | 109 | Los tokens del servidor: la comparación en tiempo constante, el solo lectura por token y la ranura de job pesado | `Token`, `Auth`, `NewAuth`, `Identity`, `Auth.Authorize`, `Auth.Acquire` | — |
+| `serve.go` | 84 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id` | `addTool` | `internal/runtime` |
 
 ### Bloques de `tools.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `Register` | 35–384 | Las 24 tools: cada closure valida lo suyo (solo lectura, `force`, clave permitida), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
-| tipos de entrada | 386–470 | Los 15 `*Input` con su `jsonschema`; el contrato que ve el cliente |
-| helpers | 474–559 | `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+| `Register` | 43–80 | Publica las tools de las familias que el servidor expone: una línea por familia |
+| las tools | 82–463 | Una función por tool: valida lo suyo (solo lectura, `force`, clave permitida, acción), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
+| tipos de entrada | 465–534 | Los 8 `*Input` con su `jsonschema`; el contrato que ve el cliente |
+| helpers | 536–638 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), `fail`, `writable` (el modo solo lectura y el token de solo lectura), `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
 
-`Register` es el bloque grande: 350 de las 559 líneas. Cada tool son ~15 líneas de
-closure; el patrón es siempre el mismo (validar → armar args → ejecutar → envolver), y
-por eso el bloque grew sin necesidad de un archivo por familia.
+Las tools viven en una función cada una: colapsar una familia en una tool con
+`action` las dejó en un solo lugar, y el patrón (validar → armar args →
+ejecutar → envolver) se ve de un vistazo.
 
 ## Decisiones
 

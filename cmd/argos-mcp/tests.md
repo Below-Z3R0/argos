@@ -1,8 +1,21 @@
 # Tests — cmd/argos-mcp
 
-> **Sin tests: es un binario de arranque.** El paquete tiene un solo archivo
-> (`main.go`, 120 líneas) y ninguna suite propia. Verificarse es correr el
-> comando.
+> El arranque (resolver el CLI, registrar el servidor) sigue sin suite propia:
+> se verifica corriendo el comando. Lo que sí tiene suite es la parte que
+> decide quién entra: los tokens y el `request_id`.
+
+Tests:     6 test funs (`auth_test.go`)
+
+## Los tokens y el `request_id` (`auth_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestLoadTokensReadsTheFile` | el archivo se lee: un token por línea y el `:ro` marca el de solo lectura | un archivo con dos tokens | dos tokens, el segundo de solo lectura |
+| `TestLoadTokensFailsWithAnEmptyFile` | un archivo sin tokens o que no existe es un error | un archivo vacío | error |
+| `TestTheMiddlewareRejectsTheBadTokens` | sin token o con un token que no existe la respuesta es 401 | tres requests | 401, 401 y 200 |
+| `TestTheMiddlewareLetsEverythingPassWithoutTokens` | sin tokens el servidor no pide nada | un request | 200 |
+| `TestEveryRequestGetsAnID` | cada request lleva un id, y el header lo devuelve | un request | el mismo id en el request y en la respuesta |
+| `TestTheIDOfTheClientIsKept` | si el cliente manda un id, ese se usa | un request con `X-Request-Id` | el id del cliente |
 
 ## Cómo verificarlo
 
