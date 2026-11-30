@@ -31,10 +31,11 @@ func newFakeDaemon(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 // writeFakeConfig writes a configuration whose service.url points at the
 // fake daemon and whose qdrant.url is a port nobody listens on.
 //
-// The config file wins over the environment (that is what `config.Load`
-// does), so this is what decides where the CLI looks for the daemon.
+// The environment wins over the file, so the daemon URL goes into the
+// variable: that is what the CLI ends up using.
 func writeFakeConfig(t *testing.T, home, serviceURL string) {
 	t.Helper()
+	t.Setenv("ARGOS_SERVICE_URL", serviceURL)
 	cfg := config.Default()
 	cfg.Paths.Home = home
 	cfg.Paths.Vault = filepath.Join(home, "vault")
@@ -611,8 +612,11 @@ func TestConfigSetWithAValueThatHasNewlines(t *testing.T) {
 
 // TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip pins that every key
 // the CLI documents can be written and read back.
+//
+// The round trip is over the *file*: the environment wins over it, so what
+// `config get` shows is the variable's when there is one.
 func TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip(t *testing.T) {
-	newHome(t)
+	home := newHome(t)
 	values := map[string]string{
 		"paths.home":               "/tmp/h",
 		"paths.vault":              "/tmp/v",
@@ -649,13 +653,16 @@ func TestConfigSetOnEveryDocumentedKeySurvivesTheRoundTrip(t *testing.T) {
 					t.Fatalf("config set %s: %v", key, err)
 				}
 			})
-			out, _ := captureOutput(t, func() {
-				if err := cmdConfig([]string{"get", key}); err != nil {
-					t.Fatalf("config get %s: %v", key, err)
-				}
-			})
-			if strings.TrimSpace(out) != value {
-				t.Fatalf("config get %s = %q, se esperaba %q", key, strings.TrimSpace(out), value)
+			stored, err := config.LoadStored(configPath(t, home))
+			if err != nil {
+				t.Fatalf("releer la config: %v", err)
+			}
+			got, err := getKey(stored, key)
+			if err != nil {
+				t.Fatalf("config get %s: %v", key, err)
+			}
+			if got != value {
+				t.Fatalf("el archivo guarda %s = %q, se esperaba %q", key, got, value)
 			}
 		})
 	}

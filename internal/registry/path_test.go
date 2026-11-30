@@ -22,10 +22,34 @@ func writeConfig(t *testing.T, path, home string) {
 	}
 }
 
-func TestUserCatalogPathFollowsTheConfigHome(t *testing.T) {
+// TestUserCatalogPathFollowsTheConfigHome es el test invertido del que
+// decía que el home del catálogo seguía al home de la config: el entorno
+// gana sobre el archivo, así que ARGOS_HOME manda.
+func TestUserCatalogPathFollowsTheEnvironmentHome(t *testing.T) {
 	envHome := t.TempDir()
 	stateRoot := t.TempDir()
 	t.Setenv("ARGOS_HOME", envHome)
+	t.Setenv("ARGOS_CONFIG", filepath.Join(envHome, "config.yaml"))
+	writeConfig(t, filepath.Join(envHome, "config.yaml"), stateRoot)
+
+	got, err := UserCatalogPath()
+	if err != nil {
+		t.Fatalf("UserCatalogPath: %v", err)
+	}
+	want := filepath.Join(envHome, "models.yaml")
+	if got != want {
+		t.Fatalf("UserCatalogPath() = %q, want %q", got, want)
+	}
+}
+
+// TestUserCatalogPathFollowsTheConfigHomeWhenTheEnvironmentIsSilent es el
+// caso que queda: sin ARGOS_HOME, el home del archivo manda.
+func TestUserCatalogPathFollowsTheConfigHomeWhenTheEnvironmentIsSilent(t *testing.T) {
+	envHome := t.TempDir()
+	stateRoot := t.TempDir()
+	// El home del usuario también se aísla: el catálogo legacy vive ahí.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ARGOS_HOME", "")
 	t.Setenv("ARGOS_CONFIG", filepath.Join(envHome, "config.yaml"))
 	writeConfig(t, filepath.Join(envHome, "config.yaml"), stateRoot)
 
