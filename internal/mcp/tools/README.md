@@ -34,7 +34,7 @@ flag de solo lectura.
 - **No implementa los jobs.** Arranca el proceso y devuelve el `job_id`; el ciclo de vida
   es de `internal/mcp/jobs`.
 - **No reintenta, no reordena y no transacciona.** Un error del CLI es un error de la tool.
-- **No habla con Qdrant.** Del vault sólo lee el resource `vault://doc/{path}`: no lo
+- **No habla con Qdrant.** Del vault sólo lee el resource `vault://doc/{+path}`: no lo
   indexa, no lo escribe y no toca el índice.
 
 ## Features
@@ -83,11 +83,12 @@ tool nunca devuelve `error` de Go al SDK.
 La distinción es la que sostiene el contrato: un error del daemon **es** la respuesta del
 daemon; el fallback al CLI solo existe para el daemon inalcanzable.
 
-### El resource `vault://doc/{path}`
+### El resource `vault://doc/{+path}`
 
 Una plantilla de resource **read-only** que devuelve un documento del vault sin pasar por
-el índice. El `{path}` es relativo a `paths.vault` (los `/` viajan como `%2F`, que es la
-expansión RFC 6570 de una variable).
+el índice. El `{+path}` es relativo a `paths.vault` y usa la expansión reservada de RFC
+6570: acepta los `/` de una ruta anidada tal cual (`system/README.md`) y también
+percent-encoded (`system%2FREADME.md`).
 
 - **Salida:** `contents[0].text` con el archivo entero y `mimeType` `text/markdown`
   (`.md`) o `text/plain` (`.txt`).
@@ -261,7 +262,7 @@ type Deps struct {
     ReadOnly bool
     Groups   Groups
     Auth     *Auth
-    Vault    string // raíz de vault://doc/{path}; vacío lo deshabilita
+    Vault    string // raíz de vault://doc/{+path}; vacío lo deshabilita
 }
 ```
 
@@ -328,7 +329,7 @@ Los flags que le importan a este paquete:
 | `surface.go` | 98 | Las familias de tools y el flag `-tools`: qué se publica y qué no | `Group`, `Groups`, `AllGroups`, `ParseGroups` | — |
 | `auth.go` | 109 | Los tokens del servidor: la comparación en tiempo constante, el solo lectura por token y la ranura de job pesado | `Token`, `Auth`, `NewAuth`, `Identity`, `Auth.Authorize`, `Auth.Acquire` | — |
 | `serve.go` | 106 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id`; registra el resource del vault | `addTool`, `addVaultResource` | `internal/runtime` |
-| `resources.go` | 110 | Resuelve y lee un documento del vault para `vault://doc/{path}`: traversal, symlinks, rutas absolutas, extensión y tope de 1 MiB | `readVaultDoc`, `maxVaultDocBytes` | `path/filepath`, `net/url`, `os` |
+| `resources.go` | 113 | Resuelve y lee un documento del vault para `vault://doc/{+path}`: traversal, symlinks, rutas absolutas, extensión y tope de 1 MiB | `readVaultDoc`, `maxVaultDocBytes` | `path/filepath`, `net/url`, `os` |
 | `prompts.go` | 58 | El prompt `buscar-y-citar`: registra los argumentos, valida `tema` y arma el texto grounded | `buscarYCitarPrompt`, `buildBuscarYCitar`, `addBuscarYCitar` | `github.com/modelcontextprotocol/go-sdk/mcp` |
 
 ### Bloques de `tools.go`

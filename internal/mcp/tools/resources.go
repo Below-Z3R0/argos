@@ -14,7 +14,10 @@ import (
 const maxVaultDocBytes = 1 << 20
 
 // vaultDocTemplate is the URI template of the read-only vault resource.
-const vaultDocTemplate = "vault://doc/{path}"
+//
+// {+path} is RFC 6570 reserved expansion: it accepts the slashes of a nested
+// path as they are, without percent-encoding.
+const vaultDocTemplate = "vault://doc/{+path}"
 
 // readVaultDoc returns the text and MIME type of a .md/.txt inside the vault.
 //

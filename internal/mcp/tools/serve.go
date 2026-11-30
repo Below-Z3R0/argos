@@ -51,7 +51,7 @@ func (d Deps) count(name string, res *mcp.CallToolResult, err error) {
 	d.Metrics.Inc("argos_mcp_calls_total", runtime.Labels{"tool": name, "status": statusOf(res, err)})
 }
 
-// addVaultResource registers the read-only vault://doc/{path} template.
+// addVaultResource registers the read-only vault://doc/{+path} template.
 //
 // The handler delegates to readVaultDoc, which owns every defense; the MCP
 // layer only wraps the text and the MIME type.
