@@ -102,20 +102,15 @@ func TestCancelOnAnUnknownJobReturnsFalse(t *testing.T) {
 	}
 }
 
-// TestCanceledJobIsNotMarkedAsCanceled documenta que un job cancelado NO
-// queda con el flag Canceled.
-//
-// BUG: el flag Canceled solo se pone si el error del runner es
-// context.Canceled, y el runner devuelve el error del exec (señal), no el del
-// contexto. El job cancelado sale con ExitCode -1, sin el flag y sin error:
-// el cliente MCP no puede distinguir "cancelado" de "murió". Ver bugs.md,
-// BUG-02. Cuando se arregle, invertir este test.
-func TestCanceledJobIsNotMarkedAsCanceled(t *testing.T) {
+// TestCanceledJobIsMarkedAsCanceled: un job cancelado con el proceso ya en
+// marcha queda con Canceled y sin marcar timeout; la cancelación no es un
+// fallo.
+func TestCanceledJobIsMarkedAsCanceled(t *testing.T) {
 	// El script deja un marcador antes de dormir: así el cancel cae DESPUÉS
-	// de que el proceso arrancó, que es la parte determinista del bug (la
-	// carrera es arrancar-todavía-no).
+	// de que el proceso arrancó. exec reemplaza al shell: sin un nieto que
+	// retenga el pipe, el kill cierra la salida de inmediato.
 	marker := filepath.Join(t.TempDir(), "arrancado")
-	m := advManager(t, "touch '"+marker+"'; sleep 5", 5)
+	m := advManager(t, "touch '"+marker+"'; exec sleep 5", 5)
 	job, err := m.Start(context.Background(), "index")
 	if err != nil {
 		t.Fatal(err)
@@ -134,16 +129,38 @@ func TestCanceledJobIsNotMarkedAsCanceled(t *testing.T) {
 		t.Fatal("Cancel returned false")
 	}
 	done := waitDone(t, m, job.ID)
-	// BUG: el job cancelado no está marcado como cancelado.
-	if done.Canceled {
-		t.Fatalf("canceled = true, want false (BUG: el job cancelado no se marca)")
+	if !done.Canceled {
+		t.Fatalf("canceled = false, want true: %+v", done)
+	}
+	if done.TimedOut {
+		t.Fatal("timed out = true, want false (the context was canceled)")
 	}
 	if done.ExitCode != -1 {
 		t.Fatalf("exit code = %d, want -1 (the process was killed)", done.ExitCode)
 	}
-	// El runner se come el ExitError: el job no dice NADA de por qué murió.
+	// Cancelar no es fallar: el job no lleva mensaje de error.
 	if done.Error != "" {
-		t.Fatalf("error = %q, want empty (BUG: el job no dice por qué murió)", done.Error)
+		t.Fatalf("error = %q, want empty (a cancellation is not a failure)", done.Error)
+	}
+}
+
+// TestJobTimesOutWithoutBeingCanceled: el timeout del runner se propaga al job
+// como TimedOut, no como Canceled.
+func TestJobTimesOutWithoutBeingCanceled(t *testing.T) {
+	m := New(runner.New(advBin(t, "exec sleep 5"), 150*time.Millisecond, 1<<20), 5)
+	job, err := m.Start(context.Background(), "index")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitDone(t, m, job.ID)
+	if !done.TimedOut {
+		t.Fatalf("timed_out = false, want true: %+v", done)
+	}
+	if done.Canceled {
+		t.Fatal("canceled = true, want false (the job ran out of time)")
+	}
+	if done.Error != "" {
+		t.Fatalf("error = %q, want empty", done.Error)
 	}
 }
 

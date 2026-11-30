@@ -68,7 +68,11 @@ leer un log largo sin pedirlo entero.
   terminado dan el mismo `false`.
 
 Cancelar mata el proceso: el `context` del job se cancela, el runner lo usa para
-arrancar el hijo y el proceso muere con una señal.
+arrancar el hijo y el proceso muere con una señal. El job queda con
+`Canceled` en true y `TimedOut` en false, y **sin** `Error`: una cancelación es
+lo que pidió el cliente, no un fallo. El `ExitCode` queda en -1 porque es el
+código de un proceso terminado por señal; el flag es el que dice que fue a
+pedido.
 
 ### `Get` y `List`: mirar sin paginar
 
@@ -105,6 +109,7 @@ type Job struct {
     Finished  time.Time `json:"finished"`
     Done      bool      `json:"done"`
     Canceled  bool      `json:"canceled,omitempty"`
+    TimedOut  bool      `json:"timed_out,omitempty"`
     ExitCode  int       `json:"exit_code"`
     Output    string    `json:"output"`
     Error     string    `json:"error,omitempty"`
@@ -138,7 +143,7 @@ Para probarlo en local: `go run ./cmd/argos-mcp --argosctl=$(which argosctl)`.
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `jobs.go` | 201 | Ciclo de vida de un job en segundo plano: lanzar, consultar, paginar, cancelar y expulsar los viejos | `Job`, `Manager`, `New`, `Start`, `Cancel`, `Get`, `GetWindow`, `List` | `internal/mcp/runner` |
+| `jobs.go` | 214 | Ciclo de vida de un job en segundo plano: lanzar, consultar, paginar, cancelar y expulsar los viejos | `Job`, `Manager`, `New`, `Start`, `Cancel`, `Get`, `GetWindow`, `List` | `internal/mcp/runner` |
 
 ## Decisiones
 
@@ -187,4 +192,16 @@ vivos que el tope (ver `bugs.md`, BUG-03).
 - **Alternativa descartada:** dos campos separados.
 - **Costo:** el contenido del job deja de ser JSON válido si el CLI escribió un
   aviso (bug del árbol, BUG-03).
+
+### Un job cancelado no es un fallo
+
+`Canceled` y `TimedOut` se copian del `Result` del runner, no se deducen del
+`ExitCode`: el -1 es el mismo para las dos causas y para un proceso que murió
+por su cuenta. Cuando `Canceled` es true, el job no lleva `Error`.
+
+- **Por qué:** el cliente pidió la cancelación; reportarla como fallo lo haría
+  reintentar un trabajo que él mismo detuvo.
+- **Alternativa descartada:** normalizar el `ExitCode` a 0 al cancelar.
+- **Costo:** el `ExitCode` sigue siendo -1. Quien solo mire ese número no
+  distingue una cancelación de un crash; tiene que mirar el flag.
 
