@@ -34,14 +34,16 @@ type Deps struct {
 	Groups Groups
 	// Auth knows the tokens of the server. A nil Auth means no tokens.
 	Auth *Auth
+	// Vault is the root of the read-only vault resource. Empty disables it.
+	Vault string
 }
 
-// Register adds every tool to the server.
-// Register adds the tools of the exposed families to the server.
+// Register adds the tools of the exposed families to the server, plus the
+// read-only vault resource.
 //
 // The families come from Deps.Groups: a nil Groups publishes everything, and
 // a set publishes only what it names. That is what the -tools flag of
-// argos-mcp moves.
+// argos-mcp moves. The resource does not depend on that surface.
 func Register(s *mcp.Server, d Deps) {
 	if d.Groups.Has(GroupSearch) {
 		addSearch(s, d)
@@ -78,6 +80,9 @@ func Register(s *mcp.Server, d Deps) {
 	if d.Groups.Has(GroupPaths) {
 		addPaths(s, d)
 	}
+	// Resources and prompts are read-only: they belong to the server, not to
+	// a tool family.
+	addVaultResource(s, d)
 }
 
 // addSearch registers the search tool.
