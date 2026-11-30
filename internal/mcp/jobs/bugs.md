@@ -93,9 +93,11 @@ use `Get` para el estado. Es más limpio, pero cambia la firma.
 ## BUG-02 — Un job cancelado **no** queda marcado como cancelado
 
 - **Severidad:** MEDIUM
-- **Ubicación:** `internal/mcp/jobs/jobs.go:85-88` (el `if err != nil`) y
-  `internal/mcp/jobs/jobs.go:98-111` (`Cancel`)
+- **Ubicación:** `internal/mcp/jobs/jobs.go:80-105` (la copia del `Result`) y
+  `internal/mcp/jobs/jobs.go:101-114` (`Cancel`)
 - **Tipo:** estado engañoso
+- **Estado:** ✅ **arreglado** en `608744d` — el job copia `Canceled` y
+  `TimedOut` del `Result`, y una cancelación no deja `Error`.
 
 ### Qué se rompe
 
@@ -137,15 +139,26 @@ fallo reintenta, ante una cancelación no.
 El `ExitCode` de -1 tampoco significa nada: es el código que `exec` devuelve
 para un proceso terminado por señal.
 
-### Fix propuesto
+### Fix aplicado
 
-En el runner, distinguir "el proceso fue matado por cancelación" de "el
-proceso terminó por su cuenta", y exponerlo (por ejemplo, un campo
-`Canceled` en el `Result` del runner). Con eso, el job puede marcar `Canceled`
-sin depender del tipo del error.
+El runner expone `Canceled` y `TimedOut` en su `Result` (ver
+`internal/mcp/runner/bugs.md`, BUG-02), y el job los copia tal cual en vez de
+deducirlos del tipo del error:
 
-Mientras tanto, en el job: marcar `Canceled` también cuando el `ExitCode` es
--1 (proceso terminado por señal) **y** el contexto del job está cancelado.
+```go
+job.Canceled = res.Canceled
+job.TimedOut = res.TimedOut
+```
+
+El `errors.Is(err, context.Canceled)` queda sólo para el caso en que el
+contexto ya estaba cancelado antes de arrancar (ahí `exec` devuelve un error,
+no un `Result`). Cuando `job.Canceled` es true, `job.Error` se limpia: la
+cancelación la pidió el cliente y no es un fallo. El `ExitCode` sigue en -1.
+
+El test que fijaba el comportamiento viejo
+(`TestCanceledJobIsNotMarkedAsCanceled`) se invirtió y se renombró a
+`TestCanceledJobIsMarkedAsCanceled`; `TestJobTimesOutWithoutBeingCanceled`
+cubre que el timeout también se propague y no se confunda con la cancelación.
 
 ---
 

@@ -62,16 +62,18 @@ debe decir que el comando **se pasó del timeout**, en vez de repetir el código
 ## BUG-02 — El runner no distingue "lo maté por timeout" de "lo mataron"
 
 - **Severidad:** MEDIUM
-- **Ubicación:** `internal/mcp/runner/runner.go:67-79` (el mapeo del error de
-  `exec`) y `internal/mcp/runner/runner.go:47-52` (el contexto derivado)
+- **Ubicación:** `internal/mcp/runner/runner.go:67-99` (el mapeo del error de
+  `exec` y la causa) y `internal/mcp/runner/runner.go:47-52` (el contexto derivado)
 - **Tipo:** dos causas, un solo síntoma
+- **Estado:** ✅ **arreglado** en `2b1f4a1` — el `Result` lleva `Canceled` y
+  `Signal`, y los tres casos se distinguen.
 
 ### Qué se rompe
 
 El proceso puede morir por **dos** razones y el runner las colapsa en la misma
 forma:
 
-| Causa | Qué devuelve `exec` | Qué ve el llamador |
+| Causa | Qué devuelve `exec` | Qué veía el llamador (antes) |
 |---|---|---|
 | Venció el timeout | `*exec.ExitError` (`signal: killed`) | `exit_code: -1`, `timed_out: true` |
 | Cancelaron el contexto | `*exec.ExitError` (`signal: killed`) | `exit_code: -1`, `timed_out: false` |
@@ -103,17 +105,21 @@ esa traducción **se pierde la causa**. Quien consume el `Result` no puede
 responder "¿este comando se colgó o lo cancelamos?" salvo que mire un campo que
 nadie mira. Consecuencia concreta: un job cancelado se reporta como fallido.
 
-### Fix propuesto
+### Fix aplicado
 
-Que el `Result` diga **por qué** murió el proceso, no solo cómo:
+El `Result` dice **por qué** murió el proceso, no solo cómo:
 
-- `TimedOut` (ya existe) para el deadline.
-- Un campo nuevo para la cancelación: si `ctx.Err() == context.Canceled` cuando
-  el proceso termina, marcarlo.
+- `TimedOut` cuando `runCtx.Err() == context.DeadlineExceeded`.
+- `Canceled` cuando `runCtx.Err() == context.Canceled`.
+- `Signal` con el número de la señal (`"9"` para SIGKILL) cuando la muerte no
+  vino de ese contexto. Si el kill fue del runner, `Signal` queda vacío; sin
+  `ProcessState`, también.
 
-Con los dos, el paquete de jobs puede marcar `Canceled` sin depender del tipo
-del error, y el de tools puede decir "se pasó del timeout" en vez de repetir
-el código -1.
+La causa manda sobre la señal: timeout y cancelación matan con SIGKILL y aun
+así no se reportan como `Signal`. Los tres casos se prueban de verdad en
+`TestRunTimesOutWithoutASignal`, `TestRunCanceledIsNotATimeout` y
+`TestRunReportsAnExternalSignal` (el último manda el SIGKILL desde el test al
+PID del hijo).
 
 ---
 
@@ -153,8 +159,10 @@ lleve en su propio marcador (antes de mezclarlos).
   escribir un script de shell y ejecutarlo de verdad, en vez de usar un doble.
   Limitación de testeabilidad conocida y aceptada: el camino que se prueba es
   el real.
-- **El proceso hijo sobrevive a la cancelación en algunos caminos.** El runner
-  no distingue el motivo de la muerte del proceso; ver BUG-02.
+- **El proceso hijo sobrevive a la cancelación en algunos caminos.** `Run` mata
+  al hijo directo; un nieto que herede el pipe puede seguir vivo y retener la
+  salida (BUG-04). El motivo de la muerte del hijo **sí** se distingue desde
+  `2b1f4a1` (BUG-02).
 - **El tope de salida descarta en vez de cortar el proceso.** Decisión del
   README del paquete: el trabajo hecho para producir la salida descartada se
   pierde, pero el comando no muere por escribir de más.

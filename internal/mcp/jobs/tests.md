@@ -44,20 +44,29 @@ Tests:     30 funciones (6 originales + 21 adversariales + 3 de la foto)
 
 Llegaron con la pasada adversarial del 2026-11-26 y atacan lo que los de arriba dan por sano:
 
-| Test | Qué rompe a propósito |
+| Test | Qué prueba |
 |---|---|
-| `TestCancelOnAFinishedJobReturnsFalse`, `TestCancelTwiceOnTheSameRunningJob`, `TestCancelOnAnUnknownJobReturnsFalse` | cancelar lo que ya no está |
-| `TestCanceledJobIsMarkedAsCanceled` | el flag `Canceled` con el proceso ya arrancado: el job cancelado queda marcado, sin timeout y sin error |
+| `TestCancelOnAFinishedJobReturnsFalse` | cancelar un job que ya terminó devuelve `false` y no lo marca |
+| `TestCancelTwiceOnTheSameRunningJob` | una segunda cancelación sobre el job vivo no rompe nada; el job termina cuando muere el proceso |
+| `TestCancelOnAnUnknownJobReturnsFalse` | cancelar un id inexistente devuelve `false` |
+| `TestCanceledJobIsMarkedAsCanceled` | cancelar con el proceso ya arrancado deja `Canceled` true, `TimedOut` false y `Error` vacío |
 | `TestJobTimesOutWithoutBeingCanceled` | el timeout del runner se propaga como `TimedOut`, no como `Canceled` |
-| `TestListWithTenThousandJobsDoesNotBlowUp` | `List` con 10 000 jobs |
-| `TestEvictionNeverDropsARunningJob` | el tope con jobs corriendo (BUG-03: el tope es blando) |
-| `TestJobWithOneMegabyteOfOutputIsCapped` | 1 MB de salida contra el tope del runner |
-| `TestJobOutputKeepsStdoutAndStderr` | stdout y stderr pegados, en ese orden |
-| `TestJobCommandIsTheJoinedArgv`, `TestStartWithNoArgumentsJoinsToTheBareBinary` | cómo se arma `Command` |
-| `TestFailedJobKeepsTheExitCode` | el código de salida se propaga |
-| `TestGetWindow*` (cinco) | offset negativo, offset más allá del final, límite negativo, id desconocido, `TotalBytes` |
-| `TestNewWithANonPositiveMaxUsesTwenty` | `max <= 0` cae al default |
-| `TestJobsAreEvictedOnceTheyFinish`, `TestGetOnAnUnknownJobReturnsFalse`, `TestListIsEmptyForAFreshManager` | los bordes del manager |
+| `TestListWithTenThousandJobsDoesNotBlowUp` | `List` con 10 000 jobs devuelve todos, del más nuevo al más viejo |
+| `TestListIsEmptyForAFreshManager` | un manager sin jobs devuelve una lista vacía, no nil |
+| `TestEvictionNeverDropsARunningJob` | el tope es blando: con jobs corriendo la lista supera `max` (BUG-03) |
+| `TestJobWithOneMegabyteOfOutputIsCapped` | 1 MB de salida contra el tope de 4 KiB del runner |
+| `TestJobOutputKeepsStdoutAndStderr` | stdout y stderr pegados, stdout primero |
+| `TestFailedJobKeepsTheExitCode` | un job con `exit 3` conserva el código y no lleva error |
+| `TestJobCommandIsTheJoinedArgv` | `Command` es el argv unido |
+| `TestStartWithNoArgumentsJoinsToTheBareBinary` | sin argumentos, `Command` es sólo el binario |
+| `TestGetWindowOnAnUnknownJobReturnsFalse` | un id inexistente no tiene ventana |
+| `TestGetWindowWithANegativeOffsetClampsToZero` | un offset negativo se acota a 0 |
+| `TestGetWindowWithAnOffsetBeyondTheEndReturnsNothing` | un offset más allá del final devuelve vacío y `More` false |
+| `TestGetWindowWithANegativeLimitUsesTheDefault` | un límite ≤ 0 usa 16 KiB |
+| `TestGetWindowReportsTheTotalBytes` | `TotalBytes` es el tamaño completo, no el de la ventana |
+| `TestNewWithANonPositiveMaxUsesTwenty` | `max ≤ 0` cae al default de 20 |
+| `TestJobsAreEvictedOnceTheyFinish` | con `max = 2` y 5 jobs terminados, la lista baja a 2 |
+| `TestGetOnAnUnknownJobReturnsFalse` | un id inexistente no está |
 
 ## `ETXTBSY`: por qué los helpers esperan 20 ms
 

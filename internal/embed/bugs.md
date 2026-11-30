@@ -243,6 +243,9 @@ el test fija el comportamiento actual, no lo desirable.
 
 ## MEDIO — El `max_tokens: 32768` del catálogo no lo aguanta el export de `qwen3`
 
+> **Estado: ✅ CERRADO** en `bb1b5b1`. El catálogo declara **4096** para
+> `qwen3-embed-0.6b` y `config.Validate` rechaza un `chunking.max_tokens` mayor.
+
 **Dónde:** `internal/registry/catalog.yaml:21` (el valor) contra
 `internal/embed/ort.go:316-340` (`encode`, que hoy rechaza en vez de
 truncar).
@@ -284,13 +287,21 @@ el export de `e5-base` **falla** con 2048 tokens
 inclusive range [-514,513]`), o sea que su límite real son 512 position
 embeddings, no 2048.
 
-**Fix propuesto:** `catalog.yaml` debería declarar el máximo que el
-export realmente soporta (≈4096 para `qwen3`, 512 para `e5-base`) y no
-el del paper. Como el export se puede re-exportar con el `Tile`
-corregido, el número debería venir del propio modelo y no escrito a
-mano. Mientras tanto, `NewORT` podría verificar el `MaxTokens` pedido
-contra la capacidad declarada del modelo y fallar con un mensaje que
-diga "este modelo admite N tokens, pediste M".
+**Fix aplicado:** el catálogo declara el máximo que el export soporta (4096
+para `qwen3`, 512 para `e5-base`) y no el del paper. Además, `config.Validate`
+compara `chunking.max_tokens` con `defaultEmbeddingMaxTokens` (la constante que
+el test externo mantiene atada al `max_tokens` del modelo default) y rechaza
+la config con un mensaje que dice los dos números:
+
+```
+chunking.max_tokens is 8192 but the default embedding model accepts at most 4096
+```
+
+El límite se chequea al cargar la config, no en el embedder: una config que
+pide pasajes que el modelo no puede embeber no llega al indexado. Test:
+`TestValidateRejectsChunkingAboveTheDefaultModelMaxTokens`
+(`internal/config/catalog_bounds_test.go`). No se tocaron `bge-m3` ni
+`embeddinggemma-300m`: no hay medición de su export en esta máquina.
 
 **Sospecha (no verificada):** el mismo límite cuadrático debería
 aparecer en `bge-m3` (8192) y en `embeddinggemma-300m` (2048), que
@@ -496,7 +507,7 @@ tokenizar (`utf8.Valid`) y devolver un error tipado.
 - **Efecto colateral aceptado:** un `chunking.max_tokens` mayor que el
   `max_tokens` del modelo ahora **rompe el indexado** en vez de truncar en
   silencio. Con los defaults (`chunking.max_tokens: 800` y
-  `qwen3-embed-0.6b`, cuyo catálogo dice 32768) no pasa; con `e5-base`
+  `qwen3-embed-0.6b`, cuyo catálogo decía 32768 entonces) no pasa; con `e5-base`
   (512) sí, y el error dice qué archivo y qué chunk. Es visible a
   propósito: el índice ya no afirma estar completo cuando no lo está.
 
