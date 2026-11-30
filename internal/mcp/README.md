@@ -31,7 +31,7 @@ La frontera es deliberada:
 
 ## Features
 
-### 24 tools MCP
+### 13 tools MCP
 
 Registro en `internal/mcp/tools/tools.go` (`Register`). Todas reciben un
 `Deps` con el runner, el gestor de jobs, el cliente de `argosd`, el registro de
@@ -117,7 +117,8 @@ para jobs), `--read-only`, `--argosd` (http://127.0.0.1:7712).
 
 | Archivo | Qué hace |
 |---|---|
-| `tools/tools.go` | Registro de las 24 tools, armado de argumentos y mapeo de errores |
+| `tools/tools.go` | Registro de las 13 tools, armado de argumentos y mapeo de errores |
+| `tools/surface.go` | Las familias de tools: qué publica el servidor según el flag `-tools` |
 | `tools/inputs.go` *(en tools.go)* | Estructuras de entrada con su schema JSON |
 | `runner/runner.go` | Ejecuta `argosctl` con timeout y tope de salida por stream |
 | `jobs/jobs.go` | Ciclo de vida de un job en segundo plano |

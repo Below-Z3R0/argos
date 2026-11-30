@@ -25,8 +25,79 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 96.6% de statements del paquete
-Tests:     27 test funs (26 + 1 de contrato en vivo)
+Tests:     65 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth)
 ```
+
+## Las anotaciones (`annotations_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestEveryToolHasAnnotations` | ninguna tool se publica sin anotaciones | el catálogo completo | toda tool tiene `annotations`, `title` y `openWorldHint` |
+| `TestReadOnlyToolsAreMarkedAsSuch` | las 12 lecturas se declaran de solo lectura | `search`, `db_list`, `eval`, … | `readOnlyHint: true` y `openWorldHint: false` |
+| `TestWriteToolsAreNotMarkedAsReadOnly` | las 12 escrituras no se camuflan de lectura | `db_rm`, `config_set`, `index`, … | `readOnlyHint: false` |
+| `TestDestructiveToolsAreMarked` | solo las 4 destructivas lo dicen | `db_rm`, `snapshot_delete`, `snapshot_restore`, `config_set` | `destructiveHint: true` y ninguna otra |
+| `TestIdempotentToolsAreMarked` | las idempotentes lo dicen | `models_load`, `config_get`, `config_set`, `job_cancel` | `idempotentHint: true` |
+
+## La salida estructurada y el presupuesto (`output_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestSearchStructuredContentHasTheHits` | `search` devuelve los hits como objeto tipado | daemon con un hit | `structuredContent.hits[0].path` y `.snippet` |
+| `TestSearchStructuredContentKeepsTheText` | el texto sigue siendo el JSON crudo | daemon con un hit | el texto trae el JSON del daemon |
+| `TestSearchDefaultBudgetIsFiveHits` | sin `k` el cliente recibe 5 hits, no 20 | daemon con 20 hits | 5 hits, `total` 20, `truncated` true |
+| `TestSearchRefusesMoreThanTwentyHits` | pedir más de 20 es un error | `k: 21` | error con `k máximo` |
+| `TestSearchCutsTheSnippetAtFourHundredChars` | el snippet se corta a 400 caracteres | hit de 1000 caracteres | snippet de 400 runes, `truncated` true |
+| `TestSearchSnippetNeverCutsARune` | el corte no parte un rune | texto de acentos | el snippet termina en un rune entero |
+| `TestSearchWithGarbageHasNoStructure` | lo que no parsea no se inventa | daemon con HTML | texto crudo + `warning`, sin `hits` |
+| `TestDBListStructuredContent` | `db_list` devuelve las bases tipadas | tabla del CLI | `dbs[0]` con name, model, dims, collection, source |
+| `TestDBInfoStructuredContent` | `db_info` devuelve el detalle tipado | detalle del CLI | `db` con name, source, model, dims, quant, files, chunks |
+| `TestDBListWithAnUnknownTableHasNoStructure` | una tabla desconocida no se inventa | texto que no es tabla | texto crudo + `warning`, sin `dbs` |
+| `TestJobStatusStructuredContent` | `job_status` devuelve el job tipado | job terminado | `id`, `done` y el resto de los campos |
+
+## La superficie (`surface_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestAllGroupsPublishEveryTool` | la superficie completa publica 13 tools | `all` | los 13 nombres, uno por tool |
+| `TestTheRemoteProfilePublishesFiveTools` | el perfil remoto publica 5 tools | `search,status,jobs` | search, service_status y los tres jobs |
+| `TestNilGroupsMeansEverything` | un `Groups` nil publica todo | `nil` | 13 tools |
+| `TestParseGroupsRejectsAnUnknownFamily` | una familia mal escrita no pasa | `search,busqueda` | error que nombra la familia |
+| `TestParseGroupsRejectsAnEmptySpec` | un flag vacío no pasa | `""` | error |
+| `TestParseGroupsAllIsEveryFamily` | `all` son todas las familias | `all` | 11 familias |
+| `TestTheCollapsedToolsCarryTheirAction` | las familias colapsadas son 4 tools | `db,config,models,snapshot` | 4 tools con nombre de familia |
+| `TestTheActionEnumIsInTheSchema` | el cliente ve las acciones en el schema | el catálogo | la descripción de `action` lista las acciones |
+
+## El progreso de los jobs (`progress_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestIndexWithWaitSendsProgressNotifications` | el cliente que pide progreso recibe notificaciones | `index` con `wait` y `progressToken` | una notificación con el mensaje del job |
+| `TestIndexWithWaitReturnsTheFinishedJob` | esperar devuelve el job terminado | `index` con `wait` | `structuredContent.done` en true |
+| `TestIndexWithoutWaitReturnsImmediately` | sin `wait` la llamada vuelve al instante | `index` | el `job_id` sin esperar |
+| `TestCancellingTheCallCancelsTheJob` | cancelar la llamada para el job | `index` con `wait` y el cliente se va | el job termina antes de su timeout |
+
+## Los tokens (`auth_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestTheValidTokenIsAccepted` | el token bueno entra y trae su nombre | `Bearer <token de escritura>` | la identidad con `ReadOnly` en false |
+| `TestTheInvalidTokenIsRejected` | un token que no existe no entra | tokens parecidos al bueno | `Authorize` devuelve false |
+| `TestTheMissingHeaderIsRejected` | sin header no hay token | request sin `Authorization` | `Authorize` devuelve false |
+| `TestTheReadOnlyTokenIsResolved` | el token `:ro` es de solo lectura | `Bearer <token de lectura>` | la identidad con `ReadOnly` en true |
+| `TestTheWriteTokenCanWrite` | el token de escritura pasa el control | una tool de escritura | sin error |
+| `TestTheReadOnlyTokenCannotWrite` | el token `:ro` no escribe | una tool de escritura | error |
+| `TestTheGlobalReadOnlyStillBlocks` | el modo solo lectura del servidor manda | servidor en read-only | error |
+| `TestOneHeavyJobPerToken` | un index o un eval por token | dos llamadas al mismo token | la segunda entra con 429 |
+| `TestTheHeavyJobIsRejectedForABusyToken` | la tool responde 429 al token ocupado | un token con un job corriendo | error con el código 429 |
+
+## El golden del catálogo (`golden_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestToolsListMatchesTheGolden` | el catálogo es el del snapshot: nombres y anotaciones | `testdata/tools_list.golden.json` | falla si cambió una tool o su anotación |
+| `TestTheSchemaDoesNotGrowWithoutReview` | el schema no crece más de 20% sin revisar | el tamaño del golden | falla si el schema pasó el 120% del golden |
+
+El golden se regenera con `UPDATE_GOLDEN=1 go test ./internal/mcp/tools/ -run Golden`.
 
 ## Casos
 
@@ -54,7 +125,7 @@ Tests:     27 test funs (26 + 1 de contrato en vivo)
 | `TestDbRmRequiresForce` | `db_rm` exige `force=true` | `name=kb`, `force=false` | Error `force=true` y 0 llamadas al CLI |
 | `TestJobTools` | `job_status` y `job_cancel` con id inexistente; `job_list` vacío | `id=nope` | Errores `no existe`; lista vacía |
 | `TestJobStatusReturnsTheJob` | `job_status` devuelve el job que arrancó `index` | id real | JSON con `done:true` y el mismo `id` |
-| `TestMetricsCountCalls` | `argos_mcp_calls_total` cuenta `ok` y `error` | `doctor` + `db_rm` sin force | `outcome="ok" 1` y `outcome="error" 1` |
+| `TestMetricsCountCalls` | `argos_mcp_calls_total` cuenta `ok` y `error` por tool | `doctor` + `db_rm` sin force | `status="ok",tool="doctor" 1` y `status="error",tool="db" 1` |
 | `TestMetricsCountDaemonSearch` | Una búsqueda por daemon cuenta `source="daemon"` | `query=hola` | `argos_mcp_search_total{source="daemon"} 1` |
 | `TestMetricsCountCLISearch` | Una búsqueda por CLI cuenta `source="cli"` y **no** `daemon` | daemon inalcanzable | `source="cli" 1` y sin `source="daemon"` |
 | `TestSnapshotArgs` | El argv de las cuatro tools de snapshot | 5 combinaciones de acción/base/nombre | `snapshot create`, `snapshot list --db kb`, `snapshot delete s1 --db kb`, … |
@@ -74,9 +145,6 @@ ARGOS_MCP_URL=http://127.0.0.1:7711 go test ./internal/mcp/tools/ -run TestLiveS
 - **El camino del daemon con `path_prefix`.** El schema lo publica y el body que se
   manda a `argosd` no lo incluye; no hay test que lo afirme. Ver BUG-01 en
   `bugs.md`.
-- **El doble conteo del contador de error.** `TestMetricsCountCalls` mide una
-  llamada con `outcome="error"` y da 1, pero no pasa por el camino del runner que
-  duplica el conteo. Ver BUG-02 en `bugs.md`.
 - **`Deps.Jobs == nil`.** No hay test que arme un `Deps` incompleto: el crash se
   ve solo si alguien lo escribe. Ver BUG-03 en `bugs.md`.
 - **La carrera entre la goroutine del job y quien serializa el `*Job`.** Los tests

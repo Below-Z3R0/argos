@@ -161,7 +161,7 @@ func TestServiceStatusWithADaemonThatAnswersGarbageReturnsTheGarbage(t *testing.
 
 // TestModelsLoadWithADaemonThatAnswers500ReportsTheError: models_load con un
 // daemon que contesta 500 tiene que reportar el error, no el cuerpo crudo.
-func TestModelsLoadWithADaemonThatAnswers500ReportsTheError(t *testing.T) {
+func TestModelsLoadActionWithADaemonThatAnswers500ReportsTheError(t *testing.T) {
 	d := &advDaemon{status: http.StatusInternalServerError, body: "no se pudo cargar"}
 	dsrv := httptest.NewServer(d.handler())
 	defer dsrv.Close()
@@ -169,7 +169,7 @@ func TestModelsLoadWithADaemonThatAnswers500ReportsTheError(t *testing.T) {
 	r := runner.New(mustAdvBin(t), 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Daemon: daemon.New(dsrv.URL)})
 
-	res := callTool(t, cs, "models_load", map[string]any{"model": "embed"})
+	res := callTool(t, cs, "models", map[string]any{"action": "load", "model": "embed"})
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
@@ -180,7 +180,7 @@ func TestModelsLoadWithADaemonThatAnswers500ReportsTheError(t *testing.T) {
 
 // TestModelsUnloadWithADaemonThatAnswers500ReportsTheError: lo mismo para
 // models_unload.
-func TestModelsUnloadWithADaemonThatAnswers500ReportsTheError(t *testing.T) {
+func TestModelsUnloadActionWithADaemonThatAnswers500ReportsTheError(t *testing.T) {
 	d := &advDaemon{status: http.StatusInternalServerError, body: "no se pudo liberar"}
 	dsrv := httptest.NewServer(d.handler())
 	defer dsrv.Close()
@@ -188,7 +188,7 @@ func TestModelsUnloadWithADaemonThatAnswers500ReportsTheError(t *testing.T) {
 	r := runner.New(mustAdvBin(t), 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Daemon: daemon.New(dsrv.URL)})
 
-	res := callTool(t, cs, "models_unload", map[string]any{"model": "embed"})
+	res := callTool(t, cs, "models", map[string]any{"action": "unload", "model": "embed"})
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
@@ -419,7 +419,7 @@ func TestARunnerFailureBecomesAToolError(t *testing.T) {
 	r := runner.New(filepath.Join(t.TempDir(), "no-existe"), 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5)})
 
-	res := callTool(t, cs, "db_list", nil)
+	res := callTool(t, cs, "db", map[string]any{"action": "list"})
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
@@ -435,7 +435,7 @@ func TestACommandThatFailsWithNoOutputStillReportsTheExitCode(t *testing.T) {
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5)})
 
-	res := callTool(t, cs, "db_list", nil)
+	res := callTool(t, cs, "db", map[string]any{"action": "list"})
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
@@ -444,25 +444,24 @@ func TestACommandThatFailsWithNoOutputStillReportsTheExitCode(t *testing.T) {
 	}
 }
 
-// TestTheToolCountsTheErrorsOnce documenta que una llamada fallida suma UN
-// error al contador... salvo cuando el runner falla, que suma DOS.
+// TestAFailedCallCountsOneError documenta que una llamada fallida suma UN
+// error al contador.
 //
-// BUG: la tool cuenta el error dos veces en el camino `err != nil` del runner:
-// `run` suma el fallo y después `fail` lo vuelve a sumar. Ver bugs.md,
-// BUG-02. Cuando se arregle, invertir este test.
-func TestTheToolCountsTheErrorsOnce(t *testing.T) {
+// El contador vive en el wrapper de la tool, así que cuenta la llamada una
+// sola vez: antes sumaba dos cuando el runner fallaba (BUG-02 de este
+// paquete, ya cerrado). El contador también lleva el nombre de la tool.
+func TestAFailedCallCountsOneError(t *testing.T) {
 	// Un binario que no existe: el runner devuelve err != nil.
 	r := runner.New(filepath.Join(t.TempDir(), "no-existe"), 5*time.Second, 1<<20)
 	reg := runtime.New()
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Metrics: reg})
 
-	res := callTool(t, cs, "db_list", nil)
+	res := callTool(t, cs, "db", map[string]any{"action": "list"})
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
-	// BUG: el contador de errores sube de a uno por llamada.
-	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `outcome="error"`); got != 2 {
-		t.Fatalf("error counter = %v, want 2 (BUG-02: la tool cuenta el error dos veces)", got)
+	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `status="error",tool="db"`); got != 1 {
+		t.Fatalf("error counter = %v, want 1", got)
 	}
 }
 
@@ -474,11 +473,11 @@ func TestTheToolCountsANonZeroExitOnce(t *testing.T) {
 	reg := runtime.New()
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Metrics: reg})
 
-	res := callTool(t, cs, "db_list", nil)
+	res := callTool(t, cs, "db", map[string]any{"action": "list"})
 	if !res.IsError {
 		t.Fatalf("expected an error, got %q", contentText(res))
 	}
-	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `outcome="error"`); got != 1 {
+	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `status="error",tool="db"`); got != 1 {
 		t.Fatalf("error counter = %v, want 1", got)
 	}
 }
@@ -490,8 +489,8 @@ func TestTheToolCountsTheSuccessesOnce(t *testing.T) {
 	reg := runtime.New()
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Metrics: reg})
 
-	callTool(t, cs, "db_list", nil)
-	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `outcome="ok"`); got != 1 {
+	callTool(t, cs, "db", map[string]any{"action": "list"})
+	if got := advMetricValue(t, reg, "argos_mcp_calls_total", `status="ok",tool="db"`); got != 1 {
 		t.Fatalf("ok counter = %v, want 1", got)
 	}
 }
@@ -511,14 +510,14 @@ func TestReadOnlyBlocksTheToolsThatWrite(t *testing.T) {
 		name string
 		args map[string]any
 	}{
-		{"db_create", map[string]any{"path": "/tmp/x"}},
-		{"db_rm", map[string]any{"name": "kb", "force": true}},
-		{"models_install", map[string]any{"id": "m1"}},
-		{"models_use", map[string]any{"id": "m1"}},
-		{"config_set", map[string]any{"key": "index.dims", "value": "8"}},
-		{"snapshot_create", map[string]any{}},
-		{"snapshot_delete", map[string]any{"name": "s1"}},
-		{"snapshot_restore", map[string]any{"name": "s1"}},
+		{"db", map[string]any{"action": "create", "path": "/tmp/x"}},
+		{"db", map[string]any{"action": "rm", "name": "kb", "force": true}},
+		{"models", map[string]any{"action": "install", "id": "m1"}},
+		{"models", map[string]any{"action": "use", "id": "m1"}},
+		{"config", map[string]any{"action": "set", "key": "index.dims", "value": "8"}},
+		{"snapshot", map[string]any{"action": "create"}},
+		{"snapshot", map[string]any{"action": "delete", "name": "s1"}},
+		{"snapshot", map[string]any{"action": "restore", "name": "s1"}},
 		{"eval", map[string]any{}},
 		{"index", map[string]any{}},
 	}

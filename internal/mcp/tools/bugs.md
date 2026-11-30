@@ -7,7 +7,7 @@ que solo se ven desde acá.
 Severidades: **HIGH** = resultado incorrecto o pérdida de work · **MEDIUM** =
 comportamiento engañoso o crash · **LOW** = observabilidad o ergonomia.
 
-Los tres hallazgos de acá se verificaron con sondas (`zz_probe*_test.go`) escritas
+Los hallazgos de acá se verificaron con sondas (`zz_probe*_test.go`) escritas
 para el caso, corridas y **borradas** después: el repositorio no guarda las sondas.
 
 ---
@@ -112,11 +112,55 @@ más se mira** (el runner falló, o sea el servidor está mal configurado) y una
 alarma por umbral de error se dispara sin causa. El mismo número de
 `outcome="error"` no se puede comparar con el de `outcome="ok"`.
 
+### Fix aplicado — cerrado en la fase F5 (mcp-v2)
+
+El conteo vive **en un solo lugar**: el wrapper que registra cada tool
+(`addTool`, en `serve.go`). `Deps.run` y `Deps.fail` ya no cuentan nada: el
+wrapper mira el resultado y cuenta una vez, con las labels `tool` y `status`.
+
+El invariante quedó como "una llamada = un incremento", y el test que afirmaba
+el doble conteo se invirtió y se renombró (`TestAFailedCallCountsOneError`).
+
+---
+
+## BUG-04 — La cancelación MCP llega al job, pero por el contexto de la llamada
+
+- **Severidad:** LOW (observabilidad de una verificación)
+- **Ubicación:** `internal/mcp/tools/progress.go` (`waitForJob`) y
+  `internal/mcp/tools/progress_test.go`
+- **Tipo:** lo que se pudo verificar y lo que no
+
+### Qué se verifica
+
+- **El progreso funciona:** con `progressToken` en el `_meta`, el cliente
+  recibe `notifications/progress` mientras el job corre.
+- **La cancelación para el job funciona:** el handler espera el job mirando el
+  contexto de la llamada. Cuando ese contexto se cancela, la espera llama a
+  `Jobs.Cancel` y el job muere antes de su timeout. El test
+  `TestCancellingTheCallCancelsTheJob` lo prueba cerrando la sesión del
+  cliente.
+
+### Lo que no se pudo observar
+
+El SDK manda `notifications/cancelled` cuando el cliente cancela el `ctx` de la
+llamada (`mcp/transport.go`), y el lado del servidor lo traduce a una
+cancelación del request (`internal/jsonrpc2`). En el transporte en memoria de
+los tests esa notificación **no llegó al handler**: el `ctx` de la llamada
+siguió vivo. Por eso el test usa el cierre de la sesión, que cancela el
+contexto de la conexión, y no el `ctx` de la llamada.
+
+### Por qué importa
+
+No es un bug del servidor: el mapeo "el contexto de la llamada se cancela →
+el job se cancela" está escrito y es el mismo para las dos caminos. Lo que
+queda por verificar en un servidor real es que el `notifications/cancelled` del
+SDK llegue al request. Eso necesita un cliente HTTP de verdad, no el
+transporte en memoria.
+
 ### Fix propuesto
 
-Que `fail` **no** cuente y que el conteo quede en un solo lugar, o que `run` no
-cuente y deje el conteo en `fail`. Elegir uno: el invariante es "una llamada =
-un incremento".
+Una prueba de integración contra el servidor HTTP: un cliente cancela la
+llamada y se verifica que el job muere. Queda anotado acá.
 
 ---
 
@@ -177,3 +221,38 @@ rechazar un `Deps` incompleto al arrancar, antes de registrar nada.
 - **`Runner` es un tipo concreto, no una interfaz.** Los tests usan un binario
   falso (script de shell) en lugar de un doble. Limitación de testeabilidad
   conocida.
+
+---
+
+## BUG-04 — Una tool colapsada no puede decir si su acción lee o escribe
+
+- **Severidad:** MEDIUM
+- **Ubicación:** `internal/mcp/tools/tools.go` (`addDB`, `addConfig`, `addModels`,
+  `addSnapshot`)
+- **Tipo:** pérdida de granularidad
+- **Estado:** ✅ **aceptado** — `feat(mcp): la superficie se elige con --tools y
+  el CRUD colapsado` (rama `mod/mcp-v2`).
+
+### Qué se rompe
+
+`db`, `config`, `models` y `snapshot` son una tool cada una con un `action`.
+Las anotaciones MCP son **por tool**, no por acción: la tool colapsada se
+declara como escritura (`readOnlyHint: false`) y, si alguna de sus acciones
+borra, como destructiva.
+
+El efecto: un cliente que auto-aprueba las lecturas tiene que pedir
+confirmación también para `db` con `action=list`, que solo lee.
+
+### Por qué se acepta
+
+El precio de la granularidad es el contexto: 24 tools publicaban 7 KB de
+schema en cada request mientras el cliente estaba conectado. 13 tools con
+`action` es la mitad. El cliente ve las acciones en la descripción y en el
+enum del schema, y el servidor sigue aplicando el modo solo lectura por
+acción: lo que se perdió es la *pista* para el cliente, no la protección.
+
+### Alternativa descartada
+
+Dejar 24 tools y que el perfil remoto los recorte. Se perdió en la práctica:
+la superficie por defecto es la que paga el agente local, y el recorte por
+`-tools` alcanza solo cuando el cliente remoto elige el perfil chico.

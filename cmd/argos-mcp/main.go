@@ -35,6 +35,8 @@ func main() {
 	timeout := flag.Duration("timeout", 60*time.Second, "timeout por invocación del CLI")
 	jobTimeout := flag.Duration("job-timeout", 0, "timeout por job de index/eval (0 = sin límite)")
 	readOnly := flag.Bool("read-only", false, "deshabilita tools que escriben")
+	toolsFlag := flag.String("tools", "all", "superficie de tools: all o una lista de familias (search,status,jobs,...)")
+	tokenFile := flag.String("token-file", "", "archivo de tokens (una línea por token: 'token' o 'token:ro'); vacío no pide token")
 	argosd := flag.String("argosd", "http://127.0.0.1:7712", "URL de argosd para búsquedas (vacío usa el CLI)")
 	showVersion := flag.Bool("version", false, "muestra la versión")
 	flag.Parse()
@@ -54,6 +56,20 @@ func main() {
 	jobRunner := runner.New(bin, *jobTimeout, 256<<10)
 	jm := jobs.New(jobRunner, 20)
 
+	groups, err := tools.ParseGroups(*toolsFlag)
+	if err != nil {
+		log.Fatalf("argos-mcp: %v", err)
+	}
+
+	var auth *tools.Auth
+	if *tokenFile != "" {
+		tokens, err := loadTokens(*tokenFile)
+		if err != nil {
+			log.Fatalf("argos-mcp: %v", err)
+		}
+		auth = tools.NewAuth(tokens)
+	}
+
 	srv := mcp.NewServer(&mcp.Implementation{Name: "argos-mcp", Version: version}, nil)
 	reg := runtime.New()
 	tools.Register(srv, tools.Deps{
@@ -62,11 +78,15 @@ func main() {
 		Daemon:   daemon.New(*argosd),
 		Metrics:  reg,
 		ReadOnly: *readOnly,
+		Groups:   groups,
+		Auth:     auth,
 	})
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{JSONResponse: true})
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", handler)
+	// Solo /mcp pide token: /healthz lo usa el liveness del contenedor y
+	// /metrics lo consulta el scrape.
+	mux.Handle("/mcp", authMiddleware(handler, auth))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
@@ -77,7 +97,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:              *addr,
-		Handler:           mux,
+		Handler:           requestIDMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		// Tool calls can run up to the CLI timeout; jobs are asynchronous.
@@ -89,7 +109,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("argos-mcp %s escuchando en http://%s/mcp (cli: %s, read-only: %v)", version, *addr, bin, *readOnly)
+		log.Printf("argos-mcp %s escuchando en http://%s/mcp (cli: %s, read-only: %v, tools: %s, tokens: %v)", version, *addr, bin, *readOnly, *toolsFlag, auth != nil)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("argos-mcp: %v", err)
 		}

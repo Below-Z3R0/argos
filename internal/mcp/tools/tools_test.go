@@ -252,8 +252,8 @@ func TestReadOnlyBlocksWrites(t *testing.T) {
 	defer session.Close()
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "config_set",
-		Arguments: map[string]any{"key": "index.dims", "value": "512"},
+		Name:      "config",
+		Arguments: map[string]any{"action": "set", "key": "index.dims", "value": "512"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +263,7 @@ func TestReadOnlyBlocksWrites(t *testing.T) {
 	}
 }
 
-func TestConfigSetRejectsUnknownKey(t *testing.T) {
+func TestConfigSetActionRejectsUnknownKey(t *testing.T) {
 	if allowedKey("some.unknown") {
 		t.Fatal("unknown key allowed")
 	}
@@ -361,91 +361,93 @@ func TestToolArgumentAssembly(t *testing.T) {
 			want: []string{"search", "hola", "--json", "--local"},
 		},
 		{
-			name: "db_list",
-			tool: "db_list",
+			name: "db list",
+			tool: "db",
+			args: map[string]any{"action": "list"},
 			want: []string{"db", "list"},
 		},
 		{
-			name: "db_info",
-			tool: "db_info",
-			args: map[string]any{"name": "kb"},
+			name: "db info",
+			tool: "db",
+			args: map[string]any{"action": "info", "name": "kb"},
 			want: []string{"db", "info", "kb"},
 		},
 		{
-			name: "db_create",
-			tool: "db_create",
-			args: map[string]any{"path": "/tmp/x", "name": "kb", "model": "m1"},
+			name: "db create",
+			tool: "db",
+			args: map[string]any{"action": "create", "path": "/tmp/x", "name": "kb", "model": "m1"},
 			want: []string{"db", "create", "/tmp/x", "--name", "kb", "--model", "m1"},
 		},
 		{
 			name: "db_create sin nombre ni modelo",
-			tool: "db_create",
-			args: map[string]any{"path": "/tmp/x"},
+			tool: "db",
+			args: map[string]any{"action": "create", "path": "/tmp/x"},
 			want: []string{"db", "create", "/tmp/x"},
 		},
 		{
 			name: "db_rm siempre lleva force",
-			tool: "db_rm",
-			args: map[string]any{"name": "kb", "force": true},
+			tool: "db",
+			args: map[string]any{"action": "rm", "name": "kb", "force": true},
 			want: []string{"db", "rm", "kb", "--force"},
 		},
 		{
-			name: "models_install",
-			tool: "models_install",
-			args: map[string]any{"id": "m1"},
+			name: "models install",
+			tool: "models",
+			args: map[string]any{"action": "install", "id": "m1"},
 			want: []string{"models", "install", "--yes", "m1"},
 		},
 		{
-			name: "models_use",
-			tool: "models_use",
-			args: map[string]any{"id": "m1"},
+			name: "models use",
+			tool: "models",
+			args: map[string]any{"action": "use", "id": "m1"},
 			want: []string{"models", "use", "m1"},
 		},
 		{
-			name: "models_catalog",
-			tool: "models_catalog",
-			args: map[string]any{"task": "embedding"},
+			name: "models catalog",
+			tool: "models",
+			args: map[string]any{"action": "catalog", "task": "embedding"},
 			want: []string{"models", "catalog", "--task", "embedding"},
 		},
 		{
-			name: "config_get",
-			tool: "config_get",
-			args: map[string]any{"key": "index.dims"},
+			name: "config get",
+			tool: "config",
+			args: map[string]any{"action": "get", "key": "index.dims"},
 			want: []string{"config", "get", "index.dims"},
 		},
 		{
-			name: "config_set",
-			tool: "config_set",
-			args: map[string]any{"key": "index.dims", "value": "512"},
+			name: "config set",
+			tool: "config",
+			args: map[string]any{"action": "set", "key": "index.dims", "value": "512"},
 			want: []string{"config", "set", "index.dims", "512"},
 		},
 		{
-			name: "snapshot_create",
-			tool: "snapshot_create",
-			args: map[string]any{"db": "kb"},
+			name: "snapshot create",
+			tool: "snapshot",
+			args: map[string]any{"action": "create", "db": "kb"},
 			want: []string{"snapshot", "create", "--db", "kb"},
 		},
 		{
 			name: "snapshot_create sin base",
-			tool: "snapshot_create",
+			tool: "snapshot",
+			args: map[string]any{"action": "create"},
 			want: []string{"snapshot", "create"},
 		},
 		{
-			name: "snapshot_list",
-			tool: "snapshot_list",
-			args: map[string]any{"db": "kb"},
+			name: "snapshot list",
+			tool: "snapshot",
+			args: map[string]any{"action": "list", "db": "kb"},
 			want: []string{"snapshot", "list", "--db", "kb"},
 		},
 		{
-			name: "snapshot_delete",
-			tool: "snapshot_delete",
-			args: map[string]any{"db": "kb", "name": "snap1"},
+			name: "snapshot delete",
+			tool: "snapshot",
+			args: map[string]any{"action": "delete", "db": "kb", "name": "snap1"},
 			want: []string{"snapshot", "delete", "snap1", "--db", "kb"},
 		},
 		{
-			name: "snapshot_restore",
-			tool: "snapshot_restore",
-			args: map[string]any{"db": "kb", "name": "snap1"},
+			name: "snapshot restore",
+			tool: "snapshot",
+			args: map[string]any{"action": "restore", "db": "kb", "name": "snap1"},
 			want: []string{"snapshot", "restore", "snap1", "--db", "kb"},
 		},
 		{
@@ -542,7 +544,7 @@ func TestEvalRunsAsJob(t *testing.T) {
 
 // --- daemon path -----------------------------------------------------------
 
-func TestModelsLoadUsesDaemonNotRunner(t *testing.T) {
+func TestModelsLoadActionUsesDaemonNotRunner(t *testing.T) {
 	stub := &daemonStub{}
 	dsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -555,7 +557,7 @@ func TestModelsLoadUsesDaemonNotRunner(t *testing.T) {
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Daemon: daemon.New(dsrv.URL)})
 
-	res := callTool(t, cs, "models_load", map[string]any{"model": "embed"})
+	res := callTool(t, cs, "models", map[string]any{"action": "load", "model": "embed"})
 	if res.IsError {
 		t.Fatalf("tool error: %s", contentText(res))
 	}
@@ -570,11 +572,11 @@ func TestModelsLoadUsesDaemonNotRunner(t *testing.T) {
 		t.Fatalf("daemon body %q", body)
 	}
 	if got := calls(t, argvFile); len(got) != 0 {
-		t.Fatalf("models_load must not shell out to argosctl: %v", got)
+		t.Fatalf("models load must not shell out to argosctl: %v", got)
 	}
 }
 
-func TestModelsUnloadUsesDaemonNotRunner(t *testing.T) {
+func TestModelsUnloadActionUsesDaemonNotRunner(t *testing.T) {
 	stub := &daemonStub{}
 	dsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -587,7 +589,7 @@ func TestModelsUnloadUsesDaemonNotRunner(t *testing.T) {
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Daemon: daemon.New(dsrv.URL)})
 
-	res := callTool(t, cs, "models_unload", map[string]any{"model": "embed"})
+	res := callTool(t, cs, "models", map[string]any{"action": "unload", "model": "embed"})
 	if res.IsError {
 		t.Fatalf("tool error: %s", contentText(res))
 	}
@@ -599,7 +601,7 @@ func TestModelsUnloadUsesDaemonNotRunner(t *testing.T) {
 		t.Fatalf("daemon body %q", body)
 	}
 	if got := calls(t, argvFile); len(got) != 0 {
-		t.Fatalf("models_unload must not shell out to argosctl: %v", got)
+		t.Fatalf("models unload must not shell out to argosctl: %v", got)
 	}
 }
 
@@ -748,8 +750,8 @@ func TestMissingDaemonIsReported(t *testing.T) {
 		args map[string]any
 	}{
 		{"service_status", nil},
-		{"models_load", map[string]any{"model": "embed"}},
-		{"models_unload", map[string]any{"model": "embed"}},
+		{"models", map[string]any{"action": "load", "model": "embed"}},
+		{"models", map[string]any{"action": "unload", "model": "embed"}},
 	}
 	for _, tc := range cases {
 		res := callTool(t, cs, tc.tool, tc.args)
@@ -766,14 +768,14 @@ func TestReadOnlyBlocksEveryWriteTool(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		{"db_create", map[string]any{"path": "/tmp/x"}},
-		{"db_rm", map[string]any{"name": "kb", "force": true}},
-		{"models_install", map[string]any{"id": "m1"}},
-		{"models_use", map[string]any{"id": "m1"}},
-		{"config_set", map[string]any{"key": "index.dims", "value": "512"}},
-		{"snapshot_create", map[string]any{"db": "kb"}},
-		{"snapshot_delete", map[string]any{"db": "kb", "name": "snap1"}},
-		{"snapshot_restore", map[string]any{"db": "kb", "name": "snap1"}},
+		{"db", map[string]any{"action": "create", "path": "/tmp/x"}},
+		{"db", map[string]any{"action": "rm", "name": "kb", "force": true}},
+		{"models", map[string]any{"action": "install", "id": "m1"}},
+		{"models", map[string]any{"action": "use", "id": "m1"}},
+		{"config", map[string]any{"action": "set", "key": "index.dims", "value": "512"}},
+		{"snapshot", map[string]any{"action": "create", "db": "kb"}},
+		{"snapshot", map[string]any{"action": "delete", "db": "kb", "name": "snap1"}},
+		{"snapshot", map[string]any{"action": "restore", "db": "kb", "name": "snap1"}},
 		{"index", map[string]any{"db": "kb"}},
 		{"eval", map[string]any{"db": "kb"}},
 	}
@@ -809,31 +811,31 @@ func TestReadOnlyAllowsIndexDryRun(t *testing.T) {
 	}
 }
 
-func TestDbRmRequiresForce(t *testing.T) {
+func TestDbRmActionRequiresForce(t *testing.T) {
 	bin, argvFile := recordingArgosctl(t)
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5)})
 
-	res := callTool(t, cs, "db_rm", map[string]any{"name": "kb", "force": false})
+	res := callTool(t, cs, "db", map[string]any{"action": "rm", "name": "kb", "force": false})
 	if !res.IsError || !strings.Contains(contentText(res), "force=true") {
 		t.Fatalf("expected a force error, got %+v", res)
 	}
 	if got := calls(t, argvFile); len(got) != 0 {
-		t.Fatalf("db_rm must not run without force: %v", got)
+		t.Fatalf("db rm must not run without force: %v", got)
 	}
 }
 
-func TestConfigSetRejectsUnknownKeyOverMCP(t *testing.T) {
+func TestConfigSetActionRejectsUnknownKeyOverMCP(t *testing.T) {
 	bin, argvFile := recordingArgosctl(t)
 	r := runner.New(bin, 5*time.Second, 1<<20)
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5)})
 
-	res := callTool(t, cs, "config_set", map[string]any{"key": "unknown.key", "value": "1"})
+	res := callTool(t, cs, "config", map[string]any{"action": "set", "key": "unknown.key", "value": "1"})
 	if !res.IsError || !strings.Contains(contentText(res), "no permitida") {
 		t.Fatalf("expected a rejected-key error, got %+v", res)
 	}
 	if got := calls(t, argvFile); len(got) != 0 {
-		t.Fatalf("config_set must not run with a rejected key: %v", got)
+		t.Fatalf("config set must not run with a rejected key: %v", got)
 	}
 }
 
@@ -906,13 +908,13 @@ func TestMetricsCountCalls(t *testing.T) {
 	cs := newToolSession(t, Deps{Runner: r, Jobs: jobs.New(r, 5), Metrics: reg})
 
 	callTool(t, cs, "doctor", nil)
-	callTool(t, cs, "db_rm", map[string]any{"name": "kb", "force": false}) // error
+	callTool(t, cs, "db", map[string]any{"action": "rm", "name": "kb", "force": false}) // error
 
 	out := reg.Render()
-	if !strings.Contains(out, `argos_mcp_calls_total{outcome="ok"} 1`) {
+	if !strings.Contains(out, `argos_mcp_calls_total{status="ok",tool="doctor"} 1`) {
 		t.Fatalf("no ok counter in:\n%s", out)
 	}
-	if !strings.Contains(out, `argos_mcp_calls_total{outcome="error"} 1`) {
+	if !strings.Contains(out, `argos_mcp_calls_total{status="error",tool="db"} 1`) {
 		t.Fatalf("no error counter in:\n%s", out)
 	}
 }
