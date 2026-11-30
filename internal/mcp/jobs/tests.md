@@ -17,8 +17,8 @@ sirve para el job largo y el corto.
 ## Estado
 
 ```
-Cobertura: 96.9 % de statements del paquete
-Tests:     29 funciones (6 originales + 20 adversariales + 3 de la foto)
+Cobertura: 97.1 % de statements del paquete
+Tests:     30 funciones (6 originales + 21 adversariales + 3 de la foto)
 ```
 
 ## Casos
@@ -47,7 +47,8 @@ Llegaron con la pasada adversarial del 2026-11-26 y atacan lo que los de arriba 
 | Test | Qué rompe a propósito |
 |---|---|
 | `TestCancelOnAFinishedJobReturnsFalse`, `TestCancelTwiceOnTheSameRunningJob`, `TestCancelOnAnUnknownJobReturnsFalse` | cancelar lo que ya no está |
-| `TestCanceledJobIsNotMarkedAsCanceled` | el flag `Canceled` cuando el proceso ya arrancó (BUG-02) |
+| `TestCanceledJobIsMarkedAsCanceled` | el flag `Canceled` con el proceso ya arrancado: el job cancelado queda marcado, sin timeout y sin error |
+| `TestJobTimesOutWithoutBeingCanceled` | el timeout del runner se propaga como `TimedOut`, no como `Canceled` |
 | `TestListWithTenThousandJobsDoesNotBlowUp` | `List` con 10 000 jobs |
 | `TestEvictionNeverDropsARunningJob` | el tope con jobs corriendo (BUG-03: el tope es blando) |
 | `TestJobWithOneMegabyteOfOutputIsCapped` | 1 MB de salida contra el tope del runner |
@@ -75,11 +76,6 @@ arreglo va en el helper que crea el script, no en el runner.
   puntero vivo que devuelve `Start` no lo serializa ningún test de este paquete.
   El detector de carreras no tiene nada que ver. La carrera sí aparece en
   `internal/mcp/tools`, que serializa ese puntero (ver BUG-01 en `bugs.md`).
-- **El flag `Canceled` con el proceso ya en marcha.** `TestCancelRunningJob`
-  cancela **inmediatamente** después de `Start`, que es la ventana en que el
-  proceso todavía no arrancó y el error que vuelve sí es `context.Canceled`.
-  Cancelar un job **ya corriendo** produce `Canceled = false` y `ExitCode = -1`.
-  Ver BUG-02 en `bugs.md`.
 - **El tope blando.** `TestListAndEviction` verifica el límite con jobs cortos
   (todos terminados). Con un job **largo** en la cabeza, la expulsión se detiene
   y sobreviven más jobs que el tope. Ver BUG-03 en `bugs.md`.

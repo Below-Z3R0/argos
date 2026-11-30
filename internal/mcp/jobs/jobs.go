@@ -22,6 +22,7 @@ type Job struct {
 	Finished time.Time `json:"finished"`
 	Done     bool      `json:"done"`
 	Canceled bool      `json:"canceled,omitempty"`
+	TimedOut bool      `json:"timed_out,omitempty"`
 	ExitCode int       `json:"exit_code"`
 	Output   string    `json:"output"`
 	Error    string    `json:"error,omitempty"`
@@ -79,6 +80,9 @@ func (m *Manager) Start(ctx context.Context, args ...string) (*Job, error) {
 		job.Finished = time.Now().UTC()
 		job.ExitCode = res.ExitCode
 		job.Output = res.Stdout
+		// The runner knows why the process died; the job only copies it.
+		job.Canceled = res.Canceled
+		job.TimedOut = res.TimedOut
 		if res.Stderr != "" {
 			if job.Output != "" {
 				job.Output += "\n"
@@ -86,8 +90,14 @@ func (m *Manager) Start(ctx context.Context, args ...string) (*Job, error) {
 			job.Output += res.Stderr
 		}
 		if err != nil {
-			job.Canceled = errors.Is(err, context.Canceled)
+			// A context canceled before the process started comes as an
+			// error, not as a Result.
+			job.Canceled = job.Canceled || errors.Is(err, context.Canceled)
 			job.Error = err.Error()
+		}
+		if job.Canceled {
+			// The client asked for the stop: it is not a failure.
+			job.Error = ""
 		}
 		// Evict again on completion: at start time the old jobs may still be
 		// running, and the limit must hold once they finish.
