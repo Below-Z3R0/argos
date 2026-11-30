@@ -104,6 +104,31 @@ rápidas.
 - **Errores:** un timeout de tool es un error de tool con el mensaje del
   runner.
 
+### Los tokens: `--token-file`
+
+El servidor acepta un archivo de tokens, uno por línea:
+
+```
+# el token de escritura
+secreto-de-escritura
+# el token de solo lectura
+secreto-de-lectura:ro
+```
+
+- **Entrada:** `Authorization: Bearer <token>`.
+- **Salida:** sin token válido, la respuesta es **401** con
+  `WWW-Authenticate: Bearer`.
+- **Errores:** un archivo que no existe o que no tiene tokens deja al servidor
+  sin arrancar: es un error de configuración, no un servidor abierto.
+- **El `:ro`:** ese token puede buscar y leer, pero no escribe.
+- **El rate limit:** un `index` o un `eval` por token a la vez; el segundo
+  recibe **429**.
+- **Sin `--token-file`** el servidor no pide credenciales: escucha en loopback.
+
+Cada request lleva un `X-Request-Id`: si el cliente no manda uno, el servidor
+lo genera, lo devuelve en el header y lo loguea. Las tools lo loguean con el
+nombre de la tool, para poder correlacionar.
+
 ### Solo lectura
 
 `--read-only` bloquea las tools que escriben: las de base (alta y borrado), las
@@ -170,7 +195,8 @@ argos-mcp --read-only
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `main.go` | 127 | Arranca el servidor MCP: resuelve el binario del CLI, arma los dos runners, el gestor de jobs y el cliente del daemon, publica las familias que pide `--tools` y sirve `/mcp`, `/healthz` y `/metrics` hasta que llegue una señal | El binario `argos-mcp`; nada importable (`package main`) | `internal/mcp/tools`, `internal/mcp/runner`, `internal/mcp/jobs`, `internal/mcp/daemon`, `internal/runtime` |
+| `main.go` | 138 | Arranca el servidor MCP: resuelve el binario del CLI, arma los dos runners, el gestor de jobs y el cliente del daemon, publica las familias que pide `--tools` y sirve `/mcp`, `/healthz` y `/metrics` hasta que llegue una señal | El binario `argos-mcp`; nada importable (`package main`) | `internal/mcp/tools`, `internal/mcp/runner`, `internal/mcp/jobs`, `internal/mcp/daemon`, `internal/runtime` |
+| `auth.go` | 95 | El archivo de tokens, el middleware que responde 401 y el que pone el `X-Request-Id` en cada request | `loadTokens`, `authMiddleware`, `requestIDMiddleware` | `internal/mcp/tools` |
 
 ## Decisiones
 
@@ -183,6 +209,14 @@ argos-mcp --read-only
   cliente lance el binario y muere con él.
 - **Costo:** el servidor escucha en un puerto y hay que protegerlo; por
   eso `--read-only` existe.
+
+### El token se compara en tiempo constante
+
+- **Por qué:** un token válido que se parece a otro no puede medir cuánto
+  tardó la comparación: si el servidor salta al primer token que coincide, el
+  tiempo de respuesta dice cuál es.
+- **Alternativa descartada:** comparar con `==` y salir en el primer match.
+- **Costo:** se comparan todos los tokens de la lista, siempre.
 
 ### Dos runners con timeouts distintos
 

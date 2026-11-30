@@ -175,11 +175,31 @@ y el cliente consulta `job_status`.
 - `index` con `dry_run` **sí** se permite: no escribe.
 - `db_rm` además exige `force: true`: sin él, la tool no invoca el CLI.
 
+### Los tokens y el acceso remoto
+
+`Deps.Auth` es el conjunto de tokens del servidor. Sin `Auth` (nil) el servidor
+no pide credenciales: escucha en loopback y cada tool anda.
+
+- **El token:** `Authorization: Bearer <secreto>`. La comparación es en **tiempo
+  constante**: un token que se parece al primero no mide cuánto tardó el
+  resto.
+- **El 401:** lo responde el servidor HTTP (`cmd/argos-mcp`), no este paquete:
+  sin token válido, la petición no llega a la tool.
+- **El solo lectura por token:** un token marcado `:ro` no escribe, aunque el
+  servidor no esté en `--read-only`. El error dice qué token fue.
+- **Un job pesado por token:** `index` y `eval` toman una ranura por token. Si
+  el token ya tiene una, la tool devuelve **429**. La ranura se libera cuando
+  el job termina, no cuando la llamada vuelve: sin `wait` la tool se va
+  enseguida y el job sigue.
+- **El `request_id`:** el servidor HTTP pone un id en el header
+  `X-Request-Id`; la tool lo lee de los headers de la llamada y lo loguea con
+  el nombre de la tool, para poder correlacionar.
+
 ### Métricas
 
 | Métrica | Labels | Cuándo |
 |---|---|---|
-| `argos_mcp_calls_total` | `outcome="ok"` \| `"error"` | una vez por llamada al CLI (`Deps.run`) |
+| `argos_mcp_calls_total` | `tool="<nombre>"`, `status="ok"` \| `"error"` | una vez por llamada de tool (el wrapper la cuenta) |
 | `argos_mcp_search_total` | `source="daemon"` \| `"cli"` | una vez por búsqueda, según el camino |
 
 El registro es opcional: si `Deps.Metrics` es `nil`, las tools funcionan igual y no
@@ -272,6 +292,8 @@ Los flags que le importan a este paquete:
 | `output.go` | 355 | Los tipos de salida estructurada, el presupuesto de la respuesta y los parsers del JSON del daemon y de la tabla del CLI | `SearchOutput`, `SearchHit`, `DBOutput`, `DBMeta`, `JobOutput` | `internal/mcp/jobs` |
 | `progress.go` | 66 | La espera del job con notificaciones de progreso y el mapeo de la cancelación a `job_cancel` | `waitForJob` | `internal/mcp/jobs` |
 | `surface.go` | 98 | Las familias de tools y el flag `-tools`: qué se publica y qué no | `Group`, `Groups`, `AllGroups`, `ParseGroups` | — |
+| `auth.go` | 109 | Los tokens del servidor: la comparación en tiempo constante, el solo lectura por token y la ranura de job pesado | `Token`, `Auth`, `NewAuth`, `Identity`, `Auth.Authorize`, `Auth.Acquire` | — |
+| `serve.go` | 84 | El wrapper que registra cada tool y cuenta la llamada con el nombre de la tool, y el log con el `request_id` | `addTool` | `internal/runtime` |
 
 ### Bloques de `tools.go`
 
@@ -280,7 +302,7 @@ Los flags que le importan a este paquete:
 | `Register` | 43–80 | Publica las tools de las familias que el servidor expone: una línea por familia |
 | las tools | 82–463 | Una función por tool: valida lo suyo (solo lectura, `force`, clave permitida, acción), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
 | tipos de entrada | 465–534 | Los 8 `*Input` con su `jsonschema`; el contrato que ve el cliente |
-| helpers | 536–638 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+| helpers | 536–638 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), `fail`, `writable` (el modo solo lectura y el token de solo lectura), `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
 
 Las tools viven en una función cada una: colapsar una familia en una tool con
 `action` las dejó en un solo lugar, y el patrón (validar → armar args →

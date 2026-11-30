@@ -36,6 +36,7 @@ func main() {
 	jobTimeout := flag.Duration("job-timeout", 0, "timeout por job de index/eval (0 = sin límite)")
 	readOnly := flag.Bool("read-only", false, "deshabilita tools que escriben")
 	toolsFlag := flag.String("tools", "all", "superficie de tools: all o una lista de familias (search,status,jobs,...)")
+	tokenFile := flag.String("token-file", "", "archivo de tokens (una línea por token: 'token' o 'token:ro'); vacío no pide token")
 	argosd := flag.String("argosd", "http://127.0.0.1:7712", "URL de argosd para búsquedas (vacío usa el CLI)")
 	showVersion := flag.Bool("version", false, "muestra la versión")
 	flag.Parse()
@@ -60,6 +61,15 @@ func main() {
 		log.Fatalf("argos-mcp: %v", err)
 	}
 
+	var auth *tools.Auth
+	if *tokenFile != "" {
+		tokens, err := loadTokens(*tokenFile)
+		if err != nil {
+			log.Fatalf("argos-mcp: %v", err)
+		}
+		auth = tools.NewAuth(tokens)
+	}
+
 	srv := mcp.NewServer(&mcp.Implementation{Name: "argos-mcp", Version: version}, nil)
 	reg := runtime.New()
 	tools.Register(srv, tools.Deps{
@@ -69,6 +79,7 @@ func main() {
 		Metrics:  reg,
 		ReadOnly: *readOnly,
 		Groups:   groups,
+		Auth:     auth,
 	})
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{JSONResponse: true})
@@ -84,7 +95,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:              *addr,
-		Handler:           mux,
+		Handler:           requestIDMiddleware(authMiddleware(mux, auth)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		// Tool calls can run up to the CLI timeout; jobs are asynchronous.
@@ -96,7 +107,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("argos-mcp %s escuchando en http://%s/mcp (cli: %s, read-only: %v, tools: %s)", version, *addr, bin, *readOnly, *toolsFlag)
+		log.Printf("argos-mcp %s escuchando en http://%s/mcp (cli: %s, read-only: %v, tools: %s, tokens: %v)", version, *addr, bin, *readOnly, *toolsFlag, auth != nil)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("argos-mcp: %v", err)
 		}

@@ -25,7 +25,7 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 96.6% de statements del paquete
-Tests:     56 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden)
+Tests:     65 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida + 7 de superficie + 4 de progreso + 2 del golden + 9 de auth)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -76,6 +76,20 @@ Tests:     56 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de s
 | `TestIndexWithoutWaitReturnsImmediately` | sin `wait` la llamada vuelve al instante | `index` | el `job_id` sin esperar |
 | `TestCancellingTheCallCancelsTheJob` | cancelar la llamada para el job | `index` con `wait` y el cliente se va | el job termina antes de su timeout |
 
+## Los tokens (`auth_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestTheValidTokenIsAccepted` | el token bueno entra y trae su nombre | `Bearer <token de escritura>` | la identidad con `ReadOnly` en false |
+| `TestTheInvalidTokenIsRejected` | un token que no existe no entra | tokens parecidos al bueno | `Authorize` devuelve false |
+| `TestTheMissingHeaderIsRejected` | sin header no hay token | request sin `Authorization` | `Authorize` devuelve false |
+| `TestTheReadOnlyTokenIsResolved` | el token `:ro` es de solo lectura | `Bearer <token de lectura>` | la identidad con `ReadOnly` en true |
+| `TestTheWriteTokenCanWrite` | el token de escritura pasa el control | una tool de escritura | sin error |
+| `TestTheReadOnlyTokenCannotWrite` | el token `:ro` no escribe | una tool de escritura | error |
+| `TestTheGlobalReadOnlyStillBlocks` | el modo solo lectura del servidor manda | servidor en read-only | error |
+| `TestOneHeavyJobPerToken` | un index o un eval por token | dos llamadas al mismo token | la segunda entra con 429 |
+| `TestTheHeavyJobIsRejectedForABusyToken` | la tool responde 429 al token ocupado | un token con un job corriendo | error con el código 429 |
+
 ## El golden del catálogo (`golden_test.go`)
 
 | Test | Qué prueba | Entrada | Salida esperada |
@@ -111,7 +125,7 @@ El golden se regenera con `UPDATE_GOLDEN=1 go test ./internal/mcp/tools/ -run Go
 | `TestDbRmRequiresForce` | `db_rm` exige `force=true` | `name=kb`, `force=false` | Error `force=true` y 0 llamadas al CLI |
 | `TestJobTools` | `job_status` y `job_cancel` con id inexistente; `job_list` vacío | `id=nope` | Errores `no existe`; lista vacía |
 | `TestJobStatusReturnsTheJob` | `job_status` devuelve el job que arrancó `index` | id real | JSON con `done:true` y el mismo `id` |
-| `TestMetricsCountCalls` | `argos_mcp_calls_total` cuenta `ok` y `error` | `doctor` + `db_rm` sin force | `outcome="ok" 1` y `outcome="error" 1` |
+| `TestMetricsCountCalls` | `argos_mcp_calls_total` cuenta `ok` y `error` por tool | `doctor` + `db_rm` sin force | `status="ok",tool="doctor" 1` y `status="error",tool="db" 1` |
 | `TestMetricsCountDaemonSearch` | Una búsqueda por daemon cuenta `source="daemon"` | `query=hola` | `argos_mcp_search_total{source="daemon"} 1` |
 | `TestMetricsCountCLISearch` | Una búsqueda por CLI cuenta `source="cli"` y **no** `daemon` | daemon inalcanzable | `source="cli" 1` y sin `source="daemon"` |
 | `TestSnapshotArgs` | El argv de las cuatro tools de snapshot | 5 combinaciones de acción/base/nombre | `snapshot create`, `snapshot list --db kb`, `snapshot delete s1 --db kb`, … |
@@ -131,9 +145,6 @@ ARGOS_MCP_URL=http://127.0.0.1:7711 go test ./internal/mcp/tools/ -run TestLiveS
 - **El camino del daemon con `path_prefix`.** El schema lo publica y el body que se
   manda a `argosd` no lo incluye; no hay test que lo afirme. Ver BUG-01 en
   `bugs.md`.
-- **El doble conteo del contador de error.** `TestMetricsCountCalls` mide una
-  llamada con `outcome="error"` y da 1, pero no pasa por el camino del runner que
-  duplica el conteo. Ver BUG-02 en `bugs.md`.
 - **`Deps.Jobs == nil`.** No hay test que arme un `Deps` incompleto: el crash se
   ve solo si alguien lo escribe. Ver BUG-03 en `bugs.md`.
 - **La carrera entre la goroutine del job y quien serializa el `*Job`.** Los tests
