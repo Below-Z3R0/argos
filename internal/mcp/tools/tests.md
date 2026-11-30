@@ -25,7 +25,7 @@ Streamable HTTP para probar el camino HTTP completo.
 
 ```
 Cobertura: 96.6% de statements del paquete
-Tests:     32 test funs (26 + 1 de contrato en vivo + 5 de anotaciones)
+Tests:     43 test funs (26 + 1 de contrato en vivo + 5 de anotaciones + 11 de salida)
 ```
 
 ## Las anotaciones (`annotations_test.go`)
@@ -37,6 +37,22 @@ Tests:     32 test funs (26 + 1 de contrato en vivo + 5 de anotaciones)
 | `TestWriteToolsAreNotMarkedAsReadOnly` | las 12 escrituras no se camuflan de lectura | `db_rm`, `config_set`, `index`, … | `readOnlyHint: false` |
 | `TestDestructiveToolsAreMarked` | solo las 4 destructivas lo dicen | `db_rm`, `snapshot_delete`, `snapshot_restore`, `config_set` | `destructiveHint: true` y ninguna otra |
 | `TestIdempotentToolsAreMarked` | las idempotentes lo dicen | `models_load`, `config_get`, `config_set`, `job_cancel` | `idempotentHint: true` |
+
+## La salida estructurada y el presupuesto (`output_test.go`)
+
+| Test | Qué prueba | Entrada | Salida esperada |
+|---|---|---|---|
+| `TestSearchStructuredContentHasTheHits` | `search` devuelve los hits como objeto tipado | daemon con un hit | `structuredContent.hits[0].path` y `.snippet` |
+| `TestSearchStructuredContentKeepsTheText` | el texto sigue siendo el JSON crudo | daemon con un hit | el texto trae el JSON del daemon |
+| `TestSearchDefaultBudgetIsFiveHits` | sin `k` el cliente recibe 5 hits, no 20 | daemon con 20 hits | 5 hits, `total` 20, `truncated` true |
+| `TestSearchRefusesMoreThanTwentyHits` | pedir más de 20 es un error | `k: 21` | error con `k máximo` |
+| `TestSearchCutsTheSnippetAtFourHundredChars` | el snippet se corta a 400 caracteres | hit de 1000 caracteres | snippet de 400 runes, `truncated` true |
+| `TestSearchSnippetNeverCutsARune` | el corte no parte un rune | texto de acentos | el snippet termina en un rune entero |
+| `TestSearchWithGarbageHasNoStructure` | lo que no parsea no se inventa | daemon con HTML | texto crudo + `warning`, sin `hits` |
+| `TestDBListStructuredContent` | `db_list` devuelve las bases tipadas | tabla del CLI | `dbs[0]` con name, model, dims, collection, source |
+| `TestDBInfoStructuredContent` | `db_info` devuelve el detalle tipado | detalle del CLI | `db` con name, source, model, dims, quant, files, chunks |
+| `TestDBListWithAnUnknownTableHasNoStructure` | una tabla desconocida no se inventa | texto que no es tabla | texto crudo + `warning`, sin `dbs` |
+| `TestJobStatusStructuredContent` | `job_status` devuelve el job tipado | job terminado | `id`, `done` y el resto de los campos |
 
 ## Casos
 

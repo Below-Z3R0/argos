@@ -101,6 +101,36 @@ hints que le dicen si puede auto-aprobar la llamada.
 Las anotaciones son **una promesa del servidor**, no un permiso: el modo solo
 lectura sigue siendo lo que impide escribir (`Deps.ReadOnly`).
 
+### La salida estructurada y el presupuesto
+
+Cuatro lecturas devuelven **además** del texto un objeto tipado
+(`structuredContent`), que es lo que un cliente puede ordenar, truncar y
+renderizar sin re-parsear un string:
+
+| Tool | `structuredContent` | De dónde sale |
+|---|---|---|
+| `search` | `SearchOutput` | el JSON del daemon, decodificado |
+| `db_list` · `db_info` | `DBOutput` | la tabla y el detalle que imprime el CLI |
+| `job_status` | `JobOutput` | el job del manager |
+
+El texto sigue siendo lo que era: el JSON crudo del daemon o la salida del
+CLI. Es la compatibilidad: un cliente viejo que solo lee texto no cambia.
+
+**El presupuesto de la respuesta** es lo que hace que el MCP valga lo que
+cuesta:
+
+| Regla | Valor | Qué hace |
+|---|---|---|
+| `k` por defecto | 5 | sin `k`, el cliente recibe 5 passages, no 20 |
+| `k` máximo | 20 | pedir más es un **error**, no una respuesta más chica |
+| `snippet` | 400 caracteres | el texto de un passage se corta en un límite de rune |
+| `truncated` | `true` + `total` | el cliente sabe que recortó y cuántos había |
+
+- **Lo que no parsea no se inventa.** Si el daemon contesta algo que no es
+  JSON, la tool devuelve el texto crudo y un `warning` en el
+  `structuredContent`: nunca una estructura que la fuente no mandó. Lo mismo
+  con la tabla de `db list` o el detalle de `db info`.
+
 ### El modo solo lectura
 
 `Deps.ReadOnly` bloquea, antes de tocar el disco, las tools que escriben: `db_create`,
@@ -203,17 +233,18 @@ Los flags que le importan a este paquete:
 
 | Archivo | Líneas | Qué hace | Expone | Depende de |
 |---|---|---|---|---|
-| `tools.go` | 574 | Registra las 24 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `DBNameInput`, `EvalInput`, `DBCreateInput`, `IndexInput`, `DBOptInput`, `SnapshotInput`, `DBRmInput`, `JobInput`, `CatalogInput`, `ModelKindInput`, `ModelInput`, `ConfigInput`, `ConfigSetInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `tools.go` | 598 | Registra las 24 tools, arma los argumentos del CLI, mapea los errores y aplica el modo solo lectura | `Register`, `Deps`, `SearchInput`, `DBNameInput`, `EvalInput`, `DBCreateInput`, `IndexInput`, `DBOptInput`, `SnapshotInput`, `DBRmInput`, `JobInput`, `CatalogInput`, `ModelKindInput`, `ModelInput`, `ConfigInput`, `ConfigSetInput` | `internal/mcp/daemon`, `internal/mcp/jobs`, `internal/mcp/runner`, `internal/runtime` |
+| `output.go` | 355 | Los tipos de salida estructurada, el presupuesto de la respuesta y los parsers del JSON del daemon y de la tabla del CLI | `SearchOutput`, `SearchHit`, `DBOutput`, `DBMeta`, `JobOutput` | `internal/mcp/jobs` |
 
 ### Bloques de `tools.go`
 
 | Bloque | Líneas | Qué resuelve |
 |---|---|---|
-| `Register` | 35–384 | Las 24 tools: cada closure valida lo suyo (solo lectura, `force`, clave permitida), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
-| tipos de entrada | 386–470 | Los 15 `*Input` con su `jsonschema`; el contrato que ve el cliente |
-| helpers | 472–574 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
+| `Register` | 35–408 | Las 24 tools: cada closure valida lo suyo (solo lectura, `force`, clave permitida), arma el argv o el body HTTP, y devuelve el resultado como `CallToolResult` |
+| tipos de entrada | 410–494 | Los 15 `*Input` con su `jsonschema`; el contrato que ve el cliente |
+| helpers | 496–598 | `ann` (las anotaciones MCP de cada tool), `run` (ejecuta el CLI y mapea su salida y su código de salida), los contadores de métricas, `fail`, `writable`, `text`, `allowedKey` (prefijos de clave permitidos) y `snapshotArgs` |
 
-`Register` es el bloque grande: 350 de las 574 líneas. Cada tool son ~15 líneas de
+`Register` es el bloque grande: 374 de las 598 líneas. Cada tool son ~15 líneas de
 closure; el patrón es siempre el mismo (validar → armar args → ejecutar → envolver), y
 por eso el bloque grew sin necesidad de un archivo por familia.
 
