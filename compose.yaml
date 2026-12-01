@@ -30,9 +30,14 @@ services:
     image: qdrant/qdrant:v1.20.0
     container_name: argos-qdrant
     restart: unless-stopped
+    # Los datos viven en el host, junto al resto del estado de Argos: visibles,
+    # respaldables con rsync y fuera del alcance de `docker system prune
+    # --volumes`. El uid del host es el del contenedor para no dejar archivos
+    # root-owned en el home.
+    user: "1000:1000"
     volumes:
-      - argos-qdrant:/qdrant/storage
-      - argos-qdrant-snapshots:/qdrant/snapshots
+      - ${ARGOS_HOME:-${HOME}/Services/argos}/qdrant/storage:/qdrant/storage
+      - ${ARGOS_HOME:-${HOME}/Services/argos}/qdrant/snapshots:/qdrant/snapshots
     ports:
       - "127.0.0.1:6333:6333"
       - "127.0.0.1:6334:6334"
@@ -53,6 +58,8 @@ services:
     environment:
       ARGOS_QDRANT_URL: qdrant:6334
       ARGOS_LOG_LEVEL: info
+      # Estas variables pisan lo que diga el config.yaml montado: la
+      # precedencia es env > archivo > default.
       ARGOS_HOME: ${ARGOS_HOME:-${HOME}/Services/argos}
       ARGOS_VAULT: ${VAULT_PATH:-${HOME}/Documents/Knowledge}
     volumes:
@@ -121,16 +128,13 @@ services:
     environment:
       DOCLING_SERVE_ENABLE_UI: "false"
     volumes:
-      # Cache de layout: es del servicio, no del estado de Argos. Named volume
-      # para no dejar archivos root-owned en el home del host.
-      - argos-docling:/var/lib/docling
+      # Cache de layout: regenerable. Vive en el host por la misma regla que
+      # Qdrant; el contenedor corre como root, así que sus archivos pueden
+      # quedar root-owned (es una caché: se borra y se vuelve a generar).
+      - ${ARGOS_HOME:-${HOME}/Services/argos}/docling:/var/lib/docling
     ports:
       - "127.0.0.1:5001:5001"
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
 
-volumes:
-  argos-docling:
-  argos-qdrant:
-  argos-qdrant-snapshots:

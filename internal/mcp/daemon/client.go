@@ -18,6 +18,16 @@ type Client struct {
 	HTTP    *http.Client
 }
 
+// StatusError is a non-200 answer from argosd. The daemon is alive and this is
+// its answer: falling back to the local CLI here would replace the real cause
+// with the cost of a model load (BUG-01).
+type StatusError struct {
+	Status string
+	Body   string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("argosd: %s: %s", e.Status, e.Body) }
+
 // New returns a client. An empty base URL disables it.
 func New(baseURL string) *Client {
 	if strings.TrimSpace(baseURL) == "" {
@@ -86,7 +96,7 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("argosd: %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		return nil, &StatusError{Status: resp.Status, Body: strings.TrimSpace(string(raw))}
 	}
 	return raw, nil
 }

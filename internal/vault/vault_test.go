@@ -25,13 +25,8 @@ func tree(t *testing.T) string {
 	return root
 }
 
-func names(files []File) []string {
-	out := make([]string, len(files))
-	for i, f := range files {
-		out[i] = f.Rel
-	}
-	return out
-}
+// names is the historical name of the helper now called rels (vault_contract_test.go).
+func names(files []File) []string { return rels(files) }
 
 func TestDefaultOnlyMarkdownAndSkipsWorkDirs(t *testing.T) {
 	files, err := Walk(tree(t), DefaultOptions())

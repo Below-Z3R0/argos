@@ -113,8 +113,18 @@ func TestMergeShortJoinsSmallSections(t *testing.T) {
 	if len(chunks) != 1 {
 		t.Fatalf("expected one merged chunk, got %d", len(chunks))
 	}
-	if !strings.Contains(chunks[0].Text, "S1") || !strings.Contains(chunks[0].Text, "S2") {
-		t.Fatalf("merged chunk lost a section: %q", chunks[0].Text)
+	// El chunk fusionado conserva los dos cuerpos.
+	if n := strings.Count(chunks[0].Text, ten); n != 2 {
+		t.Fatalf("the merged chunk has %d bodies, want 2: %q", n, chunks[0].Text)
+	}
+	// Y un solo encabezado: el del camino comun de las dos secciones. El
+	// texto del chunk es el que va al indice, asi que no puede llevar dos
+	// encabezados (bugs.md B-12).
+	if !strings.HasPrefix(chunks[0].Text, "A\n\n") {
+		t.Fatalf("the merged chunk must start with the common header: %q", chunks[0].Text)
+	}
+	if n := strings.Count(chunks[0].Text, "\n\n"); n != 2 {
+		t.Fatalf("the merged chunk has %d blank separators, want 2: %q", n, chunks[0].Text)
 	}
 }
 

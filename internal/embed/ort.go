@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/Below-Z3R0/argos/internal/registry"
 	"github.com/Below-Z3R0/argos/internal/resources"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 // ORTOptions configures a model session.
@@ -34,7 +34,49 @@ type ORTOptions struct {
 	BatchSize     int    // passages per forward pass; 1 disables batching
 	Device        string // auto | cpu | gpu
 	GPUIndex      int    // -1 = let auto choose
+	// CPUArena keeps the runtime's CPU arena. The arena never returns memory
+	// to the system, so unloading leaves the RSS high; off by default.
+	CPUArena bool
 }
+
+// TooLongError reports that an input did not fit the model's token limit.
+//
+// The embedder used to cut the token sequence to MaxTokens without saying
+// so. Two passages that only differ past the cut reached the model as the
+// same sequence, so the model returned the same vector for both: two
+// different documents, one point in the space, indistinguishable in the
+// ranking. Refusing is the fix: the caller has to know that the text did
+// not fit, because the vector would not stand for it.
+type TooLongError struct {
+	// Label names what was too long: "passage" or "query".
+	Label string
+	// Index is the position of the input in the batch handed to
+	// EmbedPassages, or -1 when the input was not part of a batch.
+	Index int
+	// Tokens is how many tokens the input had.
+	Tokens int
+	// MaxTokens is the limit it did not fit.
+	MaxTokens int
+}
+
+// Error spells out the three numbers the caller needs to report the
+// problem: which input, how long it was, and what the limit was.
+func (e *TooLongError) Error() string {
+	label := e.Label
+	if label == "" {
+		label = "input"
+	}
+	if e.Index >= 0 {
+		return fmt.Sprintf("embed: %s %d of the batch has %d tokens, the model accepts at most %d",
+			label, e.Index, e.Tokens, e.MaxTokens)
+	}
+	return fmt.Sprintf("embed: the %s has %d tokens, the model accepts at most %d",
+		label, e.Tokens, e.MaxTokens)
+}
+
+// OverLimitIndex exposes the position of the offending input so a caller
+// that owns the batch can name the chunk it came from.
+func (e *TooLongError) OverLimitIndex() int { return e.Index }
 
 // ORT runs a transformer encoder/decoder exported to ONNX.
 //
@@ -50,6 +92,10 @@ type ORT struct {
 	kvInputs  []string
 	kvShape   ort.Shape
 	kvTensors map[int][]ort.Value
+	// kvOrder keeps the batch sizes in use order, oldest first, so the
+	// cache stays bounded: every distinct batch size holds one tensor
+	// per layer and a long index run can pick many sizes.
+	kvOrder   []int
 	modelDims int
 	dims      int
 	indexLast int
@@ -57,23 +103,11 @@ type ORT struct {
 	mu        sync.Mutex
 }
 
-var (
-	ortOnce sync.Once
-	ortErr  error
-)
-
+// initORT delegates to the process-wide initializer: the ONNX Runtime
+// environment accepts one initialization, so embed and rerank have to share it
+// instead of racing with one sync.Once each.
 func initORT(library string) error {
-	ortOnce.Do(func() {
-		if library == "" {
-			library = os.Getenv("ARGOS_ORT_LIB")
-		}
-		if library == "" {
-			library = discoverRuntime()
-		}
-		ort.SetSharedLibraryPath(library)
-		ortErr = ort.InitializeEnvironment()
-	})
-	return ortErr
+	return runtime.InitORT(library)
 }
 
 // discoverRuntime finds the ONNX Runtime to use. The system package may be
@@ -85,17 +119,7 @@ func discoverRuntime() string {
 // DiscoverRuntime resolves the runtime library: explicit env first, then the
 // copy bundled under <home>/runtime, then the system one.
 func DiscoverRuntime(home string) string {
-	if lib := os.Getenv("ARGOS_ORT_LIB"); lib != "" {
-		return lib
-	}
-	if home != "" {
-		matches, _ := filepath.Glob(filepath.Join(home, "runtime", "onnxruntime-*", "lib", "libonnxruntime.so"))
-		if len(matches) > 0 {
-			sort.Strings(matches)
-			return matches[len(matches)-1]
-		}
-	}
-	return "/usr/lib/libonnxruntime.so"
+	return runtime.DiscoverRuntime(home)
 }
 
 // NewORT opens the model and prepares the session.
@@ -172,6 +196,9 @@ func NewORT(opts ORTOptions) (*ORT, error) {
 	if err := so.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableAll); err != nil {
 		return nil, err
 	}
+	if err := so.SetCpuMemArena(opts.CPUArena); err != nil {
+		return nil, err
+	}
 	provider, err := attachProvider(so, opts)
 	if err != nil {
 		return nil, err
@@ -208,11 +235,14 @@ func NewORT(opts ORTOptions) (*ORT, error) {
 
 // Close releases the session and the tokenizer.
 func (o *ORT) Close() error {
-	for _, batch := range o.kvTensors {
-		for _, kv := range batch {
-			_ = kv.Destroy()
-		}
-	}
+	// The session and the KV tensors are native memory: freeing them while an
+	// embedding is still running is a segfault, not an error. Take the same
+	// lock the embedding path takes.
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kvDestroyAll(o.kvTensors)
+	o.kvTensors = map[int][]ort.Value{}
+	o.kvOrder = nil
 	_ = o.tok.Close()
 	return o.session.Destroy()
 }
@@ -284,12 +314,56 @@ func (o *ORT) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
 	if o.opts.QueryInstruct != "" {
 		prefixed = "Instruct: " + o.opts.QueryInstruct + "\nQuery: " + text
 	}
-	return o.embedOne(prefixed)
+	return o.embedOne(prefixed, "query", -1)
+}
+
+// encode tokenizes a text and refuses to cut it.
+//
+// The cut used to be silent: the tokens past MaxTokens stopped existing for
+// the embedding, so two passages that only differ past the cut reached the
+// model as the same sequence and got the same vector. Refusing is the only
+// way for the caller to learn that the vector would not stand for the text.
+//
+// The count is the one of the text as it goes to the model, prefix
+// included: that is the sequence whose length the model has to accept.
+func (o *ORT) encode(text, label string, index int) ([]int64, error) {
+	enc, err := o.tok.EncodeWithOptionsErr(text, true)
+	if err != nil {
+		return nil, fmt.Errorf("embed: tokenize: %w", err)
+	}
+	ids := enc.IDs
+	if len(ids) == 0 {
+		return nil, errors.New("embed: empty input")
+	}
+	if len(ids) > o.opts.MaxTokens {
+		return nil, &TooLongError{
+			Label:     label,
+			Index:     index,
+			Tokens:    len(ids),
+			MaxTokens: o.opts.MaxTokens,
+		}
+	}
+	row := make([]int64, len(ids))
+	for j, id := range ids {
+		row[j] = int64(id)
+	}
+	return row, nil
 }
 
 // kvFor returns one empty KV tensor per layer, cached by batch size.
+//
+// The cache is bounded: it keeps at most kvCacheCap sizes alive and frees
+// the least recently used one to make room for a new one.
+//
+// The tensors of the batch in flight are never among the freed ones, for
+// two reasons: the size being asked for enters the cache after the
+// eviction, and every call happens under o.mu (or during construction,
+// before the session is shared), which also covers the session run that
+// reads them. Destroying a tensor the session still holds would be a
+// segfault.
 func (o *ORT) kvFor(batch int) ([]ort.Value, error) {
 	if v, ok := o.kvTensors[batch]; ok {
+		o.kvOrder = kvTouch(o.kvOrder, batch)
 		return v, nil
 	}
 	shape := ort.NewShape(int64(batch), o.kvShape[1], 0, o.kvShape[3])
@@ -304,7 +378,9 @@ func (o *ORT) kvFor(batch int) ([]ort.Value, error) {
 		}
 		out = append(out, kv)
 	}
+	o.kvOrder = kvEvict(o.kvTensors, o.kvOrder, kvCacheCap)
 	o.kvTensors[batch] = out
+	o.kvOrder = append(o.kvOrder, batch)
 	return out, nil
 }
 
@@ -320,9 +396,9 @@ func (o *ORT) CountTokens(text string) int {
 	return len(enc.IDs)
 }
 
-// EmbedPassages embeds documents. With BatchSize > 1 it pads a batch to the
-// longest row and runs one forward pass, which amortizes runtime overhead but
-// pays a padding tax; the spike decides whether it wins on this hardware.
+// EmbedPassages embeds documents. With BatchSize > 1 it runs one forward
+// pass per group of rows that share a token length, so no tensor is ever
+// padded; the spike decides whether the batching wins on this hardware.
 func (o *ORT) EmbedPassages(ctx context.Context, texts []string) ([][]float32, error) {
 	if o.opts.BatchSize <= 1 {
 		return o.embedSequential(ctx, texts)
@@ -333,7 +409,7 @@ func (o *ORT) EmbedPassages(ctx context.Context, texts []string) ([][]float32, e
 		if end > len(texts) {
 			end = len(texts)
 		}
-		vecs, err := o.embedBatch(ctx, texts[start:end])
+		vecs, err := o.embedBatch(ctx, texts[start:end], start)
 		if err != nil {
 			return nil, err
 		}
@@ -344,11 +420,11 @@ func (o *ORT) EmbedPassages(ctx context.Context, texts []string) ([][]float32, e
 
 func (o *ORT) embedSequential(ctx context.Context, texts []string) ([][]float32, error) {
 	out := make([][]float32, 0, len(texts))
-	for _, t := range texts {
+	for i, t := range texts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		v, err := o.embedOne(o.opts.Prefixes.Passage + t)
+		v, err := o.embedOne(o.opts.Prefixes.Passage+t, "passage", i)
 		if err != nil {
 			return nil, err
 		}
@@ -357,63 +433,116 @@ func (o *ORT) embedSequential(ctx context.Context, texts []string) ([][]float32,
 	return out, nil
 }
 
-// embedBatch runs one padded batch and returns one vector per input.
-func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+// embedBatch embeds a batch of passages without padding.
+//
+// The rows are grouped by token length before the forward pass. The export
+// quantizes dynamically, so the quantization scales are computed over the
+// whole tensor: a padded row changes the vector of the real tokens next to
+// it. Grouping by length means every tensor is exact, so a passage's
+// vector no longer depends on the width of the other passages.
+//
+// It still depends on who shares the forward pass: the scale is computed
+// over the whole pass, so two rows of the same length change each other.
+// See bugs.md.
+//
+// offset is the position of the first row inside the batch the caller
+// handed to EmbedPassages, so the error names the passage the caller knows.
+func (o *ORT) embedBatch(ctx context.Context, texts []string, offset int) ([][]float32, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	encoded := make([][]int64, len(texts))
-	maxLen := 0
 	for i, text := range texts {
-		enc, err := o.tok.EncodeWithOptionsErr(o.opts.Prefixes.Passage+text, true)
+		row, err := o.encode(o.opts.Prefixes.Passage+text, "passage", offset+i)
 		if err != nil {
-			return nil, fmt.Errorf("embed: tokenize: %w", err)
-		}
-		ids := enc.IDs
-		if len(ids) > o.opts.MaxTokens {
-			ids = ids[:o.opts.MaxTokens]
-		}
-		if len(ids) == 0 {
-			return nil, errors.New("embed: empty input")
-		}
-		row := make([]int64, len(ids))
-		for j, id := range ids {
-			row[j] = int64(id)
+			return nil, err
 		}
 		encoded[i] = row
-		if len(row) > maxLen {
-			maxLen = len(row)
+	}
+	return embedGrouped(encoded, o.runGroup)
+}
+
+// groupByLength groups the row indexes by token length. The groups come out
+// sorted by length and, inside a group, in the order of the input.
+func groupByLength(rows [][]int64) [][]int {
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return len(rows[order[a]]) < len(rows[order[b]])
+	})
+	var groups [][]int
+	for _, idx := range order {
+		if len(groups) > 0 && len(rows[groups[len(groups)-1][0]]) == len(rows[idx]) {
+			groups[len(groups)-1] = append(groups[len(groups)-1], idx)
+			continue
+		}
+		groups = append(groups, []int{idx})
+	}
+	return groups
+}
+
+// embedGrouped runs the rows in groups of equal length and puts the vectors
+// back in the order of the input.
+//
+// The grouping is what keeps the batch free of padding: every forward pass
+// sees rows of the same length, so the tensor is exact and a passage's
+// vector no longer depends on the width of the other passages.
+func embedGrouped(rows [][]int64, run func(group [][]int64) ([][]float32, error)) ([][]float32, error) {
+	out := make([][]float32, len(rows))
+	for _, group := range groupByLength(rows) {
+		chunk := make([][]int64, len(group))
+		for i, idx := range group {
+			chunk[i] = rows[idx]
+		}
+		vecs, err := run(chunk)
+		if err != nil {
+			return nil, err
+		}
+		if len(vecs) != len(group) {
+			return nil, fmt.Errorf("embed: group of %d rows returned %d vectors", len(group), len(vecs))
+		}
+		for i, idx := range group {
+			out[idx] = vecs[i]
+		}
+	}
+	return out, nil
+}
+
+// runGroup runs one forward pass over rows that all have the same length.
+//
+// Every row fills the whole tensor: there is no padding, so the
+// attention_mask is all ones and the position_ids restart at zero on each
+// row.
+func (o *ORT) runGroup(rows [][]int64) ([][]float32, error) {
+	batch := len(rows)
+	width := len(rows[0])
+	inputIDs := make([]int64, batch*width)
+	attention := make([]int64, batch*width)
+	positions := make([]int64, batch*width)
+	for i, row := range rows {
+		for j := 0; j < width; j++ {
+			idx := i*width + j
+			inputIDs[idx] = row[j]
+			attention[idx] = 1
+			positions[idx] = int64(j)
 		}
 	}
 
-	batch := len(texts)
-	inputIDs := make([]int64, batch*maxLen)
-	attention := make([]int64, batch*maxLen)
-	positions := make([]int64, batch*maxLen)
-	for i, row := range encoded {
-		for j := 0; j < maxLen; j++ {
-			idx := i*maxLen + j
-			if j < len(row) {
-				inputIDs[idx] = row[j]
-				attention[idx] = 1
-				positions[idx] = int64(j)
-			}
-		}
-	}
-
-	idsTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(maxLen)), inputIDs)
+	idsTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(width)), inputIDs)
 	if err != nil {
 		return nil, err
 	}
 	defer idsTensor.Destroy()
-	maskTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(maxLen)), attention)
+	maskTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(width)), attention)
 	if err != nil {
 		return nil, err
 	}
 	defer maskTensor.Destroy()
-	posTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(maxLen)), positions)
+	posTensor, err := ort.NewTensor(ort.NewShape(int64(batch), int64(width)), positions)
 	if err != nil {
 		return nil, err
 	}
@@ -441,40 +570,32 @@ func (o *ORT) embedBatch(ctx context.Context, texts []string) ([][]float32, erro
 	}
 	defer hidden.Destroy()
 	data := hidden.GetData()
-	if len(data) < batch*maxLen*o.modelDims {
+	if len(data) < batch*width*o.modelDims {
 		return nil, fmt.Errorf("embed: batch output has %d values", len(data))
 	}
 
 	out := make([][]float32, batch)
-	for i := range encoded {
-		n := len(encoded[i]) // right padding: the last real token is at n-1
-		row := data[i*maxLen*o.modelDims : i*maxLen*o.modelDims+n*o.modelDims]
-		out[i] = o.pool(row, n)
+	for i := range rows {
+		row := data[i*width*o.modelDims : (i+1)*width*o.modelDims]
+		out[i] = o.pool(row, width)
 	}
 	return out, nil
 }
 
-func (o *ORT) embedOne(text string) ([]float32, error) {
+func (o *ORT) embedOne(text string, label string, index int) ([]float32, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	enc, err := o.tok.EncodeWithOptionsErr(text, true)
+	row, err := o.encode(text, label, index)
 	if err != nil {
-		return nil, fmt.Errorf("embed: tokenize: %w", err)
+		return nil, err
 	}
-	ids := enc.IDs
-	if len(ids) == 0 {
-		return nil, errors.New("embed: empty input")
-	}
-	if len(ids) > o.opts.MaxTokens {
-		ids = ids[:o.opts.MaxTokens]
-	}
-	n := len(ids)
+	n := len(row)
 
 	inputIDs := make([]int64, n)
 	attention := make([]int64, n)
 	positions := make([]int64, n)
-	for i, id := range ids {
-		inputIDs[i] = int64(id)
+	for i, id := range row {
+		inputIDs[i] = id
 		attention[i] = 1
 		positions[i] = int64(i)
 	}

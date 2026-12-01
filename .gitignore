@@ -4,3 +4,9 @@
 *.out
 .env
 /argos-mcp
+
+# Graphify output: el grafo es local del agente, nunca se commitea
+/docs/graph/graphify-out/
+/docs/graph/graphify-out-backup-*/
+/docs/graph/.graphify_analysis.json
+/docs/graph/*/graphify-out/
