@@ -58,7 +58,7 @@ func TestGetUnknown(t *testing.T) {
 
 func TestValidateRejects(t *testing.T) {
 	base := Model{
-		ID: "x", Name: "X", Task: TaskEmbedding, Tier: "balanced",
+		ID: "x", Name: "X", Task: TaskEmbedding, Tier: "balanced", Default: true,
 		Files: []File{{URL: "https://example.com/m.onnx", Dest: "model.onnx"}},
 	}
 	cases := map[string]func(*Catalog){

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +29,27 @@ var ErrNotInstalled = errors.New("model not installed")
 
 // ErrUnpinned means the catalogue has no sha256 for the model.
 var ErrUnpinned = errors.New("model has no pinned sha256")
+
+// UnpinnedFilesError reports the files of an installed model that the
+// catalogue does not pin, and that therefore could not be verified.
+//
+// The store never claims integrity over something it did not check: a model
+// whose files have no pin is reported as unverifiable instead of "ok".
+type UnpinnedFilesError struct {
+	ID    string
+	Dests []string
+}
+
+func (e *UnpinnedFilesError) Error() string {
+	if len(e.Dests) == 0 {
+		return fmt.Sprintf("%s: %v: no hay archivos que verificar", e.ID, ErrUnpinned)
+	}
+	return fmt.Sprintf("%s: %v: sin sha256 en el catálogo, sin verificar: %s",
+		e.ID, ErrUnpinned, strings.Join(e.Dests, ", "))
+}
+
+// Unwrap lets errors.Is(err, ErrUnpinned) recognise the case.
+func (e *UnpinnedFilesError) Unwrap() error { return ErrUnpinned }
 
 // Store is the models root, e.g. $ARGOS_HOME/models.
 type Store struct {
@@ -295,6 +317,10 @@ func (s *Store) download(ctx context.Context, f registry.File, dest string, opts
 }
 
 // Verify recomputes the hashes of an installed model.
+//
+// A file the catalogue does not pin cannot be checked against anything. The
+// store says so instead of skipping it in silence: the model is reported as
+// unverifiable, never as verified.
 func (s *Store) Verify(task, id string, files []registry.File) error {
 	dir, err := s.Dir(task, id)
 	if err != nil {
@@ -303,8 +329,18 @@ func (s *Store) Verify(task, id string, files []registry.File) error {
 	if _, ok := s.Status(task, id); !ok {
 		return fmt.Errorf("%w: %s", ErrNotInstalled, id)
 	}
+	if len(files) == 0 {
+		return &UnpinnedFilesError{ID: id}
+	}
+	var unpinned []string
 	for _, f := range files {
 		if f.SHA256 == "" {
+			// No pin: the bytes cannot be compared to anything. The
+			// file must at least be there.
+			if _, err := os.Stat(filepath.Join(dir, f.Dest)); err != nil {
+				return err
+			}
+			unpinned = append(unpinned, f.Dest)
 			continue
 		}
 		got, err := hashFile(filepath.Join(dir, f.Dest))
@@ -314,6 +350,9 @@ func (s *Store) Verify(task, id string, files []registry.File) error {
 		if got != f.SHA256 {
 			return fmt.Errorf("%s: sha256 mismatch", f.Dest)
 		}
+	}
+	if len(unpinned) > 0 {
+		return &UnpinnedFilesError{ID: id, Dests: unpinned}
 	}
 	return nil
 }

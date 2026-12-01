@@ -10,11 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/Below-Z3R0/argos/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -86,11 +84,55 @@ type Specs struct {
 
 // EffectiveDims is the vector size a new collection should use when the user
 // did not override index.dims.
+//
+// It returns 0 for a model that does not produce vectors: the rerankers
+// score pairs and emit none. Every embedding model of a validated catalogue
+// declares its dims, so a 0 means "this model produces no vectors" and never
+// "the catalogue does not know".
 func (m Model) EffectiveDims() int {
 	if m.Specs.DefaultDims > 0 {
 		return m.Specs.DefaultDims
 	}
 	return m.Specs.Dims
+}
+
+// missingDims reports whether an embedding entry declares no native dims.
+//
+// A model without dims cannot produce vectors: EffectiveDims would be 0 and
+// the indexer would have nothing to index. The catalogue is not the place
+// where that is discovered.
+func missingDims(m Model) bool {
+	return m.Task == TaskEmbedding && m.Specs.Dims <= 0
+}
+
+// defaultDimsReason says why the default dims of an entry cannot be used,
+// or returns "" when they can.
+//
+// A default_dims bigger than the native dims is impossible: the model does
+// not emit more dimensions than it declares, so EffectiveDims would hand the
+// embedder a size the encoder never produces and the collection would be
+// created with the wrong width. A negative value is not a size at all.
+//
+// A default_dims smaller than the native dims is legal: it is the MRL
+// truncation, a subspace the model was trained to support.
+func defaultDimsReason(m Model) string {
+	if m.Specs.DefaultDims < 0 {
+		return fmt.Sprintf("default_dims no puede ser negativo (%d)", m.Specs.DefaultDims)
+	}
+	if m.Specs.DefaultDims > 0 && m.Specs.Dims > 0 && m.Specs.DefaultDims > m.Specs.Dims {
+		return fmt.Sprintf("default_dims (%d) no puede superar dims (%d)", m.Specs.DefaultDims, m.Specs.Dims)
+	}
+	return ""
+}
+
+// ProducesVectors reports whether the model emits vectors.
+//
+// It is the explicit form of the question that EffectiveDims() == 0 used to
+// answer ambiguously: a reranker scores pairs and emits none, and an
+// embedding model always has dims. A consumer that has to decide a
+// collection dimension asks this instead of parsing a 0.
+func (m Model) ProducesVectors() bool {
+	return m.Task == TaskEmbedding
 }
 
 // File is one downloadable artifact.
@@ -132,24 +174,50 @@ func Load() (*Catalog, error) {
 }
 
 // LoadFile parses an external catalogue and replaces embedded entries by id.
+//
+// The embedded catalogue is the source of truth and it cannot fail at
+// runtime. The user catalogue is an optional overlay, so a broken one is
+// never fatal: the embedded catalogue is returned and a warning names the
+// file and the reason. Only a missing file is an error: the caller asked for
+// a path that is not there and deserves to know.
 func LoadFile(path string) (*Catalog, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
+	cat, warns, err := loadUserFile(path)
+	for _, w := range warns {
+		fmt.Fprintf(os.Stderr, "aviso: %s\n", w)
+	}
+	if err == nil {
+		return cat, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	var user Catalog
-	if err := yaml.Unmarshal(data, &user); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+	base, lerr := Load()
+	if lerr != nil {
+		return nil, lerr
 	}
-	base, err := Load()
-	if err != nil {
-		return nil, err
-	}
-	base.Merge(user)
-	if err := base.Validate(); err != nil {
-		return nil, err
-	}
+	fmt.Fprintf(os.Stderr, "aviso: %s ignorado: %v\n", path, err)
 	return base, nil
+}
+
+// LoadEffective is the catalogue the process should use: the embedded one
+// with the optional user overlay applied.
+//
+// Every entry point has to agree on this. When the daemon loaded only the
+// embedded catalogue and the CLI applied the overlay, the two disagreed about
+// which models exist and the user's overrides were silently ignored by the
+// service that answers the searches.
+func LoadEffective() (*Catalog, error) {
+	path, err := UserCatalogPath()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "aviso: catálogo del usuario %s ignorado: %v\n", path, err)
+		}
+		return Load()
+	}
+	return LoadFile(path)
 }
 
 // Merge applies user overrides.
@@ -157,8 +225,28 @@ func LoadFile(path string) (*Catalog, error) {
 // For an id that already exists, only the file pins (sha256 and size) are
 // taken: a stale copy of the catalogue must not resurrect old tiers, RAM
 // budgets or defaults. An unknown id is appended as a full entry.
+//
+// A new entry that asks for the default of a task takes it: the entry that
+// held it loses the flag, so the catalogue keeps exactly one default per
+// task. Two entries asking for the same task: the first one wins and the
+// second is left without the flag.
 func (c *Catalog) Merge(other Catalog) {
+	claims := newDefaultClaims()
+	c.merge(other, claims)
+	c.applyDefaultClaims(claims)
+}
+
+// merge is Merge with the default claims carried across the sections of the
+// user file.
+func (c *Catalog) merge(other Catalog, claims *defaultClaims) {
+	seen := make(map[string]bool, len(other.Models))
 	for _, m := range other.Models {
+		if m.ID != "" {
+			if seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+		}
 		idx := -1
 		for i := range c.Models {
 			if c.Models[i].ID == m.ID {
@@ -167,6 +255,11 @@ func (c *Catalog) Merge(other Catalog) {
 			}
 		}
 		if idx < 0 {
+			// A new id is the user's own model, not a copy of the
+			// catalogue: it can claim the default of its task.
+			if m.Default && !claims.claimModel(m.Task, m.ID) {
+				m.Default = false
+			}
 			c.Models = append(c.Models, m)
 			continue
 		}
@@ -190,6 +283,7 @@ func (c *Catalog) Merge(other Catalog) {
 // Validate catches catalogue mistakes at load time, not at install time.
 func (c *Catalog) Validate() error {
 	seen := map[string]bool{}
+	defaults := map[string]int{}
 	for _, m := range c.Models {
 		if m.ID == "" {
 			return errors.New("catalogue entry without id")
@@ -198,25 +292,61 @@ func (c *Catalog) Validate() error {
 			return fmt.Errorf("duplicate model id %q", m.ID)
 		}
 		seen[m.ID] = true
-		if m.Task != TaskEmbedding && m.Task != TaskReranker {
-			return fmt.Errorf("model %q has unknown task %q", m.ID, m.Task)
+		if err := checkModel(m); err != nil {
+			return err
 		}
-		if m.Name == "" {
-			return fmt.Errorf("model %q has no name", m.ID)
+		if m.Default {
+			defaults[m.Task]++
 		}
-		if len(m.Files) == 0 {
-			return fmt.Errorf("model %q has no files", m.ID)
+	}
+	// The dims are checked after the rest: a duplicate id is a worse
+	// mistake than a missing dims and the user deserves to hear about it
+	// first.
+	for _, m := range c.Models {
+		if missingDims(m) {
+			return fmt.Errorf("model %q has no dims: an embedding model must declare specs.dims", m.ID)
 		}
-		if _, ok := tierOrder[m.Tier]; !ok {
-			return fmt.Errorf("model %q has unknown tier %q", m.ID, m.Tier)
+		if reason := defaultDimsReason(m); reason != "" {
+			return fmt.Errorf("model %q: %s", m.ID, reason)
 		}
-		for _, f := range m.Files {
-			if !strings.HasPrefix(f.URL, "https://") {
-				return fmt.Errorf("model %q file %q must be https", m.ID, f.Dest)
-			}
-			if f.Dest == "" {
-				return fmt.Errorf("model %q has a file without destination", m.ID)
-			}
+	}
+	// One default per task: Default(task) has to have an answer, and it
+	// has to be unambiguous.
+	for _, task := range c.Tasks() {
+		switch defaults[task] {
+		case 1:
+		case 0:
+			return fmt.Errorf("task %q has no default model", task)
+		default:
+			return fmt.Errorf("task %q has %d default models", task, defaults[task])
+		}
+	}
+	return nil
+}
+
+// checkModel checks everything about an entry except its dims.
+//
+// The dims are checked apart because a user file can be repaired: an entry
+// without dims is dropped instead of taking the whole file down.
+func checkModel(m Model) error {
+	if m.Task != TaskEmbedding && m.Task != TaskReranker {
+		return fmt.Errorf("model %q has unknown task %q", m.ID, m.Task)
+	}
+	if m.Name == "" {
+		return fmt.Errorf("model %q has no name", m.ID)
+	}
+	if len(m.Files) == 0 {
+		return fmt.Errorf("model %q has no files", m.ID)
+	}
+	if _, ok := tierOrder[m.Tier]; !ok {
+		return fmt.Errorf("model %q has unknown tier %q", m.ID, m.Tier)
+	}
+	for _, f := range m.Files {
+		if !strings.HasPrefix(f.URL, "https://") {
+			return fmt.Errorf("model %q file %q must be https", m.ID, f.Dest)
+		}
+		if f.Dest == "" {
+			return fmt.Errorf("model %q has a file without destination", m.ID)
 		}
 	}
 	return nil
@@ -287,14 +417,4 @@ func StoreDir(task string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown task %q", task)
 	}
-}
-
-// UserCatalogPath is the optional override file. It sits next to the config,
-// inside the state root.
-func UserCatalogPath() (string, error) {
-	home := config.Home()
-	if home == "" {
-		return "", errors.New("cannot resolve the home directory")
-	}
-	return filepath.Join(home, "models.yaml"), nil
 }

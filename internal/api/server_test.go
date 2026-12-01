@@ -1,46 +1,23 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/Below-Z3R0/argos/internal/service"
 )
 
-type fakeEngine struct{ last service.SearchRequest }
-
-func (f *fakeEngine) Search(_ context.Context, req service.SearchRequest) (service.SearchResponse, error) {
-	f.last = req
-	return service.SearchResponse{Query: req.Query, Collection: "c", Hits: []service.Hit{{Path: "a.md", Score: 0.9}}}, nil
-}
-
-func (f *fakeEngine) Status(context.Context) service.Status {
-	return service.Status{Collection: "c", Model: "embed"}
-}
-
-func (f *fakeEngine) Metrics() string { return "argos_search_total 1\n" }
-
-func (f *fakeEngine) Ready(context.Context) error { return nil }
-
-func (f *fakeEngine) Load(context.Context, string) error      { return nil }
-func (f *fakeEngine) LoadModel(context.Context, string) error { return nil }
-func (f *fakeEngine) Unload(string)                           {}
-func (f *fakeEngine) UnloadModel(string) error                { return nil }
+// The engine double lives in server_contract_test.go: stubEngine implements
+// every method of the interface and its defaults match what these tests expect.
 
 func TestSearchOK(t *testing.T) {
-	fe := &fakeEngine{}
-	srv := httptest.NewServer(New(fe).Handler())
+	eng := &stubEngine{}
+	srv := httptest.NewServer(New(eng).Handler())
 	defer srv.Close()
 
-	resp, err := http.Post(srv.URL+"/v1/search", "application/json", strings.NewReader(`{"query":"hola","db":"notas","k":3}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	resp := post(t, srv, "/v1/search", `{"query":"hola","db":"notas","k":3}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
@@ -51,59 +28,43 @@ func TestSearchOK(t *testing.T) {
 	if len(out.Hits) != 1 || out.Hits[0].Path != "a.md" {
 		t.Fatalf("out %+v", out)
 	}
-	if fe.last.DB != "notas" || fe.last.K != 3 {
-		t.Fatalf("request not forwarded: %+v", fe.last)
+	if eng.lastReq.DB != "notas" || eng.lastReq.K != 3 {
+		t.Fatalf("request not forwarded: %+v", eng.lastReq)
 	}
 }
 
 func TestSearchRejectsEmptyQuery(t *testing.T) {
-	srv := httptest.NewServer(New(&fakeEngine{}).Handler())
+	srv := httptest.NewServer(New(&stubEngine{}).Handler())
 	defer srv.Close()
-	resp, err := http.Post(srv.URL+"/v1/search", "application/json", strings.NewReader(`{"query":"  "}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	resp := post(t, srv, "/v1/search", `{"query":"  "}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
 
 func TestSearchRejectsBadJSON(t *testing.T) {
-	srv := httptest.NewServer(New(&fakeEngine{}).Handler())
+	srv := httptest.NewServer(New(&stubEngine{}).Handler())
 	defer srv.Close()
-	resp, err := http.Post(srv.URL+"/v1/search", "application/json", strings.NewReader(`{`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	resp := post(t, srv, "/v1/search", `{`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
 
 func TestSearchRejectsGET(t *testing.T) {
-	srv := httptest.NewServer(New(&fakeEngine{}).Handler())
+	srv := httptest.NewServer(New(&stubEngine{}).Handler())
 	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/v1/search")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	resp := get(t, srv, "/v1/search")
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
 
 func TestStatusAndHealth(t *testing.T) {
-	srv := httptest.NewServer(New(&fakeEngine{}).Handler())
+	srv := httptest.NewServer(New(&stubEngine{}).Handler())
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/v1/status")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	resp := get(t, srv, "/v1/status")
 	var st service.Status
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		t.Fatal(err)
@@ -112,12 +73,7 @@ func TestStatusAndHealth(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 
-	health, err := http.Get(srv.URL + "/healthz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer health.Body.Close()
-	if health.StatusCode != http.StatusOK {
+	if health := get(t, srv, "/healthz"); health.StatusCode != http.StatusOK {
 		t.Fatalf("health %d", health.StatusCode)
 	}
 }

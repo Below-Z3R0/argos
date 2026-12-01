@@ -4,17 +4,17 @@ RAG del vault personal en Go: indexa Markdown y PDF en Qdrant y expone búsqueda
 
 Reemplaza el RAG en Python que vive en `~/Documents/Knowledge/.rag/`.
 
-- Plan de implementación: [`docs/PLAN.md`](docs/PLAN.md)
-- Mapa de componentes: [`docs/COMPONENTS.md`](docs/COMPONENTS.md)
-- Catálogo de modelos: [`docs/MODELS.md`](docs/MODELS.md)
-- Roadmap (plugin y mejoras): [`docs/ROADMAP.md`](docs/ROADMAP.md)
+- Plan de implementación: [`docs/plan.md`](docs/plan.md)
+- Mapa de componentes: [`docs/components.md`](docs/components.md)
+- Catálogo de modelos: [`docs/models.md`](docs/models.md)
+- Roadmap (plugin y mejoras): [`docs/roadmap.md`](docs/roadmap.md)
 - Despliegue: `~/Documents/Github/argos/compose.yaml`
 - Fuente de verdad: el vault. El índice es derivado y reconstruible.
 
 ## MCP
 
 `argos-mcp` expone el CLI y el servicio como tools MCP (Streamable HTTP). Referencia completa en
-[`docs/MCP.md`](docs/MCP.md).
+[`docs/mcp.md`](docs/mcp.md).
 
 ```sh
 ./argos-mcp --argosctl ./argosctl --argosd http://127.0.0.1:7712

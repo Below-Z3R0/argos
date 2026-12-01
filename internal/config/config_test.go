@@ -3,10 +3,13 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestDefaultIsValid(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("HOME", t.TempDir())
 	cfg := Default()
 	if cfg.Paths.Home == "" {
 		t.Fatal("default home is empty")
@@ -20,6 +23,8 @@ func TestDefaultIsValid(t *testing.T) {
 }
 
 func TestLoadMissingReturnsDefaults(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("HOME", t.TempDir())
 	cfg, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
 	if err != nil {
 		t.Fatalf("missing file must not fail: %v", err)
@@ -64,6 +69,40 @@ func TestValidateRejectsBadValues(t *testing.T) {
 				t.Fatalf("expected validation error")
 			}
 		})
+	}
+}
+
+func TestDefaultUpsertBatchIsSixtyFour(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	cfg := Default()
+	if cfg.Index.UpsertBatch != 64 {
+		t.Fatalf("index.upsert_batch = %d, want 64", cfg.Index.UpsertBatch)
+	}
+	if DefaultUpsertBatch != 64 {
+		t.Fatalf("DefaultUpsertBatch = %d, want 64", DefaultUpsertBatch)
+	}
+}
+
+func TestUpsertBatchOrDefaultFallsBackToTheDefault(t *testing.T) {
+	if got := (Index{UpsertBatch: 0}).UpsertBatchOrDefault(); got != DefaultUpsertBatch {
+		t.Fatalf("upsert batch 0 resolved to %d, want %d", got, DefaultUpsertBatch)
+	}
+	if got := (Index{UpsertBatch: 32}).UpsertBatchOrDefault(); got != 32 {
+		t.Fatalf("upsert batch 32 resolved to %d, want 32", got)
+	}
+}
+
+func TestValidateRejectsANegativeUpsertBatch(t *testing.T) {
+	cfg := Default()
+	cfg.Paths.Home = t.TempDir()
+	cfg.Index.UpsertBatch = -1
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("a negative upsert batch must not validate")
+	}
+	if !strings.Contains(err.Error(), "index.upsert_batch") {
+		t.Fatalf("the error has to name the key: %v", err)
 	}
 }
 

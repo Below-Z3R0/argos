@@ -3,7 +3,9 @@ package parse
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,13 +34,23 @@ func (Markdown) Parse(ctx context.Context, path, rel string) (Document, error) {
 	defer f.Close()
 
 	var lines []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-	}
-	if err := sc.Err(); err != nil {
-		return Document{}, fmt.Errorf("parse %s: %w", rel, err)
+	// BUG-13: the scanner aborted the whole file when one line was longer
+	// than 8 MiB ("token too long"). A reader has no line limit: the long
+	// line is kept and the file is indexed.
+	br := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, err := br.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimSuffix(line, "\n")
+			line = strings.TrimSuffix(line, "\r")
+			lines = append(lines, line)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return Document{}, fmt.Errorf("parse %s: %w", rel, err)
+		}
 	}
 
 	return parseMarkdownLines(lines, path, rel)
@@ -56,6 +68,12 @@ func parseMarkdownLines(lines []string, path, rel string) (Document, error) {
 		path = rel
 	}
 	doc := Document{Path: path, Rel: rel, Meta: map[string]string{}}
+	// BUG-12: invalid UTF-8 used to be copied verbatim into the chunk body.
+	// A tokenizer that cannot decode the input returns a vector that does
+	// not represent the content, so the broken bytes are replaced here.
+	for i, line := range lines {
+		lines[i] = strings.ToValidUTF8(line, "\uFFFD")
+	}
 	lines, meta := splitFrontmatter(lines)
 	for k, v := range meta {
 		doc.Meta[k] = fmt.Sprint(v)
@@ -79,13 +97,31 @@ func parseMarkdownLines(lines []string, path, rel string) (Document, error) {
 }
 
 // splitFrontmatter removes a leading YAML block and returns its fields.
+//
+// The opening "---" is looked up in the first non-empty line and a BOM is
+// tolerated: the frontmatter used to be detected only on the very first
+// line, so one blank line or one BOM left the YAML inside the body, where
+// it contaminates the embedding (BUG-03).
 func splitFrontmatter(lines []string) ([]string, map[string]any) {
 	meta := map[string]any{}
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+	if len(lines) == 0 {
+		return lines, meta
+	}
+	if strings.HasPrefix(lines[0], "\ufeff") {
+		stripped := make([]string, len(lines))
+		copy(stripped, lines)
+		stripped[0] = strings.TrimPrefix(stripped[0], "\ufeff")
+		lines = stripped
+	}
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	if start >= len(lines) || strings.TrimSpace(lines[start]) != "---" {
 		return lines, meta
 	}
 	end := -1
-	for i := 1; i < len(lines); i++ {
+	for i := start + 1; i < len(lines); i++ {
 		if strings.TrimSpace(lines[i]) == "---" {
 			end = i
 			break
@@ -94,9 +130,25 @@ func splitFrontmatter(lines []string) ([]string, map[string]any) {
 	if end < 0 {
 		return lines, meta
 	}
-	block := strings.Join(lines[1:end], "\n")
-	_ = yaml.Unmarshal([]byte(block), &meta)
-	return lines[end+1:], meta
+	block := strings.Join(lines[start+1:end], "\n")
+	var parsed map[string]any
+	if err := yaml.Unmarshal([]byte(block), &parsed); err != nil {
+		// BUG-01: the error used to be dropped with `_`. The document is
+		// still indexed, but the operator has to see that the frontmatter
+		// was not parsed, so the reason travels in the metadata.
+		meta["frontmatter_error"] = err.Error()
+		// BUG-02: the block used to be dropped even when it was not YAML,
+		// so a thematic break at the top of the file ate the body. An
+		// unparsable block is text: it stays where it is.
+		return lines, meta
+	}
+	for k, v := range parsed {
+		meta[k] = v
+	}
+	out := make([]string, 0, len(lines))
+	out = append(out, lines[:start]...)
+	out = append(out, lines[end+1:]...)
+	return out, meta
 }
 
 // splitSections builds the heading tree. Content before the first heading

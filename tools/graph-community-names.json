@@ -1,0 +1,240 @@
+{
+  "_comment": "Nombres de las comunidades del grafo, con la huella del cluster (nodo dominante + cantidad de nodos) para que un re-cluster que renumere no aplique un nombre al cluster equivocado. Se aplica con tools/apply-graph-names.py.",
+  "communities": {
+    "0": {
+      "name": "tipos de entrada (tools/CLI) y helpers",
+      "top": "go_pkg_fmt",
+      "n": 131
+    },
+    "1": {
+      "name": "parse: formatos de documento",
+      "top": "markdown.go",
+      "n": 69
+    },
+    "2": {
+      "name": "service: motor y API HTTP",
+      "top": "Engine",
+      "n": 64
+    },
+    "3": {
+      "name": "catálogo de modelos y registry",
+      "top": "Model",
+      "n": 64
+    },
+    "4": {
+      "name": "mcp: daemon y jobs",
+      "top": "Manager",
+      "n": 46
+    },
+    "5": {
+      "name": "embed: sesión ONNX y caché KV",
+      "top": "ORT",
+      "n": 43
+    },
+    "6": {
+      "name": "db: bases y generaciones",
+      "top": "Manager",
+      "n": 41
+    },
+    "7": {
+      "name": "CI: build e imágenes",
+      "top": "with",
+      "n": 40
+    },
+    "8": {
+      "name": "rerank: modelo y plantillas",
+      "top": "rerank.go",
+      "n": 38
+    },
+    "9": {
+      "name": "catálogo YAML de modelos",
+      "top": "models",
+      "n": 33
+    },
+    "10": {
+      "name": "resources: detección de GPU",
+      "top": "detect.go",
+      "n": 32
+    },
+    "11": {
+      "name": "chunk y sparse",
+      "top": "chunk.go",
+      "n": 31
+    },
+    "12": {
+      "name": "models: instalación y descarga",
+      "top": "Store",
+      "n": 25
+    },
+    "13": {
+      "name": "CI: preflight multi-arch",
+      "top": "preflight.yml",
+      "n": 22
+    },
+    "14": {
+      "name": "vault: recorrido de archivos",
+      "top": "cmdIndex()",
+      "n": 21
+    },
+    "15": {
+      "name": "store qdrant: REST y snapshots",
+      "top": "context.Context",
+      "n": 20
+    },
+    "16": {
+      "name": "ingest: indexado y prune",
+      "top": "ingest.go",
+      "n": 20
+    },
+    "17": {
+      "name": "config: esquema y validación",
+      "top": "config.go",
+      "n": 19
+    },
+    "18": {
+      "name": "herramientas: stubs ONNX de test",
+      "top": "numpy",
+      "n": 19
+    },
+    "19": {
+      "name": "store/qdrant: lectura y búsqueda",
+      "top": "ptr()",
+      "n": 18
+    },
+    "20": {
+      "name": "arranque y rutas por defecto",
+      "top": "Load()",
+      "n": 15
+    },
+    "21": {
+      "name": "clientes HTTP (daemon y layout)",
+      "top": "Client",
+      "n": 14
+    },
+    "22": {
+      "name": "runtime ONNX: descubrimiento",
+      "top": "Open()",
+      "n": 12
+    },
+    "23": {
+      "name": "manifest: estado de archivos",
+      "top": "Manifest",
+      "n": 12
+    },
+    "24": {
+      "name": "CLI: search local",
+      "top": "cmdSearch()",
+      "n": 11
+    },
+    "25": {
+      "name": "compose: argosd y qdrant",
+      "top": "argosd",
+      "n": 11
+    },
+    "26": {
+      "name": "compose: argos-mcp",
+      "top": "argos-mcp",
+      "n": 10
+    },
+    "27": {
+      "name": "embed: init y providers",
+      "top": "Run()",
+      "n": 10
+    },
+    "28": {
+      "name": "CLI: comandos de entorno",
+      "top": "loadConfig()",
+      "n": 9
+    },
+    "29": {
+      "name": "compose: docling",
+      "top": "docling",
+      "n": 9
+    },
+    "30": {
+      "name": "compose GPU: recursos",
+      "top": "resources",
+      "n": 9
+    },
+    "31": {
+      "name": "CLI: config y avisos de dims",
+      "top": "OpenStore()",
+      "n": 8
+    },
+    "32": {
+      "name": "compose: healthchecks",
+      "top": "healthcheck",
+      "n": 8
+    },
+    "33": {
+      "name": "compose: logging",
+      "top": "options",
+      "n": 8
+    },
+    "34": {
+      "name": "compose: servicios y volúmenes",
+      "top": "services",
+      "n": 7
+    },
+    "35": {
+      "name": "compose: variables de entorno",
+      "top": "environment",
+      "n": 7
+    },
+    "36": {
+      "name": "compose DRI: devices",
+      "top": "services",
+      "n": 6
+    },
+    "37": {
+      "name": "compose: qdrant",
+      "top": "qdrant",
+      "n": 6
+    },
+    "38": {
+      "name": "testdata: set de evaluación",
+      "top": "eval.yaml",
+      "n": 6
+    },
+    "39": {
+      "name": "embed: errores de longitud",
+      "top": "TooLongError",
+      "n": 5
+    },
+    "40": {
+      "name": "store: upsert por lotes",
+      "top": "Point",
+      "n": 5
+    },
+    "41": {
+      "name": "contratos de ingest (interfaces)",
+      "top": "RunWalk()",
+      "n": 4
+    },
+    "42": {
+      "name": "models: archivos sin pin",
+      "top": "UnpinnedFilesError",
+      "n": 3
+    },
+    "43": {
+      "name": "módulo Go",
+      "top": "github.com/Below-Z3R0/argos",
+      "n": 1
+    },
+    "44": {
+      "name": "config: valor por defecto",
+      "top": ".defaultOf()",
+      "n": 1
+    },
+    "45": {
+      "name": "registry: por tarea",
+      "top": ".firstOfTask()",
+      "n": 1
+    },
+    "46": {
+      "name": "config: setDefault",
+      "top": ".setDefault()",
+      "n": 1
+    }
+  }
+}

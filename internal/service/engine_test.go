@@ -11,7 +11,7 @@ import (
 	"github.com/Below-Z3R0/argos/internal/config"
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
 	"github.com/Below-Z3R0/argos/internal/registry"
-	"github.com/Below-Z3R0/argos/internal/types"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 )
 
 type fakeEmbedder struct {
@@ -32,22 +32,25 @@ func (f *fakeEmbedder) Provider() string {
 }
 
 type fakeStore struct {
-	hits        []types.Hit
+	hits        []runtime.Hit
 	searchCalls int
 	hybridCalls int
 }
 
-func (f *fakeStore) Search(context.Context, string, []float32, int, map[string]string) ([]types.Hit, error) {
+func (f *fakeStore) Search(context.Context, string, []float32, int, map[string]string) ([]runtime.Hit, error) {
 	f.searchCalls++
 	return f.hits, nil
 }
 
-func (f *fakeStore) SearchHybrid(context.Context, string, []float32, []uint32, []float32, int, map[string]string) ([]types.Hit, error) {
+func (f *fakeStore) SearchHybrid(context.Context, string, []float32, []uint32, []float32, int, map[string]string) ([]runtime.Hit, error) {
 	f.hybridCalls++
 	return f.hits, nil
 }
 
 func (f *fakeStore) Health(context.Context) error { return nil }
+
+// CollectionExists: the collection is there, so the search reaches the store.
+func (f *fakeStore) CollectionExists(context.Context, string) (bool, error) { return true, nil }
 
 type fakeReranker struct{}
 
@@ -67,8 +70,8 @@ func catalog() *registry.Catalog {
 	}}
 }
 
-func hit(path, text string, score float32, index int) types.Hit {
-	return types.Hit{Score: score, Payload: map[string]any{
+func hit(path, text string, score float32, index int) runtime.Hit {
+	return runtime.Hit{Score: score, Payload: map[string]any{
 		"path": path, "text": text, "heading": "H", "chunk_index": int64(index),
 	}}
 }
@@ -86,7 +89,7 @@ func testConfig(t *testing.T) config.Config {
 func TestSearchUsesDefaults(t *testing.T) {
 	cfg := testConfig(t)
 	emb := &fakeEmbedder{}
-	e := New(cfg, catalog(), &fakeStore{hits: []types.Hit{hit("a.md", "uno", 0.9, 1), hit("a.md", "dos", 0.8, 2), hit("a.md", "tres", 0.7, 3)}}, Factories{
+	e := New(cfg, catalog(), &fakeStore{hits: []runtime.Hit{hit("a.md", "uno", 0.9, 1), hit("a.md", "dos", 0.8, 2), hit("a.md", "tres", 0.7, 3)}}, Factories{
 		Embedder: func(registry.Model, int) (Embedder, error) { return emb, nil },
 	})
 	resp, err := e.Search(context.Background(), SearchRequest{Query: "q", K: 2, Rerank: "off"})
@@ -106,7 +109,7 @@ func TestSearchUsesDefaults(t *testing.T) {
 
 func TestRerankerReordersAndLoadsOnce(t *testing.T) {
 	cfg := testConfig(t)
-	e := New(cfg, catalog(), &fakeStore{hits: []types.Hit{hit("a.md", "malo", 0.9, 4), hit("b.md", "bueno", 0.5, 5)}}, Factories{
+	e := New(cfg, catalog(), &fakeStore{hits: []runtime.Hit{hit("a.md", "malo", 0.9, 4), hit("b.md", "bueno", 0.5, 5)}}, Factories{
 		Embedder: func(registry.Model, int) (Embedder, error) { return &fakeEmbedder{}, nil },
 		Reranker: func(registry.Model) (Reranker, error) { return fakeReranker{}, nil },
 	})
@@ -129,7 +132,7 @@ func TestRerankerReordersAndLoadsOnce(t *testing.T) {
 
 func TestRerankOnWithoutModelFails(t *testing.T) {
 	cfg := testConfig(t)
-	e := New(cfg, catalog(), &fakeStore{hits: []types.Hit{hit("a.md", "x", 0.9, 6)}}, Factories{
+	e := New(cfg, catalog(), &fakeStore{hits: []runtime.Hit{hit("a.md", "x", 0.9, 6)}}, Factories{
 		Embedder: func(registry.Model, int) (Embedder, error) { return &fakeEmbedder{}, nil },
 		Reranker: func(registry.Model) (Reranker, error) { return nil, errors.New("no instalado") },
 	})
@@ -140,7 +143,7 @@ func TestRerankOnWithoutModelFails(t *testing.T) {
 
 func TestSearchModeSelectsStorePath(t *testing.T) {
 	cfg := testConfig(t)
-	store := &fakeStore{hits: []types.Hit{hit("a.md", "x", 0.9, 1)}}
+	store := &fakeStore{hits: []runtime.Hit{hit("a.md", "x", 0.9, 1)}}
 	e := New(cfg, catalog(), store, Factories{
 		Embedder: func(registry.Model, int) (Embedder, error) { return &fakeEmbedder{}, nil },
 	})
@@ -178,7 +181,7 @@ func TestSearchEmbedsOncePerModelAcrossDBs(t *testing.T) {
 		}
 	}
 	emb := &fakeEmbedder{}
-	e := New(cfg, catalog(), &fakeStore{hits: []types.Hit{hit("a.md", "x", 0.9, 1)}}, Factories{
+	e := New(cfg, catalog(), &fakeStore{hits: []runtime.Hit{hit("a.md", "x", 0.9, 1)}}, Factories{
 		Embedder: func(registry.Model, int) (Embedder, error) { return emb, nil },
 	})
 	if _, err := e.Search(context.Background(), SearchRequest{Query: "q", DB: "all", Rerank: "off"}); err != nil {
@@ -214,7 +217,7 @@ func TestSearchDifferentModelsLoadsEachOnce(t *testing.T) {
 		"embed-a": {prov: "CPU"},
 		"embed-b": {prov: "CUDA"},
 	}
-	e := New(cfg, cat, &fakeStore{hits: []types.Hit{hit("a.md", "x", 0.9, 1)}}, Factories{
+	e := New(cfg, cat, &fakeStore{hits: []runtime.Hit{hit("a.md", "x", 0.9, 1)}}, Factories{
 		Embedder: func(m registry.Model, _ int) (Embedder, error) { return byModel[m.ID], nil },
 	})
 	if _, err := e.Search(context.Background(), SearchRequest{Query: "q", DB: "all", Rerank: "off"}); err != nil {

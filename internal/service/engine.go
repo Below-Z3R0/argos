@@ -10,19 +10,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Below-Z3R0/argos/internal/config"
 	dbpkg "github.com/Below-Z3R0/argos/internal/db"
-	"github.com/Below-Z3R0/argos/internal/metrics"
 	"github.com/Below-Z3R0/argos/internal/registry"
 	"github.com/Below-Z3R0/argos/internal/resources"
+	"github.com/Below-Z3R0/argos/internal/runtime"
 	"github.com/Below-Z3R0/argos/internal/sparse"
-	"github.com/Below-Z3R0/argos/internal/types"
 )
 
 // Errors the HTTP layer maps to status codes. Everything else is a 500.
@@ -30,6 +31,16 @@ var (
 	ErrInvalidRequest   = errors.New("invalid request")
 	ErrModelUnavailable = errors.New("model unavailable")
 	ErrStoreUnavailable = errors.New("store unavailable")
+	// ErrCollectionNotFound marks a collection that is not in the store.
+	// It is a 404 and not a 503: reintentar no la hace aparecer, y el
+	// que tiene que cambiar algo es el que pide la búsqueda.
+	ErrCollectionNotFound = errors.New("collection not found")
+	// ErrInsufficientRAM marks a load refused by the RAM guard. It is a
+	// distinct sentinel so a caller can tell "this machine has no room" from
+	// "the model is broken"; it still satisfies errors.Is(err,
+	// ErrModelUnavailable) so the HTTP layer keeps answering 503 without
+	// knowing about it.
+	ErrInsufficientRAM = errors.New("insufficient ram")
 )
 
 const ramHeadroomMB = 256
@@ -43,10 +54,30 @@ type Embedder interface {
 
 // Store searches a collection.
 type Store interface {
-	Search(ctx context.Context, collection string, vector []float32, limit int, filter map[string]string) ([]types.Hit, error)
-	SearchHybrid(ctx context.Context, collection string, dense []float32, sparseIdx []uint32, sparseVal []float32, limit int, filter map[string]string) ([]types.Hit, error)
+	Search(ctx context.Context, collection string, vector []float32, limit int, filter map[string]string) ([]runtime.Hit, error)
+	SearchHybrid(ctx context.Context, collection string, dense []float32, sparseIdx []uint32, sparseVal []float32, limit int, filter map[string]string) ([]runtime.Hit, error)
 	Health(ctx context.Context) error
+	// CollectionExists is the preflight: it says whether a collection is
+	// there. The engine asks before it loads a model, so a missing
+	// collection is not masked by a RAM error.
+	CollectionExists(ctx context.Context, collection string) (bool, error)
 }
+
+// CollectionNotFoundError names the collection that is missing and says what
+// to do about it. It is a distinct type and not only a message: the API maps
+// it to 404 and the CLI shows it as it is.
+type CollectionNotFoundError struct {
+	Collection string
+}
+
+// Error is the message the user reads: the name of the collection and the
+// two ways out.
+func (e *CollectionNotFoundError) Error() string {
+	return fmt.Sprintf("la colección %q no existe; creá una base o cambiá index.collection", e.Collection)
+}
+
+// Is makes errors.Is(err, ErrCollectionNotFound) true.
+func (e *CollectionNotFoundError) Is(target error) bool { return target == ErrCollectionNotFound }
 
 // Reranker scores query/passage pairs.
 type Reranker interface {
@@ -119,7 +150,7 @@ type Engine struct {
 	embedders map[string]Embedder
 	rerankers map[string]Reranker
 	states    map[string]*ModelStatus
-	metrics   *metrics.Registry
+	metrics   *runtime.Registry
 	// loadLocks deduplicates concurrent loads of the same model without
 	// holding e.mu during the expensive ONNX session creation.
 	loadLocks map[string]*sync.Mutex
@@ -136,6 +167,9 @@ type ModelStatus struct {
 	Provider string `json:"provider,omitempty"`
 	Error    string `json:"error,omitempty"`
 	LoadMS   int64  `json:"load_ms,omitempty"`
+	// RSSMB is how much the process grew while the model loaded. It is an
+	// estimate: the whole process is measured, not the model. -1 is unknown.
+	RSSMB int `json:"rss_mb"`
 }
 
 // New creates an engine.
@@ -150,7 +184,7 @@ func New(cfg config.Config, catalog *registry.Catalog, store Store, fact Factori
 		rerankers:    map[string]Reranker{},
 		states:       map[string]*ModelStatus{},
 		loadLocks:    map[string]*sync.Mutex{},
-		metrics:      metrics.New(),
+		metrics:      runtime.New(),
 		ramAvailable: resources.AvailableRAMMB,
 	}
 }
@@ -158,10 +192,19 @@ func New(cfg config.Config, catalog *registry.Catalog, store Store, fact Factori
 // Resolve maps a base name (or "" for the config default) to its target.
 func (e *Engine) Resolve(name string) (Target, error) {
 	if name == "" {
+		// Without a collection there is nothing to search: the config
+		// says which collection the search without a base uses, and an
+		// empty one is a configuration that was never made.
+		if e.cfg.Index.Collection == "" {
+			return Target{}, fmt.Errorf("%w: no hay colección configurada; creá una base (argosctl db create) o poné index.collection en la configuración", ErrInvalidRequest)
+		}
 		modelID := e.cfg.Defaults.Embedding
 		m, err := e.catalog.Get(modelID)
 		if err != nil {
-			return Target{}, err
+			// BUG-11: el modelo configurado por defecto no esta en el
+			// catalogo. Reintentar no lo va a cargar: es un pedido
+			// invalido (400), no una indisponibilidad (503).
+			return Target{}, fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, modelID)
 		}
 		dims := e.cfg.Index.Dims
 		if dims == 0 {
@@ -171,6 +214,11 @@ func (e *Engine) Resolve(name string) (Target, error) {
 	}
 	meta, err := e.dbs.Get(name)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// BUG-5: sin centinela el API respondia 500 por un nombre mal
+			// escrito: una base que no existe es un pedido invalido.
+			return Target{}, fmt.Errorf("%w: la base %q no existe", ErrInvalidRequest, name)
+		}
 		return Target{}, err
 	}
 	return Target{Name: meta.Name, Collection: meta.Collection, ModelID: meta.Model, Dims: meta.Dims}, nil
@@ -276,9 +324,15 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 	}
 
 	sv := sparse.Encode(req.Query)
-	ranked := make([][]types.Hit, 0, len(targets))
+	ranked := make([][]runtime.Hit, 0, len(targets))
 	queryVectors := map[string][]float32{}
 	for _, target := range targets {
+		// The collection is checked BEFORE the model is loaded: with the
+		// model first, the RAM guard answered "insufficient ram" and the
+		// real cause (the collection is not there) never reached the user.
+		if err := e.checkCollection(ctx, target.Collection); err != nil {
+			return SearchResponse{}, err
+		}
 		emb, err := e.embedderFor(target)
 		if err != nil {
 			return SearchResponse{}, err
@@ -292,7 +346,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 			}
 			queryVectors[vecKey] = vec
 		}
-		var hits []types.Hit
+		var hits []runtime.Hit
 		if req.Mode == "dense" {
 			hits, err = e.store.Search(ctx, target.Collection, vec, pool, req.Filter)
 		} else {
@@ -362,7 +416,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 	if len(targets) == 1 {
 		dbLabel, modelLabel = targets[0].Name, targets[0].ModelID
 	}
-	e.metrics.Inc("argos_search_total", metrics.Labels{"db": dbLabel, "model": modelLabel})
+	e.metrics.Inc("argos_search_total", runtime.Labels{"db": dbLabel, "model": modelLabel})
 	e.metrics.Add("argos_hits_total", float64(len(out)), nil)
 	resp := SearchResponse{Query: req.Query, Mode: req.Mode, ElapsedMS: time.Since(start).Milliseconds(), Hits: out, Warnings: warnings}
 	if len(targets) == 1 {
@@ -373,10 +427,29 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 	return resp, nil
 }
 
+// checkCollection is the preflight of the search: it asks the store whether
+// the collection is there before any model is loaded. A missing collection is
+// a 404 with a name and a hint, not a RAM error.
+func (e *Engine) checkCollection(ctx context.Context, collection string) error {
+	if collection == "" {
+		return fmt.Errorf("%w: no hay colección configurada; creá una base o poné index.collection en la configuración", ErrInvalidRequest)
+	}
+	exists, err := e.store.CollectionExists(ctx, collection)
+	if err != nil {
+		// The store could not answer: that is a store failure, and it is
+		// not the same as "the collection is not there".
+		return fmt.Errorf("%w: %v", ErrStoreUnavailable, err)
+	}
+	if !exists {
+		return &CollectionNotFoundError{Collection: collection}
+	}
+	return nil
+}
+
 // fuseHits merges per-database rankings with reciprocal rank fusion. A chunk
 // that appears in two bases adds both contributions, which is intentional:
 // agreement between independent indexes is a stronger signal.
-func fuseHits(targets []Target, ranked [][]types.Hit) []Hit {
+func fuseHits(targets []Target, ranked [][]runtime.Hit) []Hit {
 	type fused struct {
 		hit   Hit
 		score float64
@@ -420,6 +493,17 @@ type Status struct {
 	Provider   string        `json:"provider"`
 	Models     []ModelStatus `json:"models"`
 	Ready      bool          `json:"ready"`
+	// Degraded says that the store answers but there is no embedder
+	// loaded, so a search has none to use.
+	Degraded bool `json:"degraded"`
+	// DegradedReason explains the degradation in words.
+	DegradedReason string `json:"degraded_reason,omitempty"`
+	// Warnings are non-fatal states worth saying out loud. The biggest one
+	// today: the same model resident at two dims, paying for two sessions.
+	Warnings []string `json:"warnings,omitempty"`
+	// RSSMB is the resident memory of the whole process. The models live
+	// inside it, so their rss_mb is a part of this number, not an addition.
+	RSSMB int `json:"rss_mb"`
 }
 
 // Status reports the live state. The health probe runs after releasing the
@@ -428,9 +512,13 @@ func (e *Engine) Status(ctx context.Context) Status {
 	e.mu.Lock()
 	st := Status{Collection: e.cfg.Index.Collection, Model: e.cfg.Defaults.Embedding}
 	providers := map[string]bool{}
+	byModel := map[string][]int{}
 	for k, v := range e.embedders {
 		st.Embedders = append(st.Embedders, k)
 		providers[v.Provider()] = true
+		if id, dims, ok := splitEmbedKey(k); ok {
+			byModel[id] = append(byModel[id], dims)
+		}
 	}
 	switch len(providers) {
 	case 1:
@@ -454,7 +542,25 @@ func (e *Engine) Status(ctx context.Context) Status {
 	sort.Strings(st.Embedders)
 	sort.Strings(st.Rerankers)
 	sort.Slice(st.Models, func(i, j int) bool { return st.Models[i].Key < st.Models[j].Key })
+	for id, dims := range byModel {
+		if len(dims) < 2 {
+			continue
+		}
+		sort.Ints(dims)
+		parts := make([]string, len(dims))
+		for i, d := range dims {
+			parts[i] = strconv.Itoa(d)
+		}
+		st.Warnings = append(st.Warnings, fmt.Sprintf("%s está cargado dos veces: %s (dos sesiones, dos veces los pesos)", id, strings.Join(parts, " y ")))
+	}
+	sort.Strings(st.Warnings)
 	st.Ready = e.store.Health(ctx) == nil
+	// The store answers but there is no embedder: a search has none to use.
+	if st.Ready && len(st.Embedders) == 0 {
+		st.Degraded = true
+		st.DegradedReason = "embedder no cargado"
+	}
+	st.RSSMB = rssMB()
 	return st
 }
 
@@ -548,9 +654,9 @@ func (e *Engine) UnloadModel(id string) error {
 			}
 		}
 	}
-	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), metrics.Labels{"kind": "embed"})
-	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), metrics.Labels{"kind": "rerank"})
-	e.metrics.Inc("argos_model_unload_total", metrics.Labels{"model": id})
+	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), runtime.Labels{"kind": "embed"})
+	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), runtime.Labels{"kind": "rerank"})
+	e.metrics.Inc("argos_model_unload_total", runtime.Labels{"model": id})
 	trimHeap()
 	return nil
 }
@@ -622,9 +728,9 @@ func (e *Engine) Unload(kind string) {
 			}
 		}
 	}
-	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), metrics.Labels{"kind": "embed"})
-	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), metrics.Labels{"kind": "rerank"})
-	e.metrics.Inc("argos_model_unload_total", metrics.Labels{"model": kind})
+	e.metrics.Set("argos_models_loaded", float64(len(e.embedders)), runtime.Labels{"kind": "embed"})
+	e.metrics.Set("argos_models_loaded", float64(len(e.rerankers)), runtime.Labels{"kind": "rerank"})
+	e.metrics.Inc("argos_model_unload_total", runtime.Labels{"model": kind})
 	trimHeap()
 }
 
@@ -688,10 +794,17 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 	start := time.Now()
 
 	m, err := e.catalog.Get(t.ModelID)
+	if err != nil && errors.Is(err, registry.ErrNotFound) {
+		// BUG-11: un id que no esta en el catalogo es un pedido invalido
+		// (400), no una indisponibilidad temporal (503): reintentar no
+		// cambia nada.
+		err = fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, t.ModelID)
+	}
 	if err == nil {
 		err = e.checkRAM(m)
 	}
 	var emb Embedder
+	before := rssMB()
 	if err == nil {
 		emb, err = e.fact.Embedder(m, t.Dims)
 		if err == nil && emb == nil {
@@ -699,12 +812,14 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 		}
 	}
 
+	delta := rssDelta(before, rssMB())
 	e.mu.Lock()
 	if err == nil {
 		e.embedders[key] = emb
 		state.State = "ready"
 		state.Provider = emb.Provider()
 		state.LoadMS = time.Since(start).Milliseconds()
+		state.RSSMB = delta
 	} else {
 		state.State = "error"
 		state.Error = err.Error()
@@ -713,12 +828,18 @@ func (e *Engine) embedderFor(t Target) (Embedder, error) {
 	e.mu.Unlock()
 
 	if err != nil {
-		e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": t.ModelID, "state": "error"})
-		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "error"})
+		if errors.Is(err, ErrInvalidRequest) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
-	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), metrics.Labels{"model": t.ModelID})
-	e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": t.ModelID, "state": "ready"})
-	e.metrics.Set("argos_models_loaded", float64(loaded), metrics.Labels{"kind": "embed"})
+	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": t.ModelID})
+	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": t.ModelID, "state": "ready"})
+	e.metrics.Set("argos_models_loaded", float64(loaded), runtime.Labels{"kind": "embed"})
+	if delta >= 0 {
+		e.metrics.Set("argos_model_rss_mb", float64(delta), runtime.Labels{"model": t.ModelID})
+	}
 	return emb, nil
 }
 
@@ -750,10 +871,15 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 	start := time.Now()
 
 	m, err := e.catalog.Get(id)
+	if err != nil && errors.Is(err, registry.ErrNotFound) {
+		// BUG-11: mismo criterio que en embedderFor.
+		err = fmt.Errorf("%w: el modelo %q no esta en el catalogo", ErrInvalidRequest, id)
+	}
 	if err == nil {
 		err = e.checkRAM(m)
 	}
 	var rr Reranker
+	before := rssMB()
 	if err == nil {
 		rr, err = e.fact.Reranker(m)
 		if err == nil && rr == nil {
@@ -761,12 +887,14 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 		}
 	}
 
+	delta := rssDelta(before, rssMB())
 	e.mu.Lock()
 	if err == nil {
 		e.rerankers[id] = rr
 		state.State = "ready"
 		state.Provider = rr.Provider()
 		state.LoadMS = time.Since(start).Milliseconds()
+		state.RSSMB = delta
 	} else {
 		state.State = "error"
 		state.Error = err.Error()
@@ -775,12 +903,18 @@ func (e *Engine) rerankerForID(id string) (Reranker, error) {
 	e.mu.Unlock()
 
 	if err != nil {
-		e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": id, "state": "error"})
-		return nil, fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+		e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "error"})
+		if errors.Is(err, ErrInvalidRequest) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrModelUnavailable, err)
 	}
-	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), metrics.Labels{"model": id})
-	e.metrics.Inc("argos_model_load_total", metrics.Labels{"model": id, "state": "ready"})
-	e.metrics.Set("argos_models_loaded", float64(loaded), metrics.Labels{"kind": "rerank"})
+	e.metrics.Observe("argos_model_load_seconds", time.Since(start).Seconds(), runtime.Labels{"model": id})
+	e.metrics.Inc("argos_model_load_total", runtime.Labels{"model": id, "state": "ready"})
+	e.metrics.Set("argos_models_loaded", float64(loaded), runtime.Labels{"kind": "rerank"})
+	if delta >= 0 {
+		e.metrics.Set("argos_model_rss_mb", float64(delta), runtime.Labels{"model": id})
+	}
 	return rr, nil
 }
 
@@ -799,18 +933,22 @@ func (e *Engine) checkRAM(m registry.Model) error {
 	if m.Specs.RAMMB <= 0 {
 		return nil
 	}
-	available := 0
+	// -1 (resources.UnknownRAMMB) means "could not measure": fail-open, the
+	// load goes through. 0 means the memory is really exhausted, and that
+	// blocks. Reading "unknown" as 0 is what disabled the guard exactly when
+	// the RAM was gone (BUG-11).
+	available := resources.UnknownRAMMB
 	if e.ramAvailable != nil {
 		available = e.ramAvailable()
 	}
-	if available > 0 && m.Specs.RAMMB+ramHeadroomMB > available {
-		return fmt.Errorf("RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
-			m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
+	if available >= 0 && m.Specs.RAMMB+ramHeadroomMB > available {
+		return fmt.Errorf("%w: RAM insuficiente para %s: necesita %d MB + %d MB de margen y hay %d MB",
+			ErrInsufficientRAM, m.ID, m.Specs.RAMMB, ramHeadroomMB, available)
 	}
 	return nil
 }
 
-func toHits(in []types.Hit) []Hit {
+func toHits(in []runtime.Hit) []Hit {
 	out := make([]Hit, 0, len(in))
 	for _, h := range in {
 		out = append(out, Hit{
@@ -841,4 +979,21 @@ func num(v any) int {
 	default:
 		return 0
 	}
+}
+
+// splitEmbedKey splits "embed:<model>/<dims>" into its parts.
+func splitEmbedKey(key string) (model string, dims int, ok bool) {
+	rest, found := strings.CutPrefix(key, "embed:")
+	if !found {
+		return "", 0, false
+	}
+	slash := strings.LastIndexByte(rest, '/')
+	if slash <= 0 {
+		return "", 0, false
+	}
+	d, err := strconv.Atoi(rest[slash+1:])
+	if err != nil {
+		return "", 0, false
+	}
+	return rest[:slash], d, true
 }
