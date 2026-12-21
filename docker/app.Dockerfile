@@ -1,12 +1,13 @@
 # syntax=docker/dockerfile:1.7
-# Argos application layer. The runtime and ONNX Runtime come from BASE_IMAGE:
+# Argos application layer. The runtime and ONNX Runtime come from BASE_IMAGE,
+# which is published by the b3l0w-ort repo (the old argos-ort bases are retired):
 #   docker build -f docker/app.Dockerfile \
-#     --build-arg BASE_IMAGE=argos-ort:cpu-1.31 \
+#     --build-arg BASE_IMAGE=ghcr.io/below-z3r0/b3l0w-ort:cpu-1.31 \
 #     -t argos:cpu .
 #
 # Updating Argos no longer recompiles ONNX Runtime.
 
-ARG BASE_IMAGE=argos-ort:cpu-1.31
+ARG BASE_IMAGE=ghcr.io/below-z3r0/b3l0w-ort:cpu-1.31
 
 FROM golang:1.27-bookworm AS build
 

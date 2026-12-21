@@ -22,6 +22,14 @@ La capa de app no recompila ONNX Runtime. Actualizar Argos es un build de segund
 Todas arrancan en CPU aunque no haya GPU. El provider se selecciona por
 `resources.devices.embed` / `.rerank` (`auto|cpu|gpu`) y `doctor` prueba el EP real.
 
+## Bases retiradas
+
+`argos-ort` (las bases que Argos publicaba en `ghcr.io/below-z3r0/argos-ort`, con
+`docker/base.Dockerfile` en este repo) quedó **deprecada** desde que el runtime se
+separó en `b3l0w-ort` (5-11-2026): el script salió del repo, el package se eliminó
+de GHCR y las variantes `gpu`/`buildcache-*` no tienen reemplazo porque no se usan.
+Si algo todavía apunta a `argos-ort:*`, pasarlo a `b3l0w-ort:<cpu|cuda|intel|amd>-1.31`.
+
 ## Construir la app
 
 La base tiene que estar publicada o presente localmente:
