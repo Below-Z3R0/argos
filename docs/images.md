@@ -26,8 +26,9 @@ Todas arrancan en CPU aunque no haya GPU. El provider se selecciona por
 
 `argos-ort` (las bases que Argos publicaba en `ghcr.io/below-z3r0/argos-ort`, con
 `docker/base.Dockerfile` en este repo) quedó **deprecada** desde que el runtime se
-separó en `b3l0w-ort` (5-11-2026): el script salió del repo, el package se eliminó
-de GHCR y las variantes `gpu`/`buildcache-*` no tienen reemplazo porque no se usan.
+separó en `b3l0w-ort` (5-11-2026): el script salió del repo, el package
+`ghcr.io/below-z3r0/argos-ort` quedó deprecado y las variantes `gpu`/`buildcache-*`
+no tienen reemplazo porque no se usan.
 Si algo todavía apunta a `argos-ort:*`, pasarlo a `b3l0w-ort:<cpu|cuda|intel|amd>-1.31`.
 
 ## Construir la app
